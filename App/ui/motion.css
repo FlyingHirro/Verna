@@ -1,0 +1,28 @@
+/* Short, compositor-friendly feedback. History and streaming text stay stable. */
+@keyframes verna-arrive {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes verna-panel {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes verna-context {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .msg.msg-arriving { animation: verna-arrive 180ms ease-out; }
+  dialog[open] { animation: verna-panel 180ms ease-out; }
+  dialog[open]::backdrop { animation: overlayIn 160ms ease-out; }
+  .result-preview:not([hidden]) { animation: verna-context 200ms ease-out; }
+  .message-menu[open] .message-menu-items,
+  #toolsMenu:not([hidden]), .attach-chip, #workspaceToast:not([hidden]) {
+    animation: verna-arrive 150ms ease-out;
+  }
+  button, .conv-item, .attach-chip {
+    transition: background-color 140ms ease, border-color 140ms ease,
+                color 140ms ease, box-shadow 140ms ease;
+  }
+  .composer { transition: border-color 180ms ease, box-shadow 180ms ease; }
+}

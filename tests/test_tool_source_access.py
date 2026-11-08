@@ -1,0 +1,51 @@
+"""Source access includes native tools, independent of the active project."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from App.verna_core import VernaCore, TOOLS_DIRECTORY
+from tools import action_log, tool_result, registry
+
+
+class ToolSourceAccessTests(unittest.TestCase):
+    def test_core_knows_real_tools_directory_and_native_edit_route(self):
+        core = VernaCore(None, persistir=False)
+        self.assertEqual(Path(TOOLS_DIRECTORY), Path(__file__).resolve().parents[1] / 'tools')
+        self.assertIn(TOOLS_DIRECTORY, core.historico[0]['content'])
+        self.assertIn('Do not claim native tools are read-only', core.historico[0]['content'])
+        core._project_folder = str(Path(TOOLS_DIRECTORY).parent / 'another-project')
+        reply = tool_result.normalize(core._executar_uma_chamada('file_ops', {
+            'action':'list','path':TOOLS_DIRECTORY,'pattern':'spotify.py','limit':5}))
+        self.assertTrue(reply['ok'], reply)
+        self.assertIn('spotify.py', str(reply['data']))
+
+    def test_confirmed_native_read_edit_and_refused_write_through_core(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native = root / 'tools' / 'native.py'
+            native.parent.mkdir()
+            native.write_text('VALUE = 1\n', encoding='utf-8')
+            approvals = []
+            core = VernaCore(None, persistir=False,
+                confirm=lambda name,args: approvals.append((name,args.copy())) or True)
+            core._project_folder = str(root / 'other-project')
+            with patch.object(action_log, 'DB_PATH', root / 'audit.db'):
+                read = tool_result.normalize(core._run_recorded_tool('file_ops', {}, lambda:
+                    core._executar_uma_chamada('file_ops', {'action':'read','path':str(native)})))
+                self.assertTrue(read['ok'])
+                self.assertEqual(approvals, [])
+                edited = tool_result.normalize(core._run_recorded_tool('file_ops', {}, lambda:
+                    core._executar_uma_chamada('file_ops', {'action':'edit','path':str(native),
+                        'find':'VALUE = 1','replacement':'VALUE = 2'})))
+                self.assertTrue(edited['ok'], edited)
+                self.assertEqual(native.read_text(encoding='utf-8'), 'VALUE = 2\n')
+                self.assertEqual(approvals[0][1]['path'], str(native))
+                core._confirm = lambda *_: False
+                refused = tool_result.normalize(core._executar_uma_chamada('file_ops', {
+                    'action':'edit','path':str(native),'find':'VALUE = 2','replacement':'VALUE = 3'}))
+                self.assertEqual(refused['status'], 'declined')
+                self.assertEqual(native.read_text(encoding='utf-8'), 'VALUE = 2\n')
+        description = next(t['function']['description'] for t in registry.TOOLS
+                           if t['function']['name'] == 'create_tool')
+        self.assertNotIn('Built-in tools cannot be modified.', description)

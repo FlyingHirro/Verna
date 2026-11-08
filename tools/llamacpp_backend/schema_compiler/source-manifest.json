@@ -1,0 +1,26 @@
+{
+  "engine_revision": "f174553e1621c6a22a64e7bfcbb58d3a5c49e6fb",
+  "source_manifest": "reports\\v6-raw-json-converter-source\\manifest.json",
+  "unmodified_upstream_files": 10,
+  "compatibility_shims": "Only three unchanged string helpers extracted from pinned common.cpp; minimal assertion/header declarations avoid linking any model/GPU library. No converter implementation altered.",
+  "build_scope": "Existing MSVC18, workspace-local CPU helper only; no package install or production changes",
+  "hashes": {
+    "build.cmd": "3d8b6b35ca33ce78849e710270a6aef684f13b815857555233276134166b1027",
+    "common.h": "2731c582460ce6c986385d52b7794de03bd7297ee8f4309280ec2c1ef436901c",
+    "compat.cpp": "7eacdbd4a43760623083542adc282552c51d3e48964e692ee5d5d1dc089170bf",
+    "ggml.h": "66ee565aff1fd434fc79b41dbb79a0e72a610942e35c4beb5d6b56bf9f2c7ab7",
+    "json-schema-to-grammar.cpp": "d5a82fff5d611abd1198ff27c328b20376ffe9f110b4771d579c8bd20c70541f",
+    "json-schema-to-grammar.h": "7dc12dd8b3513b97293f22c2f87f0918e476fac3ba8895e8cb9671110401ea07",
+    "json-schema.cpp": "68ba2adbb6e0578c0d89e99cc9a9a7aa9c0b554b555bcd3908da71789045509d",
+    "json-schema.h": "57933a181ec0e84cbba1abea7fd898dc03e452d7de1a35795b787cee679d02af",
+    "json.cpp": "d8c556445cef8e7c93b0857f6ca7ae7ebd8295f169403ac66641b72f6b0598f2",
+    "json.h": "a352f31307f1be2bdb34c027b876f42a1c5d1ea775cc8e4f11d703b16c40d22f",
+    "LICENSE.upstream": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+    "main.cpp": "a54eb30211b7fef3ecdf4e4485bd4e688dbe7933a28c9ab5712d82947fd94388",
+    "trie.cpp": "807cac6c6296ca294397360fbfdd5f19a65fb7c50a587c8b56094261eec5acb2",
+    "trie.h": "391806c154f074d63e208f5a79d4d19df07592a645d860bb2c845525afda898e",
+    "unicode.cpp": "191c00abab788e59e83e29fb877047fcbac1f4d6088c5e9962d38ac2e694686c",
+    "unicode.h": "219b9257ac567a3e6bcf0f552c9a9ddc01d46a15eb4d2829ae5e069e643f0ec5",
+    "nlohmann\\json.hpp": "08f19bbcc66ff3082f5caf58867b1232987dba98d82e2b29d870722fce42776b"
+  }
+}

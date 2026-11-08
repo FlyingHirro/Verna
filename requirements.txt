@@ -1,0 +1,34 @@
+pywebview 
+requests 
+ollama>=0.6,<1
+httpx>=0.27,<1
+jsonschema>=4.23,<5
+beautifulsoup4 
+pypdf 
+pyperclip 
+psutil 
+pycaw 
+comtypes 
+Pillow 
+matplotlib 
+pyyaml 
+playwright
+pyright
+google-api-python-client
+google-auth-oauthlib
+ddgs>=9.0,<10
+# primp 2.0.1 currently produces malformed image-search headers on Windows.
+primp>=1.3.1,<2
+spotipy>=2.25,<3
+regex>=2024.11
+resvg-py>=0.2
+defusedxml>=0.7
+imageio-ffmpeg>=0.6
+tzdata>=2025.1
+
+# Optional local voice, loaded only when used
+sounddevice>=0.5,<1
+faster-whisper>=1.2,<2
+# faster-whisper 1.2 uses av.open(metadata_errors=...), removed by PyAV 19.
+av>=11,<19
+pypdfium2>=5,<6

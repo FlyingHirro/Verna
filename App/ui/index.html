@@ -1,0 +1,282 @@
+﻿<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Verna</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="vendor/highlight.css" />
+  <link rel="stylesheet" href="workspace.css" />
+  <link rel="stylesheet" href="redesign.css" />
+  <link rel="stylesheet" href="workbench.css" />
+  <link rel="stylesheet" href="interaction.css" />
+  <link rel="stylesheet" href="motion.css" />
+  <link rel="stylesheet" href="appearance.css" />
+  <script src="appearance.js"></script>
+</head>
+<body class="booting">
+
+  <!-- Startup animation -->
+  <div class="boot-screen" id="bootScreen" aria-hidden="true">
+    <div class="boot-mark">
+      <div class="boot-logo-reveal">
+        <span class="boot-logo theme-logo" aria-hidden="true"></span>
+      </div>
+      <div class="boot-name">Verna</div>
+    </div>
+  </div>
+
+  <div class="shell" id="appShell">
+    <aside class="rail" id="navigationRail" aria-label="Navegação">
+      <div class="brand">
+        <span class="brand-logo theme-logo" role="img" aria-label="Verna"></span>
+        <span class="brand-name">Verna</span>
+      </div>
+
+      <div class="project-controls">
+      <label class="project-label" for="projectFilter">Projeto</label>
+      <select id="projectFilter" aria-label="Filtrar por projeto"><option value="all">Todas as conversas</option><option value="">Sem projeto</option></select>
+      <button id="manageProjects" type="button">Gerenciar projetos</button>
+      </div>
+      <button class="conv-new-btn" id="convNewBtn" type="button">+ Nova conversa</button>
+
+      <input class="conv-search" id="convSearch" type="search" placeholder="Buscar conversa..." aria-label="Buscar conversas" />
+
+      <div class="conv-list" id="convList" aria-live="polite"></div>
+
+      <div id="pinnedTools" class="pinned-tools" aria-label="Ferramentas fixadas" hidden></div>
+      <button type="button" id="openToolPanel" title="Todas as ferramentas">Ferramentas <span aria-hidden="true">↗</span></button>
+      <details id="toolPanel" class="tool-panel">
+      <summary>Atalhos e favoritos</summary>
+      <div class="workspace-shortcuts">
+        <button type="button" data-workspace="tasks">Tarefas</button>
+        <button type="button" data-workspace="memories">Memórias</button>
+        <button type="button" data-workspace="routines">Rotinas</button>
+        <button type="button" data-workspace="artifacts">Resultados</button>
+        <button type="button" data-workspace="voice">Voz</button>
+        <button type="button" id="openReminders">Lembretes</button>
+        <button type="button" id="openActions" title="Histórico de ações">Ações</button>
+        <button type="button" id="openInbox" title="Resultados e falhas persistentes">Caixa de entrada <span id="inboxCount"></span></button>
+      </div>
+      </details>
+
+      <button type="button" id="openSettings" aria-controls="settingsPage">Configurações <span aria-hidden="true">↗</span></button>
+      <details class="rail-settings" hidden><summary>Workspace e ferramentas</summary>
+      <div class="rail-section">
+        <span class="rail-label">Thinking</span>
+        <select class="thinking-select" id="thinkingSelect" title="Modo e nível de thinking do modelo">
+          <option value="ligado" selected>Ligado (padrão)</option>
+          <option value="desligado">Desligado</option>
+        </select>
+      </div>
+      <label class="layout-preference" for="workspacePreset">Workspace
+        <select id="workspacePreset"><option value="custom">Personalizado</option><option value="focus">Focus</option><option value="development">Development</option><option value="research">Research</option><option value="diagnostics">Diagnostics</option></select>
+      </label>
+      <button type="button" id="restoreLayout">Restaurar layout anterior</button>
+      <button type="button" id="resetLayout">Redefinir layout</button>
+      <button type="button" id="openUIDiagnostics">Diagnóstico da interface</button>
+      </details>
+
+      <div class="rail-section">
+        <span class="rail-label">Estado</span>
+        <div class="rail-status">
+          <div class="status-indicator" id="statusIndicator">
+            <span class="dot single-dot"></span>
+
+            <div class="thinking-dots">
+              <span></span>
+              <span></span>
+              <span></span>
+            </div>
+          </div>
+          <span class="rail-value" id="statusText">Ociosa</span>
+          <span class="rail-value" id="contextUsage" title="Tokens medidos na última geração concluída; limite configurado da solicitação">ctx —</span>
+        </div>
+      </div>
+    </aside>
+
+    <main class="chat">
+      <header class="chat-header">
+        <button type="button" id="toggleSidebar" aria-controls="navigationRail" aria-expanded="true" title="Recolher ou abrir navegação" aria-label="Alternar navegação">☰</button>
+        <div class="header-identity"><strong>Verna</strong><span class="header-caption">Seu espaço para pensar e criar</span></div>
+        <nav class="page-navigation" aria-label="Páginas do aplicativo">
+          <button type="button" id="chatPageTab" aria-pressed="true" aria-controls="conversationView">Conversa</button>
+          <button type="button" id="settingsPageTab" aria-pressed="false" aria-controls="settingsPage">Configurações</button>
+        </nav>
+        <button type="button" id="openExecution" aria-expanded="false" aria-controls="executionPanel">Atividade</button>
+        <button type="button" id="openInference">Inferência</button>
+        <button type="button" id="openCommands" title="Comandos (Ctrl+K)">Ctrl K</button>
+      </header>
+      <div id="conversationView" class="conversation-view">
+      <section id="executionPanel" class="execution-panel" aria-label="Atividade da sessão" hidden>
+        <div class="execution-heading"><strong id="executionState" role="status">Ociosa</strong><button type="button" id="executionHistory">Histórico completo</button></div>
+        <p class="workspace-hint">Eventos desta sessão. Abra o histórico para consultar registros persistidos.</p>
+        <div id="executionEvents"></div>
+      </section>
+      <!-- Intentionally empty. Do NOT delete this container. -->
+      <div class="chat-scroll" id="chatScroll"></div>
+      <button type="button" id="jumpToLatest" hidden>Ir para mensagens recentes ↓</button>
+
+      <div class="composer-wrap">
+        <div class="attach-chips" id="attachChips" hidden></div>
+        <form class="composer" id="composer">
+          <div class="tools-menu-wrap">
+            <button class="tools-menu-trigger" id="toolsMenuBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Anexos e modos" aria-label="Abrir anexos e modos">+</button>
+            <div class="tools-menu" id="toolsMenu" role="group" aria-label="Anexos e modos" hidden>
+              <button class="tools-menu-item" id="attachBtn" type="button"><span aria-hidden="true">📎</span> Anexar arquivos</button>
+              <div class="tools-menu-divider"></div>
+              <div class="tools-menu-section">
+                <span class="tools-menu-heading">Nível de pesquisa</span>
+                <button type="button" class="research-mode-option selected" data-mode="normal" aria-pressed="true">
+                  <span class="research-option-title">Padrão</span>
+                  <span class="research-option-description">Pesquisa rápida quando precisar</span>
+                </button>
+                <button type="button" class="research-mode-option" data-mode="deep" aria-pressed="false">
+                  <span class="research-option-title">Pesquisa profunda</span>
+                  <span class="research-option-description">Investiga várias fontes e seções</span>
+                </button>
+              </div>
+              <div class="tools-menu-divider"></div>
+              <label class="loop-mode-option" id="autonomoSwitchWrap" title="Continua trabalhando até concluir ou você cancelar">
+                <span class="loop-mode-copy">
+                  <span class="research-option-title">Modo looping</span>
+                  <span class="research-option-description">Continua trabalhando até terminar</span>
+                </span>
+                <input type="checkbox" id="autonomoSwitch" />
+                <span class="autonomo-switch-track" aria-hidden="true"><span class="autonomo-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <textarea id="input" rows="1" placeholder="Escreva pra Verna..." autocomplete="off" aria-label="Mensagem"></textarea>
+          <button type="button" id="screenBtn" title="Capturar tela">Tela</button>
+          <button type="button" id="voiceBtn" title="Gravar mensagem">Mic</button>
+          <button
+            class="autonomo-cancel-btn"
+            id="autonomoCancelBtn"
+            title="Interromper resposta e preservar contexto (Ctrl+S)"
+            aria-keyshortcuts="Control+s"
+            type="button"
+            hidden
+          >Interromper</button>
+          <button type="submit" id="sendBtn">Enviar</button>
+        </form>
+      </div>
+      </div>
+      <section id="settingsPage" class="settings-page" aria-labelledby="settingsTitle" hidden>
+        <div class="settings-content">
+          <p class="eyebrow">SEU ESPAÇO, DO SEU JEITO</p>
+          <h1 id="settingsTitle" tabindex="-1">Configurações</h1>
+          <p class="page-intro">Um ambiente mais confortável para as suas ideias. As alterações são aplicadas na hora.</p>
+          <section class="settings-card" aria-labelledby="appearanceTitle">
+            <header><span class="section-number" aria-hidden="true">01</span><div><h2 id="appearanceTitle">Aparência</h2><p>Encontre o equilíbrio entre foco e personalidade.</p></div></header>
+            <div class="setting-row"><div><label for="themePreference">Tema</label><p>Acompanhe o sistema ou escolha uma paleta.</p></div><select id="themePreference"><option value="system">Acompanhar sistema</option><option value="dark">Escuro · Grafite</option><option value="light">Claro · Papel</option><option value="sepia">Sépia · Areia</option></select></div>
+            <div class="setting-row"><div><label for="fontPreference">Fonte padrão</label><p>Textos da interface e das conversas. Código mantém sua própria fonte.</p></div><select id="fontPreference"><option value="system">Sistema · Sem serifa</option><option value="humanist">Humanista · Calibri / Candara</option><option value="serif">Literária · Georgia</option><option value="mono">Técnica · Consolas</option></select></div>
+            <div class="setting-row"><div><label for="scalePreference">Escala da interface</label><p>Ajusta textos, controles e o espaçamento principal.</p></div><select id="scalePreference"><option value="90">Compacta · 90%</option><option value="100">Padrão · 100%</option><option value="110">Confortável · 110%</option><option value="120">Ampliada · 120%</option></select></div>
+            <div class="setting-row"><div><label for="widthPreference">Largura da conversa</label><p>Linhas mais curtas para leitura ou mais espaço para trabalhar.</p></div><select id="widthPreference"><option value="focused">Focada</option><option value="balanced">Equilibrada</option><option value="wide">Ampla</option></select></div>
+            <div class="type-preview" aria-label="Prévia da tipografia"><span class="eyebrow">PRÉVIA AO VIVO</span><h3>Clareza para grandes ideias.</h3><p>Um lugar para explorar possibilidades, conectar referências e construir algo novo.</p><code>const ideia = "comece por aqui";</code></div>
+            <footer class="settings-footer"><p id="appearanceSaveStatus" role="status">Preferências salvas neste dispositivo.</p><button type="button" id="resetAppearance">Restaurar aparência padrão</button></footer>
+          </section>
+          <section class="settings-card" aria-labelledby="workspaceSettingsTitle">
+            <header><span class="section-number" aria-hidden="true">02</span><div><h2 id="workspaceSettingsTitle">Workspace e ferramentas</h2><p>Seu modo de trabalhar, sem sair da conversa.</p></div></header>
+            <div id="workspaceSettings"></div>
+          </section>
+          <p class="settings-note">As fontes usam as opções instaladas no seu sistema, sem downloads externos. Restaurar a aparência não altera conversas nem o layout do workspace.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="tool-popups" id="toolPopups" aria-live="polite"></div>
+
+  <div class="modal-overlay" id="confirmOverlay" hidden>
+    <div class="modal">
+      <p class="modal-title">Verna quer executar</p>
+      <p class="modal-tool" id="confirmTool"></p>
+      <pre class="modal-args" id="confirmArgs"></pre>
+      <div class="modal-actions">
+        <button class="btn-ghost" id="confirmNo" type="button">Cancelar</button>
+        <button class="btn-solid" id="confirmYes" type="button">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <dialog id="activityPanel" class="activity-panel">
+    <header>
+      <div class="activity-tabs">
+        <button type="button" id="remindersTab">Lembretes</button>
+        <button type="button" id="actionsTab">Ações</button>
+      </div>
+      <button type="button" id="closeActivity" aria-label="Fechar painel">Fechar</button>
+    </header>
+    <p id="activityError" class="activity-error" role="alert" hidden></p>
+    <section id="remindersView">
+      <p class="activity-hint">Os avisos funcionam com a Verna aberta, inclusive minimizada. Ao reabrir, ela avisa os que venceram.</p>
+      <form id="reminderForm" class="reminder-form">
+        <label>Lembrete<input id="reminderText" required maxlength="4000" placeholder="O que você quer lembrar?" /></label>
+        <div class="reminder-fields">
+          <label>Data e hora (opcional)<input id="reminderWhen" type="datetime-local" /></label>
+          <label>Fuso horário<input id="reminderZone" value="America/Cuiaba" required /></label>
+          <label>Repetir<select id="reminderRepeat"><option value="0">Uma vez</option><option value="60">A cada hora</option><option value="1440">A cada 24 horas</option><option value="10080">A cada 7 dias</option></select></label>
+        </div>
+        <div class="activity-buttons"><button type="submit" id="saveReminder">Adicionar</button><button type="reset">Limpar</button><button type="button" id="refreshReminders">Atualizar lista</button></div>
+      </form>
+      <div id="remindersList" class="activity-list"></div>
+    </section>
+    <section id="actionsView" hidden>
+      <p class="activity-hint">Chamadas reais às ferramentas. “Retornou” indica que a ferramenta respondeu; abra o registro para conferir o resultado.</p>
+      <div class="activity-buttons"><label><input id="actionsCurrentOnly" type="checkbox" /> Só esta conversa</label><button type="button" id="refreshActions">Atualizar</button></div>
+      <div id="actionsList" class="activity-list"></div>
+      <button type="button" id="moreActions" hidden>Carregar anteriores</button>
+    </section>
+  </dialog>
+  <div id="reminderAlerts" class="reminder-alerts" aria-live="polite"></div>
+  <dialog id="workspacePanel" class="workspace-panel">
+    <header><h2 id="workspaceTitle">Verna</h2><button type="button" id="closeWorkspace">Fechar</button></header>
+    <p id="workspaceError" role="alert" hidden></p>
+    <div id="workspaceContent"></div>
+  </dialog>
+  <aside id="resultPreview" class="result-preview" hidden>
+    <header><strong id="previewTitle">Prévia</strong><button type="button" id="closePreview">Fechar</button></header>
+    <div id="contextResize" role="separator" tabindex="0" aria-label="Largura do painel contextual" aria-orientation="vertical" aria-valuemin="320" aria-valuemax="680" aria-valuenow="420"></div>
+    <nav id="contextTabs" aria-label="Conteúdo contextual">
+      <button type="button" data-context="file">Arquivo</button>
+      <button type="button" data-context="activity">Atividade</button>
+      <button type="button" data-context="inference">Inferência</button>
+    </nav>
+    <div id="previewContent"></div>
+    <div id="contextActivity" hidden></div>
+    <div id="contextInference" hidden></div>
+  </aside>
+  <div id="workspaceToast" role="status" hidden></div>
+  <dialog id="inferencePanel" class="workspace-panel">
+    <header><h2>Inferência local</h2><button type="button" id="closeInference">Fechar</button></header>
+    <p class="workspace-hint">Estado consultado ao abrir ou atualizar. Tempos medidos pela interface incluem ferramentas e comunicação com o modelo.</p>
+    <dl id="inferenceMetrics" class="inference-metrics"></dl>
+    <button type="button" id="refreshInference">Atualizar</button>
+  </dialog>
+  <dialog id="commandPalette" aria-labelledby="commandTitle">
+    <header><strong id="commandTitle">Comandos</strong><button type="button" id="closeCommands" aria-label="Fechar comandos">Fechar</button></header>
+    <input id="commandQuery" type="search" autocomplete="off" placeholder="Comandos, conversas ou projetos…" aria-label="Pesquisar comandos" role="combobox" aria-expanded="true" aria-controls="commandResults" aria-autocomplete="list" />
+    <div id="commandResults" role="listbox" aria-label="Resultados"></div>
+    <footer><span>↑ ↓ selecionar · Enter abrir · Esc fechar</span><button type="button" id="pinCommand">Fixar selecionado</button></footer>
+  </dialog>
+  <script src="vendor/marked.js"></script>
+  <script src="vendor/purify.js"></script>
+  <script src="vendor/highlight.js"></script>
+  <script src="icons.js"></script>
+  <script src="toolkit-menu.js"></script>
+  <script src="app.js"></script>
+  <script src="activity-panel.js"></script>
+  <script src="workspace.js"></script>
+  <script src="redesign.js"></script>
+  <script src="workbench.js"></script>
+  <script src="productivity.js"></script>
+  <script src="layouts.js"></script>
+  <script src="message-interaction.js"></script>
+  <script src="session-recovery.js"></script>
+  <script src="contextual-attachments.js"></script>
+  <script src="activity-inbox.js"></script>
+  <script src="ui-diagnostics.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

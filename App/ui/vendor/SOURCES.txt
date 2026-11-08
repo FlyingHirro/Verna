@@ -1,0 +1,4 @@
+marked.js: marked@18.1.1 / lib/marked.umd.js
+purify.js: dompurify@3.4.17 / dist/purify.min.js
+highlight.js: @highlightjs/cdn-assets@11.12.0 / highlight.min.js
+highlight.css: @highlightjs/cdn-assets@11.12.0 / styles/github-dark.min.css

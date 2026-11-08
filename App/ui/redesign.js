@@ -1,0 +1,152 @@
+/* Navigation preferences and session observations, independent of model logic. */
+(() => {
+  const el = id => document.getElementById(id);
+  const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
+  const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* optional persistence */ } };
+  const node = (tag, text) => { const n = document.createElement(tag); n.textContent = text; return n; };
+  function sidebar(collapsed) {
+    document.body.classList.toggle('sidebar-collapsed', collapsed);
+    el('toggleSidebar').setAttribute('aria-expanded', String(!collapsed));
+    el('navigationRail').inert = collapsed;
+  }
+  sidebar(matchMedia('(max-width: 600px)').matches || read('verna.sidebarCollapsed', false));
+  el('toggleSidebar').onclick = () => {
+    const collapsed = !document.body.classList.contains('sidebar-collapsed');
+    sidebar(collapsed); save('verna.sidebarCollapsed', collapsed);
+    window.dispatchEvent(new Event('verna:layout'));
+  };
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && matchMedia('(max-width: 600px)').matches && !document.querySelector('dialog[open]')) {
+      sidebar(true); el('toggleSidebar').focus();
+    }
+  });
+  el('openToolPanel').onclick = () => {
+    el('toolPanel').open = !el('toolPanel').open;
+    el('openToolPanel').setAttribute('aria-expanded', String(el('toolPanel').open));
+  };
+  el('toolPanel').addEventListener('toggle', () => el('openToolPanel').setAttribute('aria-expanded', String(el('toolPanel').open)));
+  el('openToolPanel').setAttribute('aria-controls', 'toolPanel');
+  el('openToolPanel').setAttribute('aria-expanded', 'false');
+  let pinned = read('verna.pinnedTools', []);
+  if (!Array.isArray(pinned)) pinned = [];
+  const shortcuts = [...document.querySelectorAll('.workspace-shortcuts > button')];
+  function renderPins() {
+    el('pinnedTools').replaceChildren();
+    for (const source of shortcuts) {
+      const key = source.dataset.workspace || source.id;
+      const pin = source.parentElement.querySelector('.pin-tool');
+      pin.setAttribute('aria-pressed', String(pinned.includes(key)));
+      if (!pinned.includes(key)) continue;
+      const b = node('button', source.textContent); b.type = 'button'; b.title = `Abrir ${source.textContent}`;
+      b.onclick = () => source.click(); el('pinnedTools').append(b);
+    }
+    el('pinnedTools').hidden = !el('pinnedTools').childElementCount;
+  }
+  for (const source of shortcuts) {
+    const key = source.dataset.workspace || source.id;
+    const wrap = document.createElement('div'); wrap.className = 'tool-shortcut'; source.before(wrap); wrap.append(source);
+    source.title ||= `Abrir ${source.textContent}`;
+    const pin = node('button', '☆'); pin.type = 'button'; pin.className = 'pin-tool';
+    pin.title = `Fixar ou desafixar ${source.textContent}`; pin.setAttribute('aria-label', pin.title);
+    pin.onclick = () => { pinned = pinned.includes(key) ? pinned.filter(k => k !== key) : [...pinned, key]; save('verna.pinnedTools', pinned); renderPins(); };
+    wrap.append(pin);
+  }
+  renderPins();
+  el('jumpToLatest').onclick = () => { scrollToBottom('auto', true); el('jumpToLatest').hidden = true; };
+  new ResizeObserver(entries => {
+    document.documentElement.style.setProperty('--composer-height', `${entries[0].target.getBoundingClientRect().height}px`);
+  }).observe(document.querySelector('.composer-wrap'));
+  el('openExecution').onclick = () => {
+    el('executionPanel').hidden = !el('executionPanel').hidden;
+    el('openExecution').setAttribute('aria-expanded', String(!el('executionPanel').hidden));
+  };
+  el('executionHistory').onclick = () => el('openActions').click();
+  let started = null, elapsed = null, firstThought = null, snapshot = {}, cancelRequested = false;
+  const pending = new Map();
+  let eventSequence = 0;
+  function eventCard(title) {
+    const card = document.createElement('details'); card.className = 'execution-event';
+    card.dataset.conversation = conversaAtivaId;
+    card.append(node('summary', `${new Date().toLocaleTimeString('pt-BR')} · ${title}`));
+    el('executionEvents').append(card);
+    const old = [...el('executionEvents').children].filter(c => !['running','waiting'].includes(c.dataset.status));
+    while (el('executionEvents').childElementCount > 80 && old.length) old.shift().remove();
+    return card;
+  }
+  function showDetails(card, payload) {
+    const args = node('pre', payload.args || 'Sem parâmetros registrados');
+    const result = node('pre', 'Aguardando resultado'); result.className = 'execution-result';
+    const open = node('button', 'Abrir detalhes no painel'); open.type = 'button';
+    open.onclick = () => window.vernaContext?.operation(card);
+    card.append(node('p', 'Execução de ferramenta · detalhes retornados pelo backend.'), node('strong', 'Parâmetros'), args, node('strong', 'Resultado'), result, open);
+  }
+  window.addEventListener('verna:conversation', () => {
+    for (const card of el('executionEvents').children) card.hidden = card.dataset.conversation !== String(conversaAtivaId);
+  });
+  window.vernaExperience = {
+    confirm(name) {
+      const matches = [...pending.values()].filter(c => c.dataset.tool === name);
+      if (matches.length === 1) { matches[0].dataset.status = 'waiting'; matches[0].querySelector('summary').textContent = `${name} · Aguardando autorização`; }
+    },
+    status(kind, text) { el('executionState').textContent = pending.size ? `${text} · ${pending.size} em execução` : text; },
+    toolStart(payload) {
+      const card = eventCard(`Executando ferramenta · ${payload.nome}`);
+      card.dataset.status = 'running'; card.dataset.tool = payload.nome;
+      card.dataset.call = payload.call_id || `legacy-${++eventSequence}`;
+      showDetails(card, payload);
+      pending.set(card.dataset.call, card);
+      el('executionState').textContent = `${pending.size} ferramenta(s) em execução`;
+    },
+    toolResult(payload) {
+      const matches = [...pending.values()].filter(c => c.dataset.tool === payload.nome);
+      const card = payload.call_id ? pending.get(payload.call_id) : matches.length === 1 ? matches[0] : null;
+      const statuses = {returned: 'Retornou · efeito externo não verificado', error: 'Falhou', blocked: 'Bloqueada', declined: 'Não autorizada', cancelled: 'Cancelada', timeout:'Prazo excedido', conflict:'Conflito de acesso', incomplete:'Incompleta'};
+      if (card) {
+        pending.delete(card.dataset.call); card.dataset.status = payload.status || 'returned';
+        const duration = Number.isFinite(payload.duration) ? ` · ${payload.duration.toFixed(2)} s` : '';
+        card.querySelector('summary').textContent = `${payload.nome} · ${statuses[card.dataset.status] || card.dataset.status}${duration}`;
+        card.querySelector('.execution-result').textContent = payload.resultado || 'Resultado vazio';
+      } else eventCard(`${payload.nome} · Resultado sem identificador de chamada`);
+    },
+    generationStart() { started = performance.now(); cancelRequested = false; elapsed = firstThought = null; eventCard('Solicitação enviada · Pensando'); },
+    cancelRequested() { cancelRequested = true; eventCard('Interrupção solicitada ao backend'); },
+    firstThought() { if (started !== null && firstThought === null) firstThought = (performance.now() - started) / 1000; },
+    generationEnd(state) {
+      if (started !== null) elapsed = (performance.now() - started) / 1000;
+      started = null; eventCard(cancelRequested && state !== 'Erro' ? 'Solicitação encerrada após pedido de interrupção' : state);
+      window.dispatchEvent(new Event('verna:request-finished'));
+      renderMetrics();
+    }
+  };
+  function renderMetrics() {
+    const state = {ready: 'Disponível', pending: 'Aguardando inicialização', error: 'Erro', stopped: 'Encerrado'};
+    const last = snapshot.requests?.[0];
+    const rate = last?.eval_duration > 0 && Number.isFinite(last?.eval_count) ? last.eval_count / (last.eval_duration / 1e9) : null;
+    const rows = [
+      ['Modelo configurado', snapshot.model || 'Indisponível'],
+      ['Motor Ollama', state[snapshot.engine] || snapshot.engine || 'Indisponível'],
+      ['Duração da solicitação', elapsed === null ? 'Indisponível' : `${elapsed.toFixed(2)} s (inclui ferramentas)`],
+      ['Primeiro trecho de pensamento', firstThought === null ? 'Indisponível' : `${firstThought.toFixed(2)} s após envio`],
+      ['Última chamada ao Ollama', last ? `${last.model} · ${last.status} · ${(last.duration_ms / 1000).toFixed(2)} s` : 'Indisponível'],
+      ['Tokens de entrada / saída', last ? `${last.prompt_eval_count ?? '—'} / ${last.eval_count ?? '—'}` : 'Indisponível'],
+      ['Tokens por segundo', rate == null ? 'Indisponível' : rate.toFixed(2)], ['Janela de contexto', 'Indisponível'],
+      ['Tempo até primeiro token', last?.first_token_ms == null ? 'Indisponível' : `${last.first_token_ms.toFixed(0)} ms`],
+      ['RAM / VRAM', 'Indisponível'], ['Quantização', 'Indisponível']
+    ];
+    el('inferenceMetrics').replaceChildren();
+    for (const [label, value] of rows) el('inferenceMetrics').append(node('dt', label), node('dd', value));
+  }
+  async function refreshMetrics() {
+    el('refreshInference').disabled = true;
+    try { snapshot = await window.pywebview?.api.status_inferencia() || {}; }
+    catch { snapshot = {}; }
+    finally { renderMetrics(); el('refreshInference').disabled = false; }
+  }
+  el('openInference').onclick = () => { el('inferencePanel').showModal(); refreshMetrics(); };
+  el('closeInference').onclick = () => el('inferencePanel').close();
+  el('refreshInference').onclick = refreshMetrics;
+  const voice = el('voiceBtn');
+  const updateVoice = () => voice.setAttribute('aria-pressed', String(voice.classList.contains('recording')));
+  new MutationObserver(updateVoice).observe(voice, {attributes: true, attributeFilter: ['class']}); updateVoice();
+  el('statusText').setAttribute('role', 'status');
+})();
