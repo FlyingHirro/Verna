@@ -1,10 +1,25 @@
 """One owned serial GPU runtime; exact application profiles, no request retry."""
-import atexit,copy,ctypes,hashlib,json,os,re,socket,subprocess,threading,time,uuid,urllib.request
+import copy,ctypes,hashlib,json,os,re,socket,subprocess,threading,time,uuid,urllib.request
 from contextlib import contextmanager
 from pathlib import Path
-from . import transition as t
 
-REQUIRED_PROFILES={(131072,2),(131072,0),(32768,2),(32768,0),(16384,3),(32768,3),(32468,3)}
+REQUIRED_PROFILES={(131072,2),(131072,0),(32768,2),(32768,0),(16384,3),(32768,3),(32468,3),(2048,0)}
+
+def command(config,profile):
+    """Build the owned chat runner command without the retired migration CLI."""
+    if config['host']!='127.0.0.1':raise ValueError('Localhost binding required')
+    p=config['profiles'][profile]
+    args=[config['executable'],'--model',p['model'],'--alias',p['alias'],'--host',config['host'],'--port',str(config['port']),
+          '--no-webui','--offline','-c',str(p.get('runtime_context',32468)),'-np','1','--log-verbosity','4','--jinja',
+          '--flash-attn','auto','-b','1024','-ub','1024','--context-shift','--keep','4']
+    if config.get('projector'):args+=['--mmproj',config['projector']]
+    draft=p.get('runtime_draft',3)
+    if type(draft) is not int or draft<0:raise ValueError('Invalid draft count')
+    if draft:
+        args+=['--spec-type','draft-mtp','--spec-draft-n-max',str(draft),'--spec-draft-backend-sampling','--spec-draft-model',config['draft']]
+    else:args+=['--spec-type','none']
+    if p.get('adapter'):args+=['--lora',p['adapter']]
+    return args
 
 class RuntimeSupervisor:
     def __init__(self,driver):
@@ -12,7 +27,7 @@ class RuntimeSupervisor:
     @contextmanager
     def lease(self,context,draft,check=lambda:None):
         key=(context,draft)
-        if type(context) is not int or type(draft) is not int or key not in REQUIRED_PROFILES:raise ValueError('Unvalidated application runtime profile')
+        if type(context) is not int or type(draft) is not int or not 512<=context<=1048576 or not 0<=draft<=16:raise ValueError('Invalid application runtime profile')
         while not self.lock.acquire(timeout=.05):check()
         try:
             check()
@@ -39,15 +54,6 @@ class RuntimeSupervisor:
             finally:
                 self.current=None;self.key=None
                 if self.guard is not None:self.driver.release_guard(self.guard);self.guard=None
-    @contextmanager
-    def embedding_lease(self,check=lambda:None):
-        while not self.lock.acquire(timeout=.05):check()
-        try:
-            check()
-            if self.current is not None:self.driver.stop(self.current);self.current=None;self.key=None
-            if self.guard is None:self.guard=self.driver.acquire_guard(check)
-            yield
-        finally:self.lock.release()
 
 class WindowsJob:
     """Kill owned children on controller exit; never attach an existing process."""
@@ -72,7 +78,9 @@ class WindowsJob:
 class WindowsRuntimeDriver:
     def __init__(self,config,root=None):
         if os.name!='nt':raise RuntimeError('Windows driver required')
-        self.config=copy.deepcopy(config);self.root=Path(root or t.ROOT/'reports/llamacpp-owned-runtimes')
+        self.config=copy.deepcopy(config)
+        self.workspace=Path(config.get('artifact_workspace',Path(__file__).resolve().parents[2]))
+        self.root=Path(root or self.workspace/'.runtime/llamacpp-runtimes')
         self.root.mkdir(parents=True,exist_ok=True);self.verified={}
     def acquire_guard(self,check):
         import msvcrt
@@ -97,26 +105,22 @@ class WindowsRuntimeDriver:
     def start(self,key,check):
         context,draft=key;c=self.config;p=c['profiles']['production_v5']
         if p.get('experimental') or p.get('adapter'):raise ValueError('Supervisor supports baseline V5 only at this stage')
-        for path,digest in ((c['executable'],c['executable_sha256']),(c['backend'],c['backend_sha256']),(p['model'],p['model_sha256']),(c['projector'],c['projector_sha256']),(c['draft'],c['draft_sha256'])):self.verify(path,digest,check)
+        for name in ('executable','backend'):
+            self.verify(c[name],c[name+'_sha256'],check)
+        self.verify(p['model'],p['model_sha256'],check)
+        for name in ('projector','draft'):
+            if c.get(name):self.verify(c[name],c[name+'_sha256'],check)
         check()
-        export=t.ROOT/'reports/v6-single-gguf-export/status.json'
-        if export.exists():
-            export_state=t.read(export)
-            if export_state.get('status') in {'initializing','streaming_tensors','auditing_all_tensors_and_metadata'} and t.process_alive(export_state['pid']):raise RuntimeError('Export worker is active')
-        try:
-            with urllib.request.urlopen('http://127.0.0.1:11434/api/ps',timeout=3) as response:loaded=json.load(response)['models']
-            if loaded:raise RuntimeError('Ollama models loaded; refusing GPU overlap')
-        except urllib.error.URLError:pass
         with socket.socket() as sock:sock.bind((c['host'],c['port']))
         configured=copy.deepcopy(c);configured['profiles']['production_v5'].update(runtime_context=context,runtime_draft=draft)
-        args=t.command(configured,'production_v5');folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
+        args=command(configured,'production_v5');folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
         (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
         backend=Path(c['backend']);env=os.environ.copy();env['GGML_BACKEND_PATH']=str(backend)
         env['PATH']=str(backend.parent.parent)+os.pathsep+str(backend.parent)+os.pathsep+env.get('PATH','')
         startup=subprocess.STARTUPINFO();startup.dwFlags|=subprocess.STARTF_USESHOWWINDOW;startup.wShowWindow=0
         process=None
         try:
-            process=subprocess.Popen(args,cwd=t.ROOT,stdout=log,stderr=subprocess.STDOUT,env=env,startupinfo=startup)
+            process=subprocess.Popen(args,cwd=self.workspace,stdout=log,stderr=subprocess.STDOUT,env=env,startupinfo=startup)
             job=WindowsJob(process)
         except BaseException:
             if process is not None and process.poll() is None:process.terminate();process.wait(timeout=20)
@@ -144,13 +148,18 @@ class WindowsRuntimeDriver:
         if props.get('default_generation_settings',{}).get('n_ctx')!=allocated:raise ValueError('Runtime reported a different context allocation')
         text=(runtime['folder']/'runner.log').read_text(encoding='utf-8')
         if not re.search(r'n_ctx\s*=\s*'+str(allocated)+r'\b',text):raise ValueError('Actual context allocation not preserved')
-        if 'offloaded 49/49 layers to GPU' not in text:raise ValueError('Full GPU offload not preserved')
+        # Layer counts and GPU placement vary by architecture and available VRAM.
+        self.props=props
         (runtime['folder']/'context-allocation.json').write_text(json.dumps({'requested_context':requested,'allocated_context':allocated,'padding_multiple':256,'source_revision':'f174553e1'},indent=2))
     def descriptor(self,runtime):
         alias=self.config['profiles']['production_v5']['alias']
+        p=self.config['profiles']['production_v5'];caps=getattr(self,'props',{}).get('chat_template_caps') or {}
         return {'url':f'http://127.0.0.1:{self.config["port"]}','context':runtime['key'][0],'draft_tokens':runtime['key'][1],
-                'aliases':[alias,alias+':latest'],'server_alias':alias,'thinking_default':True,'thinking_verified':True,'vision_verified':True,
-                'system':self.config.get('system') or t.read(t.ROOT/'reports/v6-llamacpp-native-v5/ollama-model-info-review.json')['system'],
+                'aliases':[alias,alias+':latest'],'server_alias':alias,'thinking_default':True in p.get('thinking_values',[False,True]),
+                'thinking_verified':caps.get('supports_thinking',True in p.get('thinking_values',[False,True])),
+                'thinking_toggle':len(p.get('thinking_values',[False,True]))>1,
+                'vision_verified':bool(self.config.get('projector')),'family':p.get('architecture','unknown'),
+                'system':self.config.get('system',''),
                 'runner_pid':runtime['process'].pid,'run_folder':str(runtime['folder'])}
     def stop(self,runtime):
         process=runtime['process']
@@ -162,3 +171,47 @@ class WindowsRuntimeDriver:
         finally:
             runtime['job'].close();runtime['log'].close()
             (runtime['folder']/'exit.json').write_text(json.dumps({'owned_runner_pid':process.pid,'exit_code':process.returncode,'stopped_by_owner':True},indent=2))
+
+
+class EmbeddingRuntimeDriver(WindowsRuntimeDriver):
+    """Small CPU encoder stays resident alongside the owned GPU chat runtime."""
+    def start(self,key,check):
+        c=self.config;e=c['embedding']
+        for path,digest in ((c['executable'],c['executable_sha256']), (e['model'],e['model_sha256'])):
+            self.verify(path,digest,check)
+        check()
+        with socket.socket() as sock:sock.bind((c['host'],e['port']))
+        args=[c['executable'],'--model',e['model'],'--alias',e['alias'],
+              '--host',c['host'],'--port',str(e['port']),'--no-webui','--offline',
+              '--embedding','--pooling','mean','-ngl','0','-c',str(e.get('context',2048)),
+              '-b',str(e.get('context',2048)),'-ub',str(e.get('context',2048)),'-np','1']
+        folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
+        (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
+        env=os.environ.copy();env['GGML_BACKEND_PATH']=str(Path(c['executable']).parent)
+        env['PATH']=str(Path(c['executable']).parent)+os.pathsep+env.get('PATH','')
+        process=None
+        try:
+            process=subprocess.Popen(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,env=env,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+            job=WindowsJob(process)
+        except BaseException:
+            if process is not None and process.poll() is None:process.terminate();process.wait(timeout=20)
+            log.close();raise
+        return {'process':process,'job':job,'log':log,'folder':folder,'key':key,'command':args}
+    def get(self,path):
+        with urllib.request.urlopen(f'http://127.0.0.1:{self.config["embedding"]["port"]}'+path,timeout=2) as response:return json.load(response)
+    def wait_ready(self,runtime,check):
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            check()
+            if not self.alive(runtime):raise RuntimeError('Embedding runner exited; inspect '+str(runtime['folder']))
+            try:
+                if self.get('/health').get('status')=='ok':
+                    if self.get('/props').get('model_alias')!=self.config['embedding']['alias']:
+                        raise ValueError('Embedding runtime identity mismatch')
+                    return
+            except urllib.error.URLError:pass
+            time.sleep(.1)
+        raise TimeoutError('Embedding runner health timeout')
+    def descriptor(self,runtime):
+        return {'url':f'http://127.0.0.1:{self.config["embedding"]["port"]}'}

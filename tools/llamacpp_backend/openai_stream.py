@@ -3,6 +3,15 @@ import base64,copy,json
 
 class StreamProtocolError(ValueError):pass
 
+def timing_metadata(body):
+    timings = body.get('timings') or {}
+    result = {}
+    for source, target in [('prompt_ms', 'prompt_eval_duration'), ('predicted_ms', 'eval_duration')]:
+        value = timings.get(source)
+        if isinstance(value, (int, float)) and value >= 0:
+            result[target] = round(value * 1_000_000)
+    return result
+
 def messages_to_openai(messages):
     out=[];pending=[]
     for turn,original in enumerate(messages):
@@ -62,8 +71,9 @@ def sse_json(lines):
 
 def verna_chunks(events,model):
     """Emit reasoning/text immediately; release complete validated calls once."""
-    calls={};finished=False;usage={};final=None
+    calls={};finished=False;usage={};final=None;timings={}
     for event in events:
+        timings.update(timing_metadata(event))
         if event.get('error'):raise StreamProtocolError(str(event['error']))
         if event.get('usage'):usage=event['usage']
         choices=event.get('choices',[])
@@ -107,6 +117,7 @@ def verna_chunks(events,model):
             if parsed:final['message']['tool_calls']=parsed
     if not finished or final is None:raise StreamProtocolError('Missing completion finish marker')
     final.update(prompt_eval_count=usage.get('prompt_tokens'),eval_count=usage.get('completion_tokens'))
+    final.update(timings)
     yield final
 
 def normalized_http_stream(response,model):

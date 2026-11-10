@@ -1,4 +1,4 @@
-"""Persistent SQLite key/value memories with Ollama embeddings and lexical fallback."""
+"""Persistent SQLite key/value memories with local embeddings and lexical fallback."""
 import json
 import math
 import os
@@ -12,7 +12,7 @@ from tools.toolkit_support import schema, prop, result, DATA_DIR
 DB_PATH = DATA_DIR / "memory.sqlite3"
 from tools.model_config import EMBED_MODEL
 _retry_after = 0
-SCHEMA = schema("memory", "Persistent personal memory across sessions. Proactively set stable facts, names, emails and preferences explicitly provided by the user; search when unsure. Never store passwords/tokens or infer facts. Supports set/get/search/list/delete/reindex. Semantic search uses the configured Ollama embedding model; lexical fallback when unavailable.", {
+SCHEMA = schema("memory", "Persistent personal memory across sessions. Proactively set stable facts, names, emails and preferences explicitly provided by the user; search when unsure. Never store passwords/tokens or infer facts. Supports set/get/search/list/delete/reindex. Semantic search uses the configured local embedding model; lexical fallback when unavailable.", {
     "action": prop(enum=["set", "get", "search", "list", "delete", "reindex"]),
     "key": prop(), "value": prop(description="Fact or preference in plain text"), "query": prop(),
     "limit": prop("integer"),

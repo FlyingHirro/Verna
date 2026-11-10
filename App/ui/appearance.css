@@ -119,6 +119,21 @@ summary:focus-visible, [tabindex]:focus-visible { outline-color: var(--accent); 
 .composer button:hover:not(:disabled) { background: var(--panel-2); border-color: var(--accent); }
 .tools-menu, .modal, .tool-popup { background: var(--panel); color: var(--text); border-color: var(--border-strong); }
 .tools-menu-heading, .research-option-description { color: var(--text-muted); }
+.tools-menu .thinking-select { width: 100%; max-width: 100%; padding: .6rem; border: 1px solid var(--border-strong); border-radius: .5rem; background: var(--panel-float); color: var(--text); }
+.verna-math-display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.verna-math .katex { font-size: 1.1em; }
+.composer-wrap { position: relative; }
+.tool-mentions { position: absolute; z-index: 110; left: max(1.5rem, calc((100% - var(--conversation-width)) / 2)); right: max(1.5rem, calc((100% - var(--conversation-width)) / 2)); bottom: calc(100% - .4rem); padding: .45rem; max-height: min(24rem, 55vh); overflow-y: auto; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); border-radius: 1rem; box-shadow: 0 .6rem 2rem #0004; }
+.tool-mentions[hidden] { display: none; }
+.mention-heading { padding: .45rem .55rem; font-size: .75rem; color: var(--text-muted); }
+.mention-option { display: grid; grid-template-columns: 1.2rem minmax(7rem, max-content) minmax(0, 1fr); align-items: center; gap: .55rem; width: 100%; border: 0; border-radius: .55rem; background: transparent; color: var(--text); padding: .6rem; text-align: left; cursor: pointer; font: inherit; font-size: .8125rem; }
+.mention-option:hover, .mention-option[aria-selected="true"] { background: var(--panel-2); }
+.mention-option strong { font-weight: 500; }
+.mention-option > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: .75rem; }
+.mention-icon { color: var(--text-muted); }
+.mention-icon svg { width: 1rem; height: 1rem; }
+@media(max-width: 760px) { .tool-mentions { left: .75rem; right: .75rem; } .mention-option { grid-template-columns: 1.2rem minmax(0, 1fr); } .mention-option > span:last-child { grid-column: 2; } }
+.tools-menu { max-height: min(34rem, 75vh); overflow-y: auto; }
 .execution-panel, .workspace-panel, .result-preview { font-size: .8125rem; }
 .settings-open #branchRelations, .settings-open #resultPreview,
 .settings-open #openExecution, .settings-open #openInference { display: none; }
@@ -285,3 +300,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   .welcome-prompts button { transition: none; }
   .icon-spinning { animation: none; }
 }
+
+#modelsDirectory, #modelMetadata, #modelStatus { overflow-wrap: anywhere; }
+/* Rendered browser observations stay inside their execution card. */
+.browser-visual { margin: 12px 0; display: grid; gap: 8px; min-width: 0; }
+.browser-visual img { display: block; width: 100%; max-height: 420px; object-fit: contain; border: 1px solid var(--border, #555); border-radius: 8px; background: #252832; }
+.browser-visual figcaption { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }

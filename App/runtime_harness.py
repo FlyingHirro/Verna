@@ -10,6 +10,7 @@ import functools
 import os
 import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 from tools import execution_control as execution
@@ -88,6 +89,21 @@ class RuntimeHarness:
         self._lock = threading.Lock()
         self._active_stream = None
 
+    @staticmethod
+    def parallel_reads(function, calls):
+        """Run a compatible batch with inherited controls and ordered results.
+
+        The caller selects known reads or mutually compatible scoped commands.
+        Unknown effects and conflicting writes never enter this pool together.
+        Join all workers before returning so a cancelled batch cannot leak work
+        into a subsequent model request or turn.
+        """
+        with ThreadPoolExecutor(max_workers=min(4, len(calls)),
+                                thread_name_prefix='verna-read') as pool:
+            futures = [pool.submit(contextvars.copy_context().run, function, *call)
+                       for call in calls]
+            return [future.result() for future in futures]
+
     @contextmanager
     def stream(self, client_factory, payload, timeout, cancel_event, request_id, protocol):
         waiting = execution.ExecutionControl(event=cancel_event, timeout=timeout, parent=execution.current())
@@ -116,7 +132,12 @@ class RuntimeHarness:
         if not owner._turn_lock.acquire(blocking=False):
             raise RuntimeError('This conversation already has an active request.')
         control = None
+        turn_returned = False
         try:
+            owner._plan = None
+            owner._failed_tool_batches = 0
+            owner._checkpoint_dirty = False
+            owner.historico[:] = [m for m in owner.historico if not m.get('_plan_context')]
             if owner._agent_id == 'parent' and not owner._desktop_task_id:
                 owner._cancelar_autonomo.clear()
             if owner._agent_id == 'parent':
@@ -126,6 +147,8 @@ class RuntimeHarness:
                 owner._relatorio_pendente = None
                 owner._observed_files = {}
                 owner._verification = None
+                owner._failed_attempts = {}
+                owner._failed_mutations = {}
             parent = getattr(owner, '_parent_execution', None) or execution.current()
             control = execution.ExecutionControl(owner._cancelar_autonomo,
                 timeout=float(os.environ.get('VERNA_TASK_TIMEOUT', '1800')), parent=parent)
@@ -135,7 +158,9 @@ class RuntimeHarness:
             control.info = {'conversation_id': owner._action_conversation_id,
                             'task_id': owner._desktop_task_id, 'agent_id': owner._agent_id}
             with execution.scope(control):
-                return method(owner, *args, **kwargs)
+                result = method(owner, *args, **kwargs)
+                turn_returned = True
+                return result
         except execution.OperationStopped as exc:
             owner._task_exhausted = True
             owner._stop_status = exc.status
@@ -146,13 +171,18 @@ class RuntimeHarness:
                 return owner._finalizar_interrupcao(exc.status)
             return owner._finalizar('Tarefa incompleta: prazo excedido.' if exc.status == 'timeout' else 'Tarefa cancelada.')
         finally:
-            if control is not None:
-                control.closed.set()
             try:
-                if owner._agent_team is not None:
-                    owner._agent_team.cancel_children(owner._agent_id)
+                if control is not None:
+                    control.closed.set()
+                    from tools.process_session import close_sessions
+                    close_sessions(control)
+                    owner._save_task_checkpoint('paused' if owner._task_exhausted or not turn_returned else 'completed', snapshot=True)
             finally:
-                owner._turn_lock.release()
+                try:
+                    if owner._agent_team is not None:
+                        owner._agent_team.cancel_children(owner._agent_id)
+                finally:
+                    owner._turn_lock.release()
 
 
 def task_turn(method):

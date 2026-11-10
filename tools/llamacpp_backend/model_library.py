@@ -1,0 +1,68 @@
+"""Bounded GGUF discovery; weights stay on disk and templates are never executed here."""
+import hashlib,json,os,struct
+from pathlib import Path
+
+_TYPES={0:'B',1:'b',2:'H',3:'h',4:'I',5:'i',6:'f',7:'?',10:'Q',11:'q',12:'d'}
+def metadata(path):
+    with Path(path).open('rb') as f:
+        size=Path(path).stat().st_size
+        def take(n):
+            if n<0 or f.tell()+n>min(size,128*1024*1024):raise ValueError('Invalid or oversized GGUF metadata')
+            value=f.read(n)
+            if len(value)!=n:raise ValueError('Truncated GGUF')
+            return value
+        def number(fmt):return struct.unpack('<'+fmt,take(struct.calcsize('<'+fmt)))[0]
+        def string(keep=True):
+            n=number('Q')
+            if keep:return take(n).decode('utf-8')
+            if f.tell()+n>min(size,128*1024*1024):raise ValueError('Oversized GGUF metadata')
+            f.seek(n,1)
+        def value(kind,keep=True,depth=0):
+            if depth>2:raise ValueError('Nested GGUF arrays')
+            if kind in _TYPES:return number(_TYPES[kind])
+            if kind==8:return string(keep)
+            if kind==9:
+                item,count=number('I'),number('Q')
+                if count>2000000:raise ValueError('Oversized GGUF array')
+                for _ in range(count):value(item,False,depth+1)
+                return None
+            raise ValueError('Unknown GGUF metadata type')
+        if take(4)!=b'GGUF' or number('I') not in (2,3):raise ValueError('Expected GGUF v2/v3')
+        number('Q');count=number('Q')
+        if count>100000:raise ValueError('Too many GGUF metadata entries')
+        data={}
+        for _ in range(count):
+            key=string();kind=number('I')
+            keep=(key.startswith('general.') or key.endswith(('.block_count','.context_length','.pooling_type')) or key=='tokenizer.chat_template')
+            result=value(kind,keep)
+            if keep:data[key]=result
+    architecture=data.get('general.architecture','unknown');template=data.get('tokenizer.chat_template') or ''
+    thinking=[False,True] if 'enable_thinking' in template else ([True] if '<think>' in template or 'thinking' in template.lower() else [False])
+    quantization={0:'F32',1:'F16',2:'Q4_0',3:'Q4_1',7:'Q8_0',8:'Q5_0',9:'Q5_1',10:'Q2_K',11:'Q3_K_S',12:'Q3_K_M',13:'Q3_K_L',14:'Q4_K_S',15:'Q4_K_M',16:'Q5_K_S',17:'Q5_K_M',18:'Q6_K'}.get(data.get('general.file_type'))
+    return {'architecture':architecture,'layers':data.get(architecture+'.block_count'), 'quantization':quantization,
+            'context':data.get(architecture+'.context_length',32768),'name':data.get('general.name',Path(path).stem),
+            'template':bool(template),'thinking_values':thinking,'thinking_source':'chat_template',
+            'kind':'embedding' if 'embed' in architecture or architecture+'.pooling_type' in data else ('projector' if architecture=='clip' else 'chat')}
+
+def catalog(config):
+    root=Path(config.get('models_directory') or Path(config['profiles']['production_v5']['model']).parent).resolve()
+    selected=str(Path(config['profiles']['production_v5']['model']).resolve())
+    excluded={str(Path(config[k]).resolve()) for k in ('draft','projector') if config.get(k)}
+    excluded.add(str(Path(config['embedding']['model']).resolve()))
+    items=[];errors=[]
+    for index,path in enumerate(sorted(root.rglob('*.gguf'))):
+        if index>=256:break
+        if str(path.resolve()) in excluded or not path.resolve().is_relative_to(root):continue
+        try:
+            info=metadata(path)
+            if info['kind']!='chat' or not info['template']:continue
+            items.append({**info,'path':str(path.resolve()),'selected':str(path.resolve())==selected})
+        except (OSError,ValueError,UnicodeError) as exc:errors.append({'path':str(path),'error':str(exc)})
+    return {'directory':str(root),'models':items,'errors':errors}
+
+def profile(config,path):
+    resolved=Path(path).resolve()
+    item=next((m for m in catalog(config)['models'] if m['path']==str(resolved)),None)
+    if item is None:raise ValueError('Escolha um GGUF de chat válido da pasta de modelos.')
+    with resolved.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
+    return {**item,'model':str(resolved),'model_sha256':digest,'alias':resolved.stem,'experimental':False}

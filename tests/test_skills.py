@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from App.verna_core import VernaCore
-from tools import skills, registry, capabilities
+from tools import skills, registry, capabilities, tool_result
 
 
 class SkillsTests(unittest.TestCase):
@@ -63,14 +63,81 @@ class SkillsTests(unittest.TestCase):
     def test_model_read_activates_once_and_context_budget_is_enforced(self):
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('Use a workflow')
-        core._executar_operacao('skills', {'action':'read','name':'example'}, False)
-        core._executar_operacao('skills', {'action':'read','name':'example'}, False)
+        core._executar_uma_chamada('skills', {'action':'read','name':'example'})
+        core._executar_uma_chamada('skills', {'action':'read','name':'example'})
         self.assertEqual(sum('WORKFLOW_MARKER' in m.get('content','') for m in core.historico), 1)
         for i in range(4):
             (self.root/f'large{i}.md').write_text('x'*5900, encoding='utf-8')
         core._activate_skill('large0')
         core._activate_skill('large1')
         with self.assertRaises(ValueError): core._activate_skill('large2')
+
+    def test_catalog_reaches_model_without_loading_instruction_bodies(self):
+        core = VernaCore(None, persistir=False)
+        core._preparar_toolkit('Find a relevant workflow')
+        context = json.dumps(core.historico)
+        self.assertIn('Test workflow', context)
+        self.assertNotIn('WORKFLOW_MARKER', context)
+        self.assertEqual(core._active_skills, {})
+
+    def test_model_loaded_body_is_removed_next_turn_without_orphaning_tool_calls(self):
+        core = VernaCore(None, persistir=False)
+        core._preparar_toolkit('Read a skill')
+        core.historico.append({'role':'assistant','content':'','tool_calls':[
+            {'id':'skill-call','function':{'name':'skills','arguments':{'action':'read','name':'example'}}}]})
+        result = core._executar_uma_chamada('skills', {'action':'read','name':'example'})
+        self.assertTrue(tool_result.normalize(result)['ok'])
+        core.historico.append({'role':'tool','tool_name':'skills','tool_call_id':'skill-call','content':result})
+        self.assertIn('WORKFLOW_MARKER', json.dumps(core.historico))
+        core._preparar_toolkit('Unrelated next turn')
+        self.assertNotIn('WORKFLOW_MARKER', json.dumps(core.historico))
+        self.assertEqual(core._active_skills, {})
+        self.assertTrue(any(m.get('tool_call_id') == 'skill-call' for m in core.historico))
+
+    def test_three_skill_limit_and_reloading_on_next_turn(self):
+        core = VernaCore(None, persistir=False)
+        for i in range(4):
+            (self.root/f'small{i}.md').write_text(f'Workflow {i}', encoding='utf-8')
+        for i in range(3):
+            core._activate_skill(f'small{i}')
+        with self.assertRaises(ValueError): core._activate_skill('small3')
+        self.assertEqual(len(core._active_skills), 3)
+        core._preparar_toolkit('/skill example first request')
+        self.file.write_text('UPDATED_WORKFLOW', encoding='utf-8')
+        core._preparar_toolkit('/skill example second request')
+        self.assertIn('UPDATED_WORKFLOW', json.dumps(core.historico))
+        self.assertNotIn('WORKFLOW_MARKER', json.dumps(core.historico))
+
+    def test_restricted_agent_cannot_activate_unavailable_tool(self):
+        core = VernaCore(None, persistir=False)
+        core._restrito = True
+        core._nomes_de_tools = {'file_ops'}
+        result = core._executar_uma_chamada('skills', {'action':'read','name':'example'})
+        self.assertEqual(tool_result.normalize(result)['status'], 'blocked')
+        self.assertEqual(core._active_skills, {})
+
+    def test_commands_preserve_history_in_both_modes_without_retrieval_or_inference(self):
+        for method in ('enviar_mensagem','enviar_mensagem_autonoma'):
+            with self.subTest(method=method):
+                core = VernaCore(123, persistir=True)
+                with patch('tools.memory.search') as retrieval, patch.object(core, '_consultar_com_recuperacao') as model, \
+                     patch('App.verna_core.conversation_store.adicionar_mensagem') as save:
+                    answer = getattr(core, method)('/skills')
+                self.assertIn('/skill example', answer)
+                retrieval.assert_not_called()
+                model.assert_not_called()
+                self.assertEqual([c.args[1:3] for c in save.call_args_list], [('user','/skills'),('assistant',answer)])
+
+    def test_active_workflow_survives_context_pruning(self):
+        core = VernaCore(None, persistir=False)
+        core._preparar_toolkit('/skill example perform the task')
+        core.max_historico_chars = core._tamanho_historico() + 100
+        core.historico.append({'role':'user','content':'old data '*2000})
+        core._mensagem_tarefa = {'role':'user','content':'current request'}
+        core.historico.append(core._mensagem_tarefa)
+        core._podar_historico()
+        self.assertIn('WORKFLOW_MARKER', json.dumps(core.historico))
+        self.assertLessEqual(core._tamanho_historico(), core.max_historico_chars)
 
     def test_autonomous_mode_receives_explicit_workflow(self):
         core = VernaCore(None, persistir=False)

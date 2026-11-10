@@ -132,10 +132,25 @@ def json_tool_payload(payload):
 
 def validate_arguments(arguments, parameters):
     try:
+        # Discriminated action branches provide much better errors than the
+        # outer anyOf's generic 'not valid under any schema'. Never repair data.
+        if isinstance(arguments, dict) and isinstance(parameters, dict):
+            for discriminator in ('action', 'acao'):
+                value = arguments.get(discriminator)
+                if not isinstance(value, str):
+                    continue
+                for branch in parameters.get('anyOf', []):
+                    constraint = branch.get('properties', {}).get(discriminator, {})
+                    if value in constraint.get('enum', []):
+                        issue = next(Draft202012Validator(branch, registry=Registry()).iter_errors(arguments), None)
+                        if issue is not None:
+                            path = '.'.join(map(str, issue.absolute_path)) or discriminator + '=' + value
+                            raise ValueError(path + ': ' + issue.message)
         validator = Draft202012Validator(parameters, registry=Registry())
         error = next(validator.iter_errors(arguments), None)
         if error is not None:
-            raise ValueError(error.message)
+            path = '.'.join(map(str, error.absolute_path))
+            raise ValueError((path + ': ' if path else '') + error.message)
     except ValueError:
         raise
     except Exception as exc:

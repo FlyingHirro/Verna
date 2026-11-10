@@ -104,6 +104,7 @@ class RecoveryTests(unittest.TestCase):
             self.core._consultar_com_recuperacao(self.payload, 10)
         self.assertEqual(seen, [4096, 8192])
 
+    @patch('tools.model_config.BACKEND','ollama')
     def test_update_requests_use_code_generation_settings(self):
         for prompt in ('Update your Spotify tool, so that you can access my private playlists. If needed, search for the documentation',
                        'Fix the Spotify tool', 'Atualize a ferramenta Spotify', 'corrigir ferramenta',
@@ -147,6 +148,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tool_protocol.decode_json_tool_response({'message': {'content': json.dumps(data)}}, TOOLS)
 
+    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_gemma_json_stream_enables_channel_parser(self):
         requests, records = [], []
         self.core._json_tool_mode = True
@@ -178,6 +180,7 @@ class RecoveryTests(unittest.TestCase):
             info.model_dump.return_value = {'details': {'family': 'llama'}, 'capabilities': []}
             self.assertFalse(ollama_support.json_transport_needs_thinking('another-alias'))
 
+    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_thinking_only_is_empty_in_telemetry_without_saving_thoughts(self):
         records = []
         def handler(request):

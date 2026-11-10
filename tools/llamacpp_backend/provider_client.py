@@ -2,7 +2,13 @@
 import copy,json
 from urllib.parse import urlsplit
 import httpx
-from .openai_stream import messages_to_openai,normalized_http_stream,StreamProtocolError
+from .openai_stream import messages_to_openai,normalized_http_stream,StreamProtocolError,timing_metadata
+
+GEMMA_THINKING_INSTRUCTION = (
+    'THINKING MODE IS ON. Start every response with nonempty reasoning in your native thought channel, '
+    'including before tool calls. The instruction to answer directly applies only to the final answer, '
+    'not to the thought channel.'
+)
 
 class ResponseView:
     def __init__(self,value):self._value=value
@@ -35,7 +41,7 @@ def normalize_complete(response,model):
     if calls:result['tool_calls']=calls
     usage=response.get('usage') or {}
     return ResponseView({'model':model,'done':True,'done_reason':'stop' if reason=='tool_calls' else reason,'message':result,
-                         'prompt_eval_count':usage.get('prompt_tokens'),'eval_count':usage.get('completion_tokens')})
+                         'prompt_eval_count':usage.get('prompt_tokens'),'eval_count':usage.get('completion_tokens'), **timing_metadata(response)})
 
 class LlamaCppClient:
     """Runtime descriptor must come from a validated, exactly matching launcher."""
@@ -60,10 +66,23 @@ class LlamaCppClient:
         converted=messages_to_openai(messages)
         if not any(m.get('role')=='system' for m in converted) and self.runtime.get('system'):
             converted.insert(0,{'role':'system','content':self.runtime['system']})
+        if think and self.runtime.get('family') == 'gemma4':
+            # Gemma can interpret the harness's "answer directly" as skipping
+            # reasoning even with enable_thinking. Scope the instruction to the
+            # user's enabled setting, without changing history or adding thoughts.
+            system = next((m for m in converted if m.get('role') == 'system'), None)
+            if system is None:
+                converted.insert(0, {'role':'system', 'content':GEMMA_THINKING_INSTRUCTION})
+            else:
+                system['content'] = GEMMA_THINKING_INSTRUCTION + '\n\n' + system['content']
         body={'model':self.runtime['server_alias'],'messages':converted,'stream':bool(stream),
               'temperature':0.7,'max_tokens':512,'top_k':40,'top_p':0.9,'min_p':0.0,
-              'repeat_penalty':1.12,'repeat_last_n':128,'stop':['<|im_end|>'],
+              'repeat_penalty':1.12,'repeat_last_n':128,
+              'reasoning_format':'deepseek',
               'chat_template_kwargs':{'enable_thinking':think}}
+        if not self.runtime.get('thinking_toggle',True):body.pop('chat_template_kwargs')
+        if not self.runtime.get('vision_verified',True) and any(m.get('images') for m in messages):
+            raise ValueError('O modelo selecionado não tem projetor de visão configurado.')
         mapping={'num_predict':'max_tokens','temperature':'temperature','seed':'seed','top_k':'top_k','top_p':'top_p','min_p':'min_p',
                  'repeat_penalty':'repeat_penalty','repeat_last_n':'repeat_last_n','stop':'stop','presence_penalty':'presence_penalty',
                  'frequency_penalty':'frequency_penalty','num_keep':'n_keep','typical_p':'typical_p'}
@@ -83,10 +102,14 @@ class LlamaCppClient:
             def iterate():
                 request=self._client.build_request('POST','v1/chat/completions',json=body)
                 response=self._client.send(request,stream=True)
-                for chunk in normalized_http_stream(response,model):yield ResponseView(chunk)
+                for chunk in normalized_http_stream(response,model):
+                    if chunk.get('done'):chunk['context_window']=self.runtime['context']
+                    yield ResponseView(chunk)
             return iterate()
         response=self._client.post('v1/chat/completions',json=body);response.raise_for_status()
-        return normalize_complete(response.json(),model)
+        result=normalize_complete(response.json(),model)
+        result._value['context_window']=self.runtime['context']
+        return result
     def show(self,model):
         if model not in self.runtime['aliases']:raise ValueError('Unknown local model alias')
         response=self._client.get('props');response.raise_for_status();props=response.json()
@@ -95,27 +118,6 @@ class LlamaCppClient:
         if caps.get('supports_tools'):capabilities.append('tools')
         if self.runtime.get('thinking_verified'):capabilities.append('thinking')
         if self.runtime.get('vision_verified'):capabilities.append('vision')
-        return ResponseView({'details':{'family':'gemma4'},'capabilities':capabilities,'thinking':{'values':[False,True]},
+        return ResponseView({'details':{'family':self.runtime.get('family','unknown')},'capabilities':capabilities,'thinking':{'values':[False,True]},
                              'modelinfo':{'llamacpp.context':self.runtime['context']},'parameters':'','template':props.get('chat_template','')})
     def generate(self,**kwargs):raise ValueError('generate/raw transport is not enabled in this staged provider; no fallback performed')
-
-class CloseGroup:
-    def __init__(self,*clients):self.clients=clients
-    def close(self):
-        for client in self.clients:
-            try:client.close()
-            except Exception:pass
-
-class RoutingClient:
-    """Keep embeddings on existing encoder; cancellation closes both clients."""
-    def __init__(self,llama,ollama):
-        self.llama,self.ollama=llama,ollama;self._client=CloseGroup(llama._client,ollama._client)
-    def __enter__(self):
-        self.llama.__enter__();self.ollama.__enter__();return self
-    def __exit__(self,*args):
-        try:return self.llama.__exit__(*args)
-        finally:self.ollama.__exit__(*args)
-    def chat(self,**kwargs):return self.llama.chat(**kwargs)
-    def show(self,model):return self.llama.show(model)
-    def generate(self,**kwargs):return self.llama.generate(**kwargs)
-    def embed(self,*args,**kwargs):return self.ollama.embed(*args,**kwargs)

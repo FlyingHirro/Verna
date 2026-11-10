@@ -6,6 +6,7 @@
   <title>Verna</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="vendor/highlight.css" />
+  <link rel="stylesheet" href="vendor/katex/katex.min.css" />
   <link rel="stylesheet" href="workspace.css" />
   <link rel="stylesheet" href="redesign.css" />
   <link rel="stylesheet" href="workbench.css" />
@@ -62,13 +63,6 @@
 
       <button type="button" id="openSettings" aria-controls="settingsPage">Configurações <span aria-hidden="true">↗</span></button>
       <details class="rail-settings" hidden><summary>Workspace e ferramentas</summary>
-      <div class="rail-section">
-        <span class="rail-label">Thinking</span>
-        <select class="thinking-select" id="thinkingSelect" title="Modo e nível de thinking do modelo">
-          <option value="ligado" selected>Ligado (padrão)</option>
-          <option value="desligado">Desligado</option>
-        </select>
-      </div>
       <label class="layout-preference" for="workspacePreset">Workspace
         <select id="workspacePreset"><option value="custom">Personalizado</option><option value="focus">Focus</option><option value="development">Development</option><option value="research">Research</option><option value="diagnostics">Diagnostics</option></select>
       </label>
@@ -137,6 +131,14 @@
                 </button>
               </div>
               <div class="tools-menu-divider"></div>
+              <label class="tools-menu-section" for="thinkingSelect">
+                <span class="tools-menu-heading">Thinking</span>
+                <select class="thinking-select" id="thinkingSelect" title="Thinking do modelo">
+                  <option value="ligado" selected>Ligado (padrão)</option>
+                  <option value="desligado">Desligado</option>
+                </select>
+              </label>
+              <div class="tools-menu-divider"></div>
               <label class="loop-mode-option" id="autonomoSwitchWrap" title="Continua trabalhando até concluir ou você cancelar">
                 <span class="loop-mode-copy">
                   <span class="research-option-title">Modo looping</span>
@@ -167,6 +169,14 @@
           <p class="eyebrow">SEU ESPAÇO, DO SEU JEITO</p>
           <h1 id="settingsTitle" tabindex="-1">Configurações</h1>
           <p class="page-intro">Um ambiente mais confortável para as suas ideias. As alterações são aplicadas na hora.</p>
+          <section class="settings-card" aria-labelledby="modelsTitle">
+            <header><div><h2 id="modelsTitle">Modelo local</h2><p>Coloque um GGUF na pasta de modelos e selecione abaixo.</p></div></header>
+            <p id="modelsDirectory" class="workspace-hint"></p>
+            <div class="setting-row"><label for="localModelSelect">Modelo de conversa</label><select id="localModelSelect"></select></div>
+            <p id="modelMetadata" class="workspace-hint"></p>
+            <footer class="settings-footer"><button type="button" id="openModelsDirectory">Abrir pasta</button><button type="button" id="chooseModelsDirectory">Escolher pasta</button><button type="button" id="refreshModels">Atualizar lista</button><button type="button" id="applyModel">Carregar modelo</button><button type="button" id="unloadModel">Descarregar modelo</button></footer>
+            <p id="modelStatus" role="status"></p>
+          </section>
           <section class="settings-card" aria-labelledby="appearanceTitle">
             <header><span class="section-number" aria-hidden="true">01</span><div><h2 id="appearanceTitle">Aparência</h2><p>Encontre o equilíbrio entre foco e personalidade.</p></div></header>
             <div class="setting-row"><div><label for="themePreference">Tema</label><p>Acompanhe o sistema ou escolha uma paleta.</p></div><select id="themePreference"><option value="system">Acompanhar sistema</option><option value="dark">Escuro · Grafite</option><option value="light">Claro · Papel</option><option value="sepia">Sépia · Areia</option></select></div>
@@ -263,6 +273,8 @@
   <script src="vendor/marked.js"></script>
   <script src="vendor/purify.js"></script>
   <script src="vendor/highlight.js"></script>
+  <script src="vendor/katex/katex.min.js"></script>
+  <script src="math.js"></script>
   <script src="icons.js"></script>
   <script src="toolkit-menu.js"></script>
   <script src="app.js"></script>
@@ -278,5 +290,6 @@
   <script src="activity-inbox.js"></script>
   <script src="ui-diagnostics.js"></script>
   <script src="settings.js"></script>
+  <script src="tool-mentions.js"></script>
 </body>
 </html>

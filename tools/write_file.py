@@ -2,7 +2,7 @@
 Tool: write_file
 
 Escreve conteúdo em um arquivo (JSON ou texto puro) dentro da pasta do
-usuário. É o par oposto do read_file: read_file lê, write_file cria ou
+usuário. Complementa file_ops: aceita JSON nativo para criar ou
 atualiza.
 
 Aceita o conteúdo de dois jeitos:
@@ -23,7 +23,7 @@ A reordenação é feita em Python, recursivamente, antes do json.dumps().
 
 Segurança:
   - Só escreve dentro da pasta do usuário (RAIZ_PADRAO), mesma restrição
-    do file_search.py / compare_field_across_files.py.
+    do compare_field_across_files.py.
   - RECUSA sobrescrever um arquivo já existente por padrão — precisa
     overwrite=true explícito. Rede de segurança contra apagar sem querer
     algo que já estava lá.

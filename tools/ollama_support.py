@@ -1,11 +1,18 @@
-"""Configured official Ollama clients shared by chat, vision and embeddings."""
+"""Measured local inference clients shared by chat, vision and embeddings."""
 import httpx
 import threading
 import time
 import uuid
 import json
 from functools import lru_cache
-from ollama import Client, ResponseError
+try:
+    from ollama import Client, ResponseError
+except ImportError:
+    Client = None
+    class ResponseError(Exception):
+        def __init__(self, error, status_code=-1):
+            super().__init__(error)
+            self.error, self.status_code = error, status_code
 
 from tools.toolkit_support import OLLAMA_BASE
 from tools.model_config import BACKEND
@@ -37,10 +44,14 @@ def ollama_client(timeout=120, connect_timeout=10, queue_priority=0, **kwargs):
     """Create a scoped client; callers close it with a with statement."""
     control = execution.ExecutionControl(timeout=timeout, parent=execution.current())
     remaining = control.remaining(timeout)
-    client = Client(host=OLLAMA_BASE, timeout=httpx.Timeout(remaining, connect=min(connect_timeout, remaining)), **kwargs)
+    request_timeout = httpx.Timeout(remaining, connect=min(connect_timeout, remaining))
     if BACKEND == "llamacpp":
         from tools.llamacpp_backend.factory import create_client
-        client = create_client(client, timeout=httpx.Timeout(remaining, connect=min(connect_timeout, remaining)), client_kwargs=kwargs)
+        client = create_client(None, timeout=request_timeout, client_kwargs=kwargs)
+    else:
+        if Client is None:
+            raise ValueError('The optional Ollama backend requires pip install ollama.')
+        client = Client(host=OLLAMA_BASE, timeout=request_timeout, **kwargs)
     return MeasuredClient(client, control, queue_priority=queue_priority)
 
 
@@ -73,8 +84,12 @@ class MeasuredClient:
         if name not in {'chat', 'embed', 'show', 'generate'}:
             return target
         def request(*args, **kwargs):
-            entry = {'request_id': uuid.uuid4().hex, 'method': name, 'model': kwargs.get('model') or (args[0] if args else None),
+            entry = {'request_id': uuid.uuid4().hex, 'backend': BACKEND,
+                     'method': name, 'model': kwargs.get('model') or (args[0] if args else None),
                      'started': time.time(), 'status': 'running', 'stream': bool(kwargs.get('stream'))}
+            configured=getattr(self.client,'config',{})
+            if name=='chat' and isinstance(configured,dict):
+                entry['model']=configured.get('profiles',{}).get('production_v5',{}).get('alias',entry['model'])
             owner = execution.current()
             entry.update(getattr(owner, 'info', {}))
             entry['request_id'] = getattr(owner, 'request_id', None) or entry['request_id']
@@ -91,7 +106,7 @@ class MeasuredClient:
             started = time.monotonic()
             def observe(response):
                 body = response.model_dump(exclude_none=True)
-                for key in ('done_reason', 'total_duration', 'load_duration', 'prompt_eval_duration', 'eval_duration', 'prompt_eval_count', 'eval_count'):
+                for key in ('done_reason', 'total_duration', 'load_duration', 'prompt_eval_duration', 'eval_duration', 'prompt_eval_count', 'eval_count', 'context_window'):
                     if key in body:
                         entry[key] = body[key]
                 msg = body.get('message') or {}

@@ -489,7 +489,7 @@ def _atualizar(nome, args):
         return (
             f"Error: the saved source of '{nome}' has no stored implementation (it was made by an "
             "older version), so send the full 'implementation' (and 'imports' if needed). "
-            f"Use read_file on {caminho} to see the current code."
+            f"Use file_ops(action=read) on {caminho} to see the current code."
         )
 
     try:

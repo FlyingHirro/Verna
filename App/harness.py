@@ -25,7 +25,12 @@ def build_system_prompt(personality, tools_directory):
     return (personality.rstrip() + '\n\n'
             + f'[Operating instructions from {HARNESS_PATH}]\n' + load_harness()
             + '\n[End operating instructions]\n'
-            + '\nTOOLS DIRECTORY (absolute): ' + tools_directory)
+            + '\nTOOLS DIRECTORY (absolute): ' + tools_directory
+            + '\nAPPLICATION DIRECTORY (absolute): ' + str(Path(tools_directory).parent)
+            + '\nApplication source, App/ui, tools, skills and VERNA.md may be read and edited '
+              'within explicit user requests, subject to tool confirmation. Use absolute paths '
+              'when another project is active. Restart after native code changes. '
+              'tools/generated remains managed through create_tool.')
 
 
 def merge_system_messages(messages):

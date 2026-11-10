@@ -106,6 +106,17 @@
         const duration = Number.isFinite(payload.duration) ? ` · ${payload.duration.toFixed(2)} s` : '';
         card.querySelector('summary').textContent = `${payload.nome} · ${statuses[card.dataset.status] || card.dataset.status}${duration}`;
         card.querySelector('.execution-result').textContent = payload.resultado || 'Resultado vazio';
+        const visual = payload.browser_visual;
+        if (visual && typeof visual.image === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(visual.image)) {
+          card.querySelector('.browser-visual')?.remove();
+          const figure = document.createElement('figure'); figure.className = 'browser-visual';
+          const image = document.createElement('img'); image.src = visual.image;
+          image.alt = 'Tela capturada do navegador da Verna'; image.loading = 'lazy';
+          const state = visual.analysis_status === 'ok' ? 'Analisada pela visão' : 'Capturada · análise indisponível';
+          figure.append(node('strong', `Navegador · ${state}`), image,
+            node('figcaption', visual.description || 'Captura da página atual'));
+          card.querySelector('.execution-result').before(figure);
+        }
       } else eventCard(`${payload.nome} · Resultado sem identificador de chamada`);
     },
     generationStart() { started = performance.now(); cancelRequested = false; elapsed = firstThought = null; eventCard('Solicitação enviada · Pensando'); },
@@ -119,19 +130,26 @@
     }
   };
   function renderMetrics() {
-    const state = {ready: 'Disponível', pending: 'Aguardando inicialização', error: 'Erro', stopped: 'Encerrado'};
+    const state = {ready: 'Disponível', configured: 'Configurado · carregamento sob demanda', pending: 'Aguardando inicialização', error: 'Erro', stopped: 'Encerrado'};
+    const backend = snapshot.backend === 'llamacpp' ? 'llama.cpp' : 'Ollama';
     const last = snapshot.requests?.[0];
     const rate = last?.eval_duration > 0 && Number.isFinite(last?.eval_count) ? last.eval_count / (last.eval_duration / 1e9) : null;
+    const runtime = snapshot.runtime || {}, memory = snapshot.memory || {};
+    const gib = bytes => Number.isFinite(bytes) ? `${(bytes / 1073741824).toFixed(2)} GiB` : 'Sem leitura';
+    const context = runtime.context_window ?? last?.context_window ?? last?.options?.num_ctx;
     const rows = [
       ['Modelo configurado', snapshot.model || 'Indisponível'],
-      ['Motor Ollama', state[snapshot.engine] || snapshot.engine || 'Indisponível'],
+      [`Motor ${backend}`, typeof runtime.loaded === 'boolean' ? (runtime.loaded ? 'Carregado' : 'Descarregado · carregamento sob demanda') : state[snapshot.engine] || snapshot.engine || 'Indisponível'],
       ['Duração da solicitação', elapsed === null ? 'Indisponível' : `${elapsed.toFixed(2)} s (inclui ferramentas)`],
       ['Primeiro trecho de pensamento', firstThought === null ? 'Indisponível' : `${firstThought.toFixed(2)} s após envio`],
-      ['Última chamada ao Ollama', last ? `${last.model} · ${last.status} · ${(last.duration_ms / 1000).toFixed(2)} s` : 'Indisponível'],
+      ['Última chamada ao modelo', last ? `${last.model} · ${last.status} · ${(last.duration_ms / 1000).toFixed(2)} s` : 'Indisponível'],
       ['Tokens de entrada / saída', last ? `${last.prompt_eval_count ?? '—'} / ${last.eval_count ?? '—'}` : 'Indisponível'],
-      ['Tokens por segundo', rate == null ? 'Indisponível' : rate.toFixed(2)], ['Janela de contexto', 'Indisponível'],
+      ['Tokens por segundo', rate == null ? 'Sem medição de geração nesta chamada' : rate.toFixed(2)], ['Janela de contexto', context == null ? 'Sem modelo configurado' : `${context} tokens${runtime.loaded === false ? ' (configurada)' : ''}`],
       ['Tempo até primeiro token', last?.first_token_ms == null ? 'Indisponível' : `${last.first_token_ms.toFixed(0)} ms`],
-      ['RAM / VRAM', 'Indisponível'], ['Quantização', 'Indisponível']
+      ['RAM do sistema', `${gib(memory.ram_used)} / ${gib(memory.ram_total)}`],
+      ['VRAM dedicada do sistema', `${gib(memory.vram_used)} / ${gib(memory.vram_total)}`],
+      ['RAM do processo do modelo', Number.isFinite(runtime.runner_ram) ? gib(runtime.runner_ram) : runtime.loaded === false ? 'Modelo descarregado' : 'Sem leitura'],
+      ['Quantização', runtime.quantization || 'Não informada pelo modelo']
     ];
     el('inferenceMetrics').replaceChildren();
     for (const [label, value] of rows) el('inferenceMetrics').append(node('dt', label), node('dd', value));

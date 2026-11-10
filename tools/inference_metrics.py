@@ -1,0 +1,45 @@
+"""Read-only local runtime and system measurements; never loads a model."""
+import json
+import os
+import subprocess
+import psutil
+
+
+def memory_snapshot():
+    memory = psutil.virtual_memory()
+    result = {'ram_used': memory.used, 'ram_total': memory.total}
+    if os.name == 'nt':
+        script = r"""
+$used = (Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction Stop | Measure-Object DedicatedUsage -Sum).Sum
+$total = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' | Get-ItemProperty -ErrorAction SilentlyContinue | Measure-Object 'HardwareInformation.qwMemorySize' -Sum).Sum
+@{used=$used;total=$total} | ConvertTo-Json -Compress
+"""
+        try:
+            response = subprocess.run(['powershell', '-NoProfile', '-Command', script],
+                capture_output=True, text=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+            gpu = json.loads(response.stdout)
+            if isinstance(gpu.get('used'), (int,float)):result['vram_used']=gpu['used']
+            if isinstance(gpu.get('total'), (int,float)) and gpu['total']>0:result['vram_total']=gpu['total']
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            result['vram_error']='Windows did not return GPU memory counters'
+    return result
+
+
+def runtime_snapshot():
+    from tools.llamacpp_backend import factory
+    config = factory.configuration()
+    profile = config['profiles']['production_v5']
+    result = {'context_window':config['default_context'], 'loaded':False,
+              'quantization':profile.get('quantization')}
+    with factory._lock:
+        manager = factory._manager
+        if manager is not None and manager.current is not None:
+            runtime=manager.current
+            result['loaded']=manager.key is not None and manager.driver.alive(runtime)
+            if result['loaded']:
+                props=getattr(manager.driver,'props',{})
+                result['context_window']=props.get('default_generation_settings',{}).get('n_ctx',runtime['key'][0])
+                result['quantization']=props.get('model_ftype') or result['quantization']
+                try:result['runner_ram']=psutil.Process(runtime['process'].pid).memory_info().rss
+                except psutil.Error:pass
+    return result

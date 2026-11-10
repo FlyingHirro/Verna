@@ -316,7 +316,8 @@ function normalizarUrlVisual(url, imagem = false) {
 function renderizarTextoFormatado(container, texto) {
   window.vernaDiagnostics?.count('markdown');
   if (window.marked && window.DOMPurify) {
-    container.innerHTML = DOMPurify.sanitize(marked.parse(String(texto || ""), {breaks: true, gfm: true}), {
+    const source = String(texto || "");
+    container.innerHTML = DOMPurify.sanitize(window.vernaMath ? vernaMath.parse(source) : marked.parse(source, {breaks: true, gfm: true}), {
       FORBID_TAGS: ['style', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea'],
       FORBID_ATTR: ['style', 'srcset'], ALLOW_DATA_ATTR: false
     });
@@ -335,6 +336,7 @@ function renderizarTextoFormatado(container, texto) {
       copy.className = 'copy-code'; copy.addEventListener('click', () => window.vernaWorkspace?.copy(code.textContent));
       code.parentElement.append(copy);
     }
+    window.vernaMath?.render(container);
     return;
   }
   const fonte = String(texto || "");

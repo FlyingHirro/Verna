@@ -4,7 +4,7 @@ Tool: compare_field_across_files
 Versão generalizada de find_max_in_json_files: lê um campo de TODOS os
 arquivos suportados de uma pasta numa única chamada — JSON, YAML, CSV/TSV,
 ou texto puro (linhas 'campo: valor' / 'campo = valor') — e ranqueia, soma,
-tira média ou conta, em vez de precisar de um read_file por arquivo.
+tira média ou conta, em vez de precisar de uma leitura por arquivo.
 
 Existe pra evitar o padrão que travou a análise da pasta de 44 materiais:
 ler arquivo por arquivo esbarra no teto de rodadas de tool call por turno
@@ -20,7 +20,7 @@ Formatos suportados (detectados pela extensão):
   outros (texto) -> procura 'campo: valor' ou 'campo = valor' no texto, ou
                      um regex customizado se fornecido
 
-Segurança: reaproveita a mesma restrição de pasta do file_search.py — só
+Segurança: restringe a busca à pasta do usuário — só
 lê dentro da pasta do usuário (RAIZ_PADRAO), nunca fora dela.
 
 Segue o padrão single-tool (SCHEMA / run()) usado pelos outros tools da
@@ -58,7 +58,7 @@ SCHEMA = {
             "Reads a field from every supported file in a folder (JSON, YAML, "
             "CSV/TSV, or plain text with 'field: value' / 'field = value' lines) "
             "in one call, and ranks, sums, averages, or counts it. ALWAYS use "
-            "this instead of calling read_file once per file when comparing or "
+            "this instead of calling file_ops(action=read) once per file when comparing or "
             "aggregating a field across many files in a folder — reading files "
             "one by one for this is slow and unreliable. Supports nested fields "
             "in JSON/YAML with dot notation, e.g. 'properties.rhaFactor'."

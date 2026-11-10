@@ -73,3 +73,110 @@ def payload(value):
 def text(value):
     data = payload(value)
     return data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str)
+
+
+def compact(value, max_chars):
+    """Trim a context copy without cutting JSON or changing the outcome."""
+    envelope = dict(normalize(value))
+    original = envelope['data']
+    if (isinstance(original, dict) and isinstance(original.get('session_id'), str)
+            and all(isinstance(original.get(key), str) and isinstance(original.get(key + '_page'), dict)
+                    for key in ('stdout', 'stderr'))):
+        return _compact_command(envelope, max_chars)
+    source_page = (isinstance(original, dict) and isinstance(original.get('text'), str)
+                   and type(original.get('offset')) is int and 'next_offset' in original)
+    preview = (original['text'] if source_page else original['preview'] if isinstance(original, dict)
+               and original.get('context_truncated') is True and 'preview' in original
+               else text(value))
+    recovery = {
+        'context_truncated': True,
+        'recovery': 'Use action_history to read the audited result, or file_ops(action=read) with offset or start_line for a focused source page.',
+    }
+    envelope['data'] = ({key: original[key] for key in
+                         ('path', 'offset', 'next_offset', 'truncated', 'size_bytes') if key in original}
+                        if source_page else {})
+    envelope['data'].update(recovery)
+    if envelope['error'] is not None:
+        envelope['error'] = dict(envelope['error'])
+        envelope['error']['message'] = envelope['error']['message'][:160]
+    # Effects may contain unbounded command output, too. Recovery is read-only.
+    if 'effects' in envelope:
+        envelope['effects'] = [{'context_truncated': True}]
+    def encode(count):
+        envelope['data']['text' if source_page else 'preview'] = preview[:count]
+        if source_page:
+            envelope['data']['next_offset'] = (original['offset'] + count if count < len(preview)
+                                              else original['next_offset'])
+            envelope['data']['truncated'] = count < len(preview) or original.get('truncated', False)
+        return json.dumps(envelope, ensure_ascii=False, default=str)
+    low, high = 0, len(preview)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(encode(middle)) <= max_chars:
+            low = middle
+        else:
+            high = middle - 1
+    return encode(low)
+
+
+def _compact_command(envelope, max_chars):
+    """Keep terminal streams and rewind recovery cursors to the visible text."""
+    original = envelope['data']
+    data = {key: original[key] for key in ('session_id', 'running', 'exit_code', 'timed_out',
+            'cancelled', 'terminated', 'cwd', 'tty', 'output_lost') if key in original}
+    result = {**envelope, 'data': data}
+    if result['error']:
+        result['error'] = {**result['error'], 'message': result['error']['message'][:160]}
+    if 'effects' in result:
+        result['effects'] = [{'context_truncated': True}]
+    def encode(count):
+        out_count = min(len(original['stdout']), count // 2)
+        err_count = min(len(original['stderr']), count - out_count)
+        out_count = min(len(original['stdout']), count - err_count)
+        recovery = {'session_id': original['session_id'], 'action': 'poll'}
+        for key, length in (('stdout', out_count), ('stderr', err_count)):
+            data[key] = original[key][:length]
+            page = dict(original[key + '_page'])
+            # Source cursors describe unescaped characters, not JSON bytes.
+            offset = page.get('offset', 0)
+            page['next_offset'] = offset + length
+            page['truncated'] = length < len(original[key]) or page.get('truncated', False)
+            data[key + '_page'] = page
+            recovery[key + '_offset'] = offset + length
+        data.update(context_truncated=True, truncated=True,
+                    recovery='Read the remaining output with process_session and next_call. '
+                             'Changing the command or language does not bypass output limits. '
+                             'Use action_history if the session is no longer available.',
+                    next_call={'name': 'process_session', 'arguments': recovery})
+        return json.dumps(result, ensure_ascii=False, default=str)
+    if len(encode(0)) > max_chars:
+        # A tiny context slot still needs a usable cursor, not a preview of an
+        # escaped JSON object. Remove redundant metadata before shortening text.
+        for key in list(data):
+            if key not in {'session_id', 'running', 'exit_code', 'stdout', 'stderr',
+                           'stdout_page', 'stderr_page', 'output_lost', 'context_truncated', 'truncated', 'next_call'}:
+                data.pop(key, None)
+        original = {**original, **{key + '_page': {field: original[key + '_page'][field]
+                    for field in ('offset', 'next_offset', 'truncated') if field in original[key + '_page']}
+                    for key in ('stdout', 'stderr')}}
+        if result['error']:
+            result['error'] = {'code': result['status'], 'message': 'See audit'}
+        # encode() sets recovery again; keep its compact form below.
+        compact_recovery = True
+    else:
+        compact_recovery = False
+    low, high = 0, len(original['stdout']) + len(original['stderr'])
+    while low < high:
+        middle = (low + high + 1) // 2
+        encoded = encode(middle)
+        if compact_recovery:
+            data.pop('recovery', None)
+            encoded = json.dumps(result, ensure_ascii=False, default=str)
+        if len(encoded) <= max_chars:
+            low = middle
+        else:
+            high = middle - 1
+    encode(low)
+    if compact_recovery:
+        data.pop('recovery', None)
+    return json.dumps(result, ensure_ascii=False, default=str)

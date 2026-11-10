@@ -42,7 +42,7 @@ def image_payload(path):
 def describe(images, question):
     with ollama_client(timeout=180) as client:
         response = client.chat(
-            model=VISION_MODEL, stream=False,
+            model=VISION_MODEL, stream=False, think=False,
             messages=[{"role": "user", "content": question, "images": images}],
             options={"temperature": .2, "num_predict": 1200},
         )

@@ -1,21 +1,36 @@
 """General file operations, explicit edits and bounded recursive search."""
 import csv
-import fnmatch
 import os
 import shutil
 import math
 from tools.toolkit_support import schema, prop, result, path_arg
 from tools.directory_listing import list_directory
+from tools.text_reader import READ_PROPERTIES, read_text_page
+from tools.file_editing import MAX_EDIT_BYTES, digest, edit_text, write_text, revision
+from tools.repository_search import search
 from tools import write_file
 
-SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, recursive glob, regex grep and CSV read/filter/summarize. Native tools and helpers in Verna's tools directory can be read/edited here; restart Verna to load native changes. Edits require confirmation. Generated tools must be created/updated with create_tool. No overwrite unless overwrite=true.", {
+SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Edits require confirmation. Manage generated tools with create_tool. No overwrite unless overwrite=true.", {
     "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv"]),
-    "path": prop(), "destination": prop(), "text": prop(), "find": prop(), "replacement": prop(),
-    "expected_count": prop("integer", description="For edit: required number of literal matches; default 1"),
+    "path": prop(), "destination": prop(), "text": prop(description="Write/append text; atomic operations are limited to 10 MB."), "find": prop(description="Edit only: exact source text to replace. For searching use action=grep with regex instead."), "replacement": prop(),
+    "expected_count": prop("integer", minimum=1, description="For edit: required literal match count; default 1. For a batch this is the default per entry; an entry's expected_count overrides it."),
+    "edits": prop("array", description="For edit: 1..100 sequential literal edits committed together only if every match count passes. Use instead of top-level find/replacement.", minItems=1, maxItems=100,
+                  items={"type": "object", "properties": {"find": prop(minLength=1), "replacement": prop(),
+                         "expected_count": prop("integer", minimum=1)}, "required": ["find", "replacement"], "additionalProperties": False}),
+    "expected_sha256": prop(description="Optional for edit/write/append: exact full 64-character SHA-256 from a recent read. Prefer short expected_revision or omit this optional hash when using the core read guard. Never shorten or reconstruct it.", pattern="^[0-9a-fA-F]{64}$"),
+    "expected_revision": prop(description="Optional for edit/write/append: copy the short revision returned by a recent file_ops read to reject stale content. References expire after app restart or cache eviction; reread if unknown.", pattern="^r[0-9a-f]{10}$"),
+    "dry_run": prop("boolean", description="For edit: validate every edit and return a diff without changing the file."),
     "overwrite": prop("boolean"), "recursive": prop("boolean"),
-    "pattern": prop(description="Glob, default *; grep regex uses regex field"), "regex": prop(),
-    "encoding": prop(description="Default utf-8-sig"), "limit": prop("integer", description="List default 50, max 200"),
-    "offset": prop("integer", description="List pagination; use next_offset. Directories end in /"),
+    "pattern": prop(description="File-name glob filter, e.g. **/*.py; default *. The content query for grep goes in regex."),
+    "regex": prop(description="Required for grep: search expression as a STRING, e.g. regex='Launch codename:'. Never a boolean. Use literal=true to search exact text."),
+    "literal": prop("boolean", description="Grep: treat regex as literal text."),
+    "ignore_case": prop("boolean", description="Grep: case-insensitive matching."),
+    "files_only": prop("boolean", description="Grep: return matching file paths once each."),
+    "context_lines": prop("integer", minimum=0, maximum=3, description="Grep: surrounding lines per match, default 0."),
+    "include_ignored": prop("boolean", description="Search: include .git, node_modules, virtual environments and cache folders; default false."),
+    "limit": prop("integer", description="List default 50/max 200; glob/grep default 100/max 1000; CSV max 10000."),
+    **READ_PROPERTIES,
+    "offset": prop("integer", minimum=0, description="List/search entry offset, or read character offset; use returned next_offset."),
     "column": prop(description="CSV filter column"), "equals": prop(), "delimiter": prop(description="CSV delimiter; default comma"),
 }, ["action", "path"])
 
@@ -23,24 +38,11 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
 # constrained decoding enforce the arguments required by each operation.
 SCHEMA['function']['parameters']['anyOf'] = [
     {'properties': {'action': {'enum': ['write', 'append']}}, 'required': ['text']},
-    {'properties': {'action': {'enum': ['edit']}}, 'required': ['find', 'replacement']},
+    {'properties': {'action': {'enum': ['edit']}}, 'anyOf': [{'required': ['find', 'replacement']}, {'required': ['edits']}]},
     {'properties': {'action': {'enum': ['move', 'rename']}}, 'required': ['destination']},
     {'properties': {'action': {'enum': ['grep']}}, 'required': ['regex']},
     {'properties': {'action': {'enum': ['read', 'delete', 'mkdir', 'list', 'glob', 'csv']}}},
 ]
-
-
-def _walk(root, pattern, recursive):
-    for base, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(base, d))
-                         and not getattr(os.path, "isjunction", lambda p: False)(os.path.join(base, d)))
-        for name in sorted(files):
-            path = os.path.join(base, name)
-            relative = os.path.relpath(path, root).replace("\\", "/")
-            if fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(relative, pattern):
-                yield path
-        if not recursive:
-            break
 
 
 def run(args):
@@ -64,30 +66,26 @@ def run(args):
     encoding = args.get("encoding", "utf-8-sig")
     limit = max(1, min(10000, int(args.get("limit", 100))))
     if action == "read":
-        with path.open(encoding=encoding) as f:
-            text = f.read(100001)
-        return result({"path": str(path), "text": text[:100000], "truncated": len(text) > 100000})
+        before = path.stat()
+        page = read_text_page(path, args)
+        if before.st_size <= MAX_EDIT_BYTES:
+            raw = path.read_bytes()
+            after = path.stat()
+            if (before.st_size, before.st_mtime_ns, before.st_ino) == (after.st_size, after.st_mtime_ns, after.st_ino):
+                page['sha256'] = digest(raw)
+                page['revision'] = revision(path, raw)
+                page['edit_hint'] = ('For ordinary edits, use action=edit with find/replacement or edits. '
+                                     'The core already checks for changes since this read; optional preconditions may be omitted. '
+                                     'For an explicit precondition, copy this short revision into expected_revision. '
+                                     'Only use expected_sha256 when copying its entire 64-character value exactly.')
+            else:
+                page['changed_during_read'] = True
+                page['continuation'] = 'File changed during this read; reread before editing.'
+        return result(page)
     if action in {"write", "append"}:
-        text = args["text"]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if action == "append" else "w" if args.get("overwrite") else "x"
-        with path.open(mode, encoding=args.get("encoding", "utf-8"), newline="") as f:
-            f.write(text)
-        return result({"path": str(path), "chars_written": len(text)})
+        return result(write_text(path, args, append=action == "append"))
     if action == "edit":
-        if not args.get("find"):
-            raise ValueError("find must be nonempty")
-        if path.stat().st_size > 10_000_000:
-            raise ValueError("edit limited to 10 MB")
-        raw = path.read_bytes()
-        # utf-8-sig reads BOMs, but must not add one to BOM-less files.
-        output_encoding = "utf-8" if encoding == "utf-8-sig" and not raw.startswith(b"\xef\xbb\xbf") else encoding
-        text = raw.decode(encoding)
-        count = text.count(args["find"])
-        if count != int(args.get("expected_count", 1)) or count == 0:
-            raise ValueError(f"found {count} matches; expected {args.get('expected_count', 1)}; file unchanged")
-        path.write_bytes(text.replace(args["find"], args.get("replacement", "")).encode(output_encoding))
-        return result({"path": str(path), "replacements": count})
+        return result(edit_text(path, args))
     if action in {"move", "rename"}:
         destination = path_arg(args, "destination")
         if destination.exists():
@@ -117,34 +115,7 @@ def run(args):
     if action == "list":
         return list_directory(path, args)
     if action in {"glob", "grep"}:
-        if not path.exists():
-            raise FileNotFoundError(path)
-        import regex
-        matcher = regex.compile(args["regex"]) if action == "grep" else None
-        entries, skipped, scanned = [], 0, 0
-        paths = [str(path)] if path.is_file() else _walk(path, args.get("pattern", "*"), args.get("recursive", True))
-        for filename in paths:
-            scanned += 1
-            if scanned > 20000:
-                return result({"entries": entries, "truncated": True, "skipped": skipped})
-            if matcher is None:
-                entries.append(filename)
-            else:
-                try:
-                    if os.path.getsize(filename) > 5_000_000:
-                        skipped += 1
-                        continue
-                    with open(filename, encoding=encoding) as f:
-                        for n, line in enumerate(f, 1):
-                            if matcher.search(line, timeout=.1):
-                                entries.append({"path": filename, "line": n, "text": line.rstrip()[:2000]})
-                                if len(entries) >= limit:
-                                    break
-                except (UnicodeError, OSError, TimeoutError):
-                    skipped += 1
-            if len(entries) >= limit:
-                return result({"entries": entries, "truncated": True, "skipped": skipped})
-        return result({"entries": entries, "truncated": False, "skipped": skipped})
+        return result(search(path, args))
     if action == "csv":
         rows, numeric, total, matched = [], {}, 0, 0
         with path.open(encoding=encoding, newline="") as f:

@@ -95,7 +95,8 @@ class ConfigurationTests(unittest.TestCase):
                 response['message'].update(content='', tool_calls=[{'function':{'name':'concluir_tarefa_autonoma','arguments':{'resumo':'READY'}}}])
             with patch.object(core, '_consultar_com_recuperacao', return_value=response) as request:
                 getattr(core, method)('Create a tool for Blender')
-            self.assertEqual(request.call_args.kwargs['timeout'], 900)
+            from tools.model_config import TOOL_CREATION_TIMEOUT
+            self.assertEqual(request.call_args.kwargs['timeout'], TOOL_CREATION_TIMEOUT)
 
     def test_default_shared_by_core_toolkit_and_vision(self):
         from tools.model_config import MODEL, VISION_MODEL
@@ -341,10 +342,11 @@ class PermissionAndConflictTests(Isolated):
             thread.join(2)
         self.assertFalse(thread.is_alive())
 
-    def test_file_search_keeps_home_relative_path_semantics(self):
-        with patch('tools.file_search.RAIZ_PADRAO', str(self.root)):
-            args = guards.prepare('file_search', {'pasta':'folder'})
-        self.assertEqual(args['pasta'], str(self.root / 'folder'))
+    def test_file_ops_search_uses_active_project_relative_paths(self):
+        core = VernaCore(None, persistir=False)
+        core._project_folder = str(self.root)
+        args = guards.prepare('file_ops', core._project_arguments('file_ops', {'action':'glob','path':'folder'}))
+        self.assertEqual(args['path'], str(self.root / 'folder'))
 
 
 class CancellationTests(Isolated):
@@ -719,6 +721,7 @@ class TransportTests(Isolated):
         with self.assertRaisesRegex(ValueError, 'completion marker'):
             core._acumular_stream(iter([self.chunk('partial')]), {'role': 'assistant', 'content': ''}, {}, {'thinking_chars': 0})
 
+    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_telemetry_records_actual_sdk_stream_metadata_only(self):
         records = []
         lines = [dict(model='mock', message={'role': 'assistant', 'content': 'PRIVATE RESPONSE'}, done=False),
@@ -738,6 +741,7 @@ class TransportTests(Isolated):
         self.assertIn('first_token_ms', record)
         self.assertNotIn('PRIVATE', json.dumps(record))
 
+    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_nonstream_and_failed_requests_are_measured(self):
         records = []
         def handler(request):
@@ -749,6 +753,7 @@ class TransportTests(Isolated):
         self.assertEqual(records[0]['status'], 'error')
         self.assertNotIn('PRIVATE', json.dumps(records))
 
+    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_total_deadline_stops_a_continuously_active_stream(self):
         records = []
         class SlowStream(httpx.SyncByteStream):
@@ -764,6 +769,7 @@ class TransportTests(Isolated):
         self.assertEqual(error.exception.status, 'timeout')
         self.assertEqual(records[0]['status'], 'timeout')
 
+    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_json_stream_preview_and_telemetry_share_request_id(self):
         events, records = [], []
         source = json.dumps({'response':'Ready Hiro', 'tool_calls':[]})

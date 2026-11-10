@@ -13,6 +13,7 @@ __pycache__/
 *.sqlite3-*
 screenshots/
 results/
+output/
 
 # Local secrets and credentials
 .env

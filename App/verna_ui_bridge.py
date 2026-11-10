@@ -81,10 +81,19 @@ class Api(WorkspaceFeatures):
         self._reminder_scheduler.start()
 
     def stop_services(self):
-        self._stop_workspace()
-        self._reminder_scheduler.stop()
-        self._runtime_services.stop()
-        action_log.close_session()
+        try:
+            self._stop_workspace()
+        finally:
+            try:
+                self._reminder_scheduler.stop()
+            finally:
+                try:
+                    self._runtime_services.stop()
+                finally:
+                    action_log.close_session()
+
+    def prepare_shutdown(self):
+        self._runtime_services.prepare_shutdown()
 
     def status_servicos(self):
         return self._runtime_services.status()
@@ -92,9 +101,76 @@ class Api(WorkspaceFeatures):
     def status_inferencia(self):
         """Read-only snapshot; unsupported metrics are deliberately absent."""
         from App.verna_core import MODELO
+        from tools.model_config import BACKEND
         from tools.ollama_telemetry import recent
-        return {"model": MODELO, "engine": self._runtime_services.status()["ollama"]["state"],
-                'requests': recent(10)}
+        from tools.inference_metrics import memory_snapshot
+        runtime = {}
+        if BACKEND == 'llamacpp':
+            from tools.llamacpp_backend.factory import metadata
+            from tools.inference_metrics import runtime_snapshot
+            runtime = runtime_snapshot()
+            MODELO=metadata(None)['model']
+        return {"model": MODELO, "backend": BACKEND,
+                "engine": self._runtime_services.status().get(BACKEND, {}).get("state", "pending"),
+                'requests': [r for r in recent(100) if r.get('method')=='chat' and r.get('backend')==BACKEND][:10],
+                'runtime': runtime, 'memory': memory_snapshot()}
+
+    def listar_ferramentas(self):
+        from tools.registry import TOOLS
+        return [{'name':t['function']['name'], 'description':t['function'].get('description','')} for t in TOOLS]
+
+    def listar_modelos(self):
+        from tools.llamacpp_backend.factory import configuration
+        from tools.llamacpp_backend.model_library import catalog
+        return catalog(configuration())
+
+    def selecionar_modelo(self, path):
+        if not self._envio_lock.acquire(blocking=False):
+            return {'ok':False,'error':'Aguarde a geração terminar.'}
+        try:
+            from tools.llamacpp_backend.factory import select_model
+            result=select_model(path)
+            from tools.ollama_support import json_transport_needs_thinking
+            json_transport_needs_thinking.cache_clear()
+            for core in self._cores.values():core._json_tool_mode=False;core._native_safe_mode=False
+            return {'ok':True,**result,'thinking':opcoes_nivel_thinking()}
+        except (OSError,ValueError,RuntimeError) as exc:
+            return {'ok':False,'error':str(exc)}
+        finally:self._envio_lock.release()
+
+    def descarregar_modelo(self):
+        if not self._envio_lock.acquire(blocking=False):
+            return {'ok':False,'error':'Aguarde a geração terminar.'}
+        try:
+            from tools.llamacpp_backend.factory import unload_model
+            return {'ok':True, **unload_model()}
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {'ok':False, 'error':str(exc)}
+        finally:
+            self._envio_lock.release()
+
+    def abrir_pasta_modelos(self):
+        from tools.llamacpp_backend.factory import configuration
+        from tools.llamacpp_backend.model_library import catalog
+        import os
+        os.startfile(catalog(configuration())['directory'])
+        return True
+
+    def escolher_pasta_modelos(self):
+        from tools.llamacpp_backend.factory import configuration
+        selected=self._window.create_file_dialog(webview.FOLDER_DIALOG)
+        if not selected:return None
+        config=configuration()
+        directory=Path(selected[0]).resolve(strict=True)
+        if not directory.is_dir():raise ValueError('Escolha uma pasta.')
+        import os
+        target=Path(os.environ.get('VERNA_LLAMACPP_CONFIG','').strip() or Path(PASTA_PROJETO_VERNA)/'.runtime/llamacpp.json')
+        # Store discovery separately; changing this folder never changes the loaded model.
+        saved=json.loads(target.read_text(encoding='utf-8'))
+        saved['models_directory']=str(directory)
+        temporary=target.with_suffix('.tmp');temporary.write_text(json.dumps(saved,indent=2),encoding='utf-8');temporary.replace(target)
+        config['models_directory']=str(directory)
+        return self.listar_modelos()
 
     def _deliver_reminder(self, item):
         delivery = {"channels": []}
@@ -398,7 +474,15 @@ class Api(WorkspaceFeatures):
             if not queue:
                 self._tool_ui_calls.pop(key, None)
         summary = safe_result[:12000] + ('\n[Prévia limitada; consulte o histórico de ações.]' if len(safe_result) > 12000 else '')
+        browser_visual = None
+        if nome == 'browser':
+            try:
+                from tools.browser_vision import ui_preview
+                browser_visual = ui_preview(resultado)
+            except Exception as exc:
+                print(f'[browser preview] {type(exc).__name__}')
         payload = json.dumps({"nome": nome, "resultado": summary,
+                              "browser_visual": browser_visual,
                               "status": action_log.outcome(resultado),
                               "call_id": call['call_id'] if call else None,
                               "duration": time.monotonic() - call['started'] if call else None,
@@ -507,8 +591,11 @@ def main():
     )
     api.set_window(window)
     window.events.loaded += api.start_services
-    window.events.closed += api.stop_services
-    webview.start()
+    window.events.closing += api.prepare_shutdown
+    try:
+        webview.start()
+    finally:
+        api.stop_services()
 
 
 if __name__ == "__main__":

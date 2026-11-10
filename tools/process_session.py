@@ -1,0 +1,438 @@
+"""Bounded command sessions owned by the calling turn, with recoverable output."""
+import atexit
+import codecs
+import copy
+import collections
+import contextvars
+import os
+import subprocess
+import threading
+import time
+import uuid
+
+from tools import execution_control as execution
+from tools.owned_process import owned_process
+from tools.toolkit_support import schema, prop, result
+from tools.tool_result import dumps
+
+MAX_SESSIONS = 8
+MAX_RETAINED_CHARS = 1_000_000  # per stream; older output is explicitly reported
+RETENTION_SECONDS = 300
+_lock = threading.RLock()
+_sessions = {}
+
+SCHEMA = schema('process_session',
+    'Read, send stdin to, or terminate a command session returned by run_command/execute_code. '
+    'Sessions belong to the current turn and stop when it ends. Output is paginated; '
+    'poll until running=false and check exit_code before reporting completion.', {
+        'session_id': prop(),
+        'action': prop(enum=['poll', 'write', 'resize', 'terminate']),
+        'stdin': prop(description='Text sent exactly as supplied, including any required newline.'),
+        'close_stdin': prop('boolean', description='Close stdin after writing, signalling EOF.'),
+        'rows': prop('integer', minimum=2, maximum=300),
+        'cols': prop('integer', minimum=10, maximum=500),
+        'yield_time_ms': prop('integer', minimum=0, maximum=10000),
+        'max_output_chars': prop('integer', minimum=256, maximum=64000, default=32000),
+        'stdout_offset': prop('integer', minimum=0, description='Replay output from this absolute character offset.'),
+        'stderr_offset': prop('integer', minimum=0),
+    }, ['session_id', 'action'])
+
+
+def number(args, key, default, low, high, integer=False):
+    value = args.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f'{key} must be a number')
+    if not low <= value <= high or integer and int(value) != value:
+        raise ValueError(f'{key} must be between {low} and {high}')
+    return int(value) if integer else float(value)
+
+
+class _Output:
+    def __init__(self):
+        self.parts = collections.deque()
+        self.start = self.end = self.cursor = 0
+
+    def append(self, text):
+        if not text:
+            return
+        self.parts.append(text)
+        self.end += len(text)
+        while self.end - self.start > MAX_RETAINED_CHARS:
+            excess = self.end - self.start - MAX_RETAINED_CHARS
+            first = self.parts.popleft()
+            discard = min(len(first), excess)
+            self.start += discard
+            if discard < len(first):
+                self.parts.appendleft(first[discard:])
+
+    def read(self, offset, limit):
+        wanted = self.cursor if offset is None else offset
+        if isinstance(wanted, bool) or not isinstance(wanted, int) or wanted < 0 or wanted > self.end:
+            raise ValueError(f'output offset must be an integer between 0 and {self.end}')
+        actual = max(wanted, self.start)
+        text = ''.join(self.parts)[actual - self.start:actual - self.start + limit]
+        next_offset = actual + len(text)
+        self.cursor = next_offset
+        return {'text': text, 'offset': actual, 'next_offset': next_offset,
+                'total_chars': self.end, 'dropped_chars': max(0, self.start - wanted),
+                'truncated': next_offset < self.end}
+
+
+class CommandSession:
+    def __init__(self, argv, cwd, env, timeout, args, origin_tool, cleanup=None):
+        self.id = uuid.uuid4().hex
+        self.control = execution.current()
+        self.cwd = cwd
+        self.argv = list(argv)
+        self.tty = args.get('tty', False)
+        self.rows = number(args, 'rows', 30, 2, 300, integer=True)
+        self.cols = number(args, 'cols', 120, 10, 500, integer=True)
+        self.env = env
+        self.timeout = timeout
+        self.synchronous = args.get('yield_time_ms') is None
+        self.expected_exit_codes = list(args.get('expected_exit_codes', [0]))
+        self.cleanup = cleanup
+        self.origin = {'tool': origin_tool, 'args': copy.deepcopy(args)}
+        self.lease_token = None
+        self.started = time.monotonic()
+        self.last_access = self.started
+        self.lock = threading.RLock()
+        self.input_lock = threading.Lock()
+        self.stop = threading.Event()
+        self.ready = threading.Event()
+        self.finished = threading.Event()
+        self.stdout, self.stderr = _Output(), _Output()
+        self.proc = None
+        self.exit_code = None
+        self.status = 'ok'
+        self.termination_requested = False
+        self.stopped_by_request = False
+        self.error = None
+        self.terminal_reported = False
+        context = contextvars.copy_context()
+        self.worker = threading.Thread(target=lambda: context.run(self._run),
+                                       name='verna-command-' + self.id[:8], daemon=True)
+
+    def _drain(self, pipe, output):
+        decoder = codecs.getincrementaldecoder('utf-8')('replace')
+        try:
+            while True:
+                chunk = os.read(pipe.fileno(), 8192)
+                if not chunk:
+                    break
+                with self.lock:
+                    output.append(decoder.decode(chunk))
+            with self.lock:
+                output.append(decoder.decode(b'', final=True))
+        except OSError as exc:
+            with self.lock:
+                self.error = self.error or f'Cannot read command output: {exc}'
+        finally:
+            pipe.close()
+
+    def _run(self):
+        readers = []
+        try:
+            if self.tty:
+                from tools.terminal_process import terminal_process
+                factory = terminal_process
+                dimensions = {'rows': self.rows, 'cols': self.cols}
+            else:
+                factory, dimensions = owned_process, {}
+            with factory(self.argv, cwd=self.cwd, env=self.env, **dimensions,
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, bufsize=0) as proc:
+                self.proc = proc
+                for pipe, output in ((proc.stdout, self.stdout), (proc.stderr, self.stderr)):
+                    if pipe is None:
+                        continue
+                    reader = threading.Thread(target=self._drain, args=(pipe, output), daemon=True)
+                    readers.append(reader)
+                    reader.start()
+                self.ready.set()
+                while proc.poll() is None:
+                    if self.stop.wait(.02):
+                        self.status = 'ok' if self.termination_requested else 'cancelled'
+                        self.stopped_by_request = self.termination_requested
+                        break
+                    if self.control is not None:
+                        self.control.check()
+                    if time.monotonic() - self.started >= self.timeout:
+                        self.status = 'timeout'
+                        break
+                    if not self.synchronous and time.monotonic() - self.last_access >= RETENTION_SECONDS:
+                        self.status = 'cancelled'
+                        self.error = 'Command session expired after five minutes without polling.'
+                        break
+            self.exit_code = proc.returncode
+        except execution.OperationStopped as exc:
+            self.status, self.error = exc.status, str(exc)
+        except Exception as exc:
+            self.status, self.error = 'error', f'{type(exc).__name__}: {exc}'
+        finally:
+            self.ready.set()
+            if self.proc is not None:
+                self.exit_code = self.proc.returncode
+                if self.proc.stdin:
+                    try:
+                        self.proc.stdin.close()
+                    except OSError:
+                        pass
+            for reader in readers:
+                reader.join(timeout=2)
+            if self.cleanup is not None:
+                try:
+                    self.cleanup()
+                except OSError as exc:
+                    self.error = self.error or f'Cannot clean command temporary files: {exc}'
+                self.cleanup = None
+            if self.lease_token is not None:
+                from tools.operation_guard import release_command_lease
+                release_command_lease(self.lease_token)
+            self.finished.set()
+
+    def wait(self, seconds):
+        # Caller cancellation remains an exception, so the harness stops the turn.
+        if not execution.wait(self.finished, seconds):
+            execution.check()
+
+    def report(self, args):
+        budget = number(args, 'max_output_chars', 32000, 256, 64000, integer=True)
+        with self.lock:
+            def available(output, offset):
+                wanted = output.cursor if offset is None else offset
+                if type(wanted) is not int or wanted < 0 or wanted > output.end:
+                    raise ValueError(f'output offset must be an integer between 0 and {output.end}')
+                return max(0, output.end - max(wanted, output.start))
+            out_available = available(self.stdout, args.get('stdout_offset'))
+            err_available = available(self.stderr, args.get('stderr_offset'))
+            # Reserve room for both streams, then lend unused room to the other.
+            out_limit = min(out_available, budget // 2)
+            err_limit = min(err_available, budget - out_limit)
+            out_limit = min(out_available, budget - err_limit)
+            stdout = self.stdout.read(args.get('stdout_offset'), out_limit)
+            stderr = self.stderr.read(args.get('stderr_offset'), err_limit)
+            data = {'session_id': self.id, 'running': not self.finished.is_set(),
+                    'tty': self.tty, 'output_format': 'utf8-vt' if self.tty else 'text',
+                    'terminal_size': {'rows': self.rows, 'cols': self.cols} if self.tty else None,
+                    'cwd': self.cwd, 'exit_code': self.exit_code,
+                    'expected_exit_codes': self.expected_exit_codes,
+                    'exit_code_expected': self.exit_code in self.expected_exit_codes if self.finished.is_set() else None,
+                    'timed_out': self.status == 'timeout', 'cancelled': self.status == 'cancelled',
+                    'terminated': self.stopped_by_request and self.finished.is_set(),
+                    'stdout': stdout.pop('text'), 'stderr': stderr.pop('text'),
+                    'stdout_page': stdout, 'stderr_page': stderr,
+                    'truncated': stdout['truncated'] or stderr['truncated'],
+                    'output_lost': stdout['dropped_chars'] > 0 or stderr['dropped_chars'] > 0,
+                    'elapsed_seconds': round(time.monotonic() - self.started, 3)}
+            if self.error:
+                data['error'] = self.error
+            if self.status != 'ok':
+                data['status'] = self.status
+            if not data['running']:
+                self.terminal_reported = True
+                # Python 3.14 retains a native Windows thread handle until join,
+                # even after the worker set its completion event.
+                self.worker.join(timeout=.2)
+            return data
+
+
+def _prune():
+    now = time.monotonic()
+    for identity, session in list(_sessions.items()):
+        if session.finished.is_set() and now - session.last_access >= RETENTION_SECONDS and (
+                session.terminal_reported or session.control is not None and session.control.closed.is_set()):
+            session.worker.join(timeout=.2)
+            _sessions.pop(identity, None)
+
+
+def active_sessions(control=None):
+    """The harness can block completion while commands in this turn still run."""
+    owner = execution.current() if control is None else control
+    with _lock:
+        return [s.id for s in _sessions.values() if s.control is owner and not s.finished.is_set()]
+
+
+def pending_outcomes(control=None):
+    """Yielded commands need one terminal report, even if they finished quickly."""
+    owner = execution.current() if control is None else control
+    with _lock:
+        return [s.id for s in _sessions.values()
+                if s.control is owner and s.finished.is_set() and not s.terminal_reported]
+
+
+def any_active_sessions():
+    """For resource guards: arbitrary commands keep exclusive access until exit."""
+    with _lock:
+        return any(not s.finished.is_set() for s in _sessions.values())
+
+
+def origin(identity):
+    """Audit terminal polls against the original mutating operation."""
+    with _lock:
+        session = _sessions.get(identity)
+        if session is None or session.control is not execution.current():
+            return None
+        return copy.deepcopy(session.origin)
+
+
+def terminate_sessions(control=None):
+    owner = execution.current() if control is None else control
+    with _lock:
+        sessions = [s for s in _sessions.values() if s.control is owner and not s.finished.is_set()]
+    for session in sessions:
+        session.stop.set()
+    for session in sessions:
+        session.finished.wait(3)
+        if session.finished.is_set():
+            session.worker.join(timeout=.2)
+
+
+close_sessions = terminate_sessions
+
+
+def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command'):
+    execution.check()
+    if type(args.get('tty', False)) is not bool:
+        raise ValueError('tty must be a boolean.')
+    if args.get('tty') and os.name != 'nt':
+        raise ValueError('tty=true currently requires Windows ConPTY.')
+    from tools.operation_guard import command_resources
+    targets = command_resources({**args, 'cwd': cwd})
+    expected = args.get('expected_exit_codes', [0])
+    if not isinstance(expected, list) or not expected or len(expected) > 32 or any(
+            isinstance(code, bool) or not isinstance(code, int) for code in expected):
+        raise ValueError('expected_exit_codes must be a nonempty array of at most 32 integers')
+    yield_ms = args.get('yield_time_ms')
+    if yield_ms is not None:
+        number(args, 'yield_time_ms', 0, 0, 10000, integer=True)
+    number(args, 'max_output_chars', 32000, 256, 64000, integer=True)
+    with _lock:
+        _prune()
+        if sum(not s.finished.is_set() for s in _sessions.values()) >= MAX_SESSIONS:
+            raise ValueError('Too many active command sessions; finish or terminate one first.')
+        # Finished sessions are bounded too; retain the most recently accessed.
+        if len(_sessions) >= MAX_SESSIONS * 2:
+            completed = sorted((s for s in _sessions.values() if s.finished.is_set() and s.terminal_reported),
+                               key=lambda s: s.last_access)
+            if completed:
+                completed[0].worker.join(timeout=.2)
+                _sessions.pop(completed[0].id)
+            else:
+                raise ValueError('Too many unread command outcomes; poll completed command sessions first.')
+        session = CommandSession(argv, cwd, env, timeout, args, origin_tool, cleanup)
+        from tools.operation_guard import retain_command_lease, release_command_lease
+        session.lease_token = retain_command_lease(session.id, targets)
+        _sessions[session.id] = session
+        try:
+            session.worker.start()
+        except BaseException:
+            _sessions.pop(session.id, None)
+            release_command_lease(session.lease_token)
+            raise
+    try:
+        session.wait(timeout + 10 if yield_ms is None else yield_ms / 1000)
+        return session.report(args)
+    except BaseException:
+        session.stop.set()
+        session.finished.wait(3)
+        raise
+
+
+def run(args):
+    execution.check()
+    action = args.get('action')
+    if action not in {'poll', 'write', 'resize', 'terminate'}:
+        raise ValueError('action must be poll, write, resize or terminate')
+    identity = args.get('session_id')
+    with _lock:
+        _prune()
+        session = _sessions.get(identity)
+        if session is None or session.control is not execution.current():
+            raise ValueError('Unknown or expired command session for this turn.')
+        session.last_access = time.monotonic()
+    wait_ms = number(args, 'yield_time_ms', 1000, 0, 10000, integer=True)
+    number(args, 'max_output_chars', 32000, 256, 64000, integer=True)
+    if action == 'write':
+        text = args.get('stdin', '')
+        if not isinstance(text, str) or len(text) > 64000:
+            raise ValueError('stdin must be text of at most 64000 characters')
+        if not text and not args.get('close_stdin'):
+            raise ValueError('write requires stdin or close_stdin=true')
+        if session.tty:
+            # Enter in a Windows terminal is CR; translate pasted newline text.
+            text = text.replace('\r\n', '\r').replace('\n', '\r')
+        # A bounded pipe write runs off the UI thread. The command owner closes
+        # the pipe on cancellation/timeout, unblocking a writer to a stuck child.
+        session.wait(0)
+        execution.wait(session.ready, 3)
+        if session.finished.is_set() or session.proc is None:
+            raise ValueError('Command has already finished.')
+        error = []
+        done = threading.Event()
+        def write():
+            try:
+                with session.input_lock:
+                    pipe = session.proc.stdin
+                    if pipe is None or pipe.closed:
+                        raise ValueError('Command stdin is closed.')
+                    if text:
+                        pending = memoryview(text.encode('utf-8'))
+                        while pending:
+                            count = pipe.write(pending)
+                            if not count:
+                                raise OSError('Command stdin accepted no data.')
+                            pending = pending[count:]
+                        pipe.flush()
+                    if args.get('close_stdin'):
+                        pipe.close()
+            except (OSError, ValueError) as exc:
+                error.append(str(exc))
+            finally:
+                done.set()
+        threading.Thread(target=write, name='verna-command-stdin', daemon=True).start()
+        if not execution.wait(done, 3):
+            session.stop.set()
+            session.finished.wait(3)
+            raise ValueError('Command did not consume stdin; session terminated to avoid a blocked write.')
+        if error:
+            raise ValueError('Cannot write stdin: ' + error[0])
+    elif action == 'resize':
+        if not session.tty:
+            raise ValueError('resize requires a tty=true command session.')
+        rows = number(args, 'rows', session.rows, 2, 300, integer=True)
+        cols = number(args, 'cols', session.cols, 10, 500, integer=True)
+        execution.wait(session.ready, 3)
+        if session.finished.is_set() or session.proc is None:
+            raise ValueError('Terminal has already finished.')
+        session.proc.resize(rows, cols)
+        session.rows, session.cols = rows, cols
+    elif action == 'terminate':
+        session.termination_requested = True
+        session.stop.set()
+        session.wait(3)
+    session.wait(wait_ms / 1000)
+    report = session.report(args)
+    # Requested termination is a completed action even though the killed child
+    # has a nonzero OS exit code. Preserve that exit code as evidence.
+    return encode_report(report)
+
+
+def encode_report(report):
+    if report['terminated'] or (not report['running'] and report.get('exit_code_expected')
+                               and report['exit_code'] != 0 and not report.get('status') and not report.get('error')):
+        return dumps(report, 'ok')
+    if not report['running'] and report.get('exit_code_expected') is False and report['exit_code'] == 0 and not report.get('status'):
+        report = dict(report, error=f"Command exited with code {report['exit_code']}; expected {report['expected_exit_codes']}.")
+        return dumps(report, 'error')
+    return result(report)
+
+
+@atexit.register
+def _shutdown():
+    with _lock:
+        sessions = list(_sessions.values())
+    for session in sessions:
+        session.stop.set()
+    for session in sessions:
+        session.finished.wait(1)

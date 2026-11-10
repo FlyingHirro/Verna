@@ -3,26 +3,29 @@
 Projetos, tarefas, rotinas, resultados, memória visual e voz local:
 veja [WORKSPACE.md](WORKSPACE.md) para os novos controles e exemplos.
 
-As ferramentas são descobertas por `tools/registry.py` e enviadas ao modelo pelo `VernaCore`. Os nomes antigos continuam disponíveis. O chat e a visão usam `VernaGem` por padrão, configurável por ambiente.
+As ferramentas são descobertas por `tools/registry.py` e enviadas ao modelo pelo `VernaCore`. Leitura, listagem e busca de arquivos usam `file_ops`; os antigos `read_file`, `list_files` e `file_search` foram removidos do catálogo. O modelo é configurável pelo ambiente e pela biblioteca local.
+
+`file_ops(action='read')` substitui `read_file`; `action='list'` substitui
+`list_files`; `action='glob', pattern='*nome*'` substitui a busca por nome de
+`file_search`. Informe a pasta em `path`; use `next_offset` para continuar páginas.
+Anexos e subagentes usam a mesma interface. Agentes de leitura recebem somente
+ações de leitura, com bloqueio em execução para ações de escrita.
+
+`execute_code` permanece porque prepara scripts Python temporários e imports do
+projeto. `write_file` permanece por aceitar JSON nativo e preservar a ordem das
+chaves. `fetch_page_js` mantém a extração de artigos em páginas renderizadas e é
+usado pelos agentes de pesquisa. Essas ferramentas ainda têm funções distintas.
 
 ## Iniciar
 
-No PowerShell, na pasta do projeto:
-
-```powershell
-.\.venv315\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv315\Scripts\python.exe -m playwright install chromium
-ollama pull nomic-embed-text
-.\.venv315\Scripts\python.exe App\verna_ui_bridge.py
-```
-
-A interface inicia automaticamente o Ollama local ao abrir, reutilizando servidores existentes. As dependências novas, Chromium e `nomic-embed-text` foram instalados neste ambiente. `imageio-ffmpeg` inclui o executável usado para extrair os frames quando `ffmpeg` não está no PATH. Reinicie a Verna para carregar os novos módulos.
+Consulte [README.md](README.md) para instalar e iniciar o backend local atual.
+Reinicie a Verna depois de alterar ferramentas nativas para atualizar o catálogo.
 
 ## Capacidades
 
 | Área | Ferramentas e comportamento |
 |---|---|
-| Navegador | `browser`: Chromium headless com sessões, navegação, controles/texto, clique, preenchimento, teclas, screenshot, JavaScript, espera, abas e fechamento. Reutilize `session` devolvida por `open`. Máximo de oito sessões, limpeza das ociosas ao abrir novas. |
+| Navegador | `browser`: Chromium com visão integrada (`observe`, `vision=auto/always/off`), captura e análise da tela no resultado e prévia no painel; referências `ref`, iframes e Shadow DOM aberto; leitura/busca, formulários e menus personalizados com espera/rolagem de opções; abas/pop-ups, histórico e screenshots. Reutilize `session` e as referências mais recentes. Veja [BROWSER.md](BROWSER.md). |
 | Busca | `web_search`: DuckDuckGo → SearXNG → Wikipedia. `image_search`: DuckDuckGo → Bing, com URLs das imagens e das páginas de origem. |
 | Páginas | `fetch_page`: HTML limpo, texto, JSON/XML ou texto de PDF. Mostra links observados. `fetch_page_js` para páginas renderizadas por JavaScript. URLs fornecidas pelo usuário também são aceitas, sem exigir busca prévia. HTTP(S) público; os bloqueios existentes a endereços locais foram preservados. |
 | Download | `download_file` salva arquivos e imagens em Downloads. `download_via_click` atende páginas com controles de download. Arquivos baixados não são executados automaticamente. |
@@ -30,7 +33,7 @@ A interface inicia automaticamente o Ollama local ao abrir, reutilizando servido
 | Vídeo | `analyze_video`: 1–12 frames via FFmpeg; por padrão, amostra os primeiros 60 segundos. `start_seconds` e `duration_seconds` selecionam outro trecho, até uma hora. Informa os tempos amostrados. Não transcreve áudio. |
 | Arquivos | `file_ops`: leitura, escrita, append, substituição literal, mover/renomear, exclusão, mkdir, listagem, glob recursivo, grep regex e CSV. `edit` exige a quantidade esperada de correspondências, por padrão uma. Não sobrescreve destinos por padrão. CSV lê, filtra por igualdade e calcula count/sum/min/max/mean das colunas numéricas. |
 | Cálculo | `calculate`: operadores, `**`, pi/e/tau e funções como sqrt/sin/cos/log/exp/floor/ceil/round. Avaliação por AST, sem `eval` de Python. |
-| Código | `execute_code`: Python ou shell (PowerShell no Windows), diretório opcional, timeout de até 300 s, stdout/stderr/código de saída. Não é sandbox: tem os mesmos acessos do processo da Verna. `run_command` continua com os diagnósticos predefinidos. |
+| Código | `execute_code`: Python ou shell (PowerShell no Windows), diretório opcional, timeout de até 1800 s, stdout/stderr/código de saída. Não é sandbox: tem os mesmos acessos do processo da Verna. `run_command` aceita comandos livres ou argv, cwd, ambiente, terminal ConPTY e sessões com process_session; ambos compartilham cancelamento e leases de recursos. |
 | Texto e dados | `text_utils`: JSON, Base64 UTF-8, MD5/SHA-1/SHA-256/SHA-512, regex com timeout, estatísticas, URL parse, conversões de unidades, sorteio e diff. |
 | Memória | `memory`: set/get/search/list/delete/reindex em SQLite, persistente entre sessões. Embeddings `nomic-embed-text` via Ollama. Sem embeddings, grava e busca lexicalmente, informando o modo. Reindexa depois. O core recupera memórias antes de conversar; o prompt orienta guardar proativamente fatos e preferências explícitos, sem segredos ou inferências. As notas antigas continuam acessíveis. |
 | Gmail | `gmail_manager`: list/read/send/reply e attachments/download_attachment, com partes MIME aninhadas, corpo HTML e prevenção de sobrescrita/travessia de diretórios por nomes de anexos. |

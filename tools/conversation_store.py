@@ -307,9 +307,27 @@ def pagina_busca(query, limite=20, offset=0, **kwargs):
             'has_more': len(values) > limite}
 
 
-def obter_trecho_conversa(conversation_id, limite=12):
-    """Read the most recent saved turns of one conversation."""
+def obter_trecho_conversa(conversation_id, limite=12, *, before_id=None,
+                         message_id=None, content_offset=0, max_chars=4000):
+    """Read saved turns with ID and content pagination, scoped in SQL.
+
+    Existing callers retain the original response keys and 4000-character
+    previews. Exact-message reads can recover every character without loading
+    an entire long message into the tool's response.
+    """
     limite = max(1, min(int(limite), 40))
+    for name, value in (('before_id', before_id), ('message_id', message_id)):
+        if value is not None and (type(value) is not int or value < 1):
+            raise ValueError(f'{name} must be a positive integer')
+    if before_id is not None and message_id is not None:
+        raise ValueError('Supply before_id or message_id, not both')
+    if type(content_offset) is not int or content_offset < 0:
+        raise ValueError('content_offset must be a nonnegative integer')
+    if content_offset and message_id is None:
+        raise ValueError('content_offset requires message_id for an exact message')
+    if type(max_chars) is not int or not 1 <= max_chars <= 12000:
+        raise ValueError('max_chars must be between 1 and 12000')
+    page_chars = max_chars if message_id is not None else min(max_chars, 4000)
     with _conectar() as conn:
         row = conn.execute(
             "SELECT id, titulo, atualizado_em FROM conversations WHERE id = ?",
@@ -317,14 +335,34 @@ def obter_trecho_conversa(conversation_id, limite=12):
         ).fetchone()
         if row is None:
             return None
-        mensagens = conn.execute(
-            """SELECT role, content, criado_em FROM mensagens
-               WHERE conversation_id = ? ORDER BY id DESC LIMIT ?""",
-            (conversation_id, limite),
+        where, values = 'conversation_id = ?', [conversation_id]
+        if message_id is not None:
+            where += ' AND id = ?'
+            values.append(message_id)
+        elif before_id is not None:
+            where += ' AND id < ?'
+            values.append(before_id)
+        # SQLite slices Unicode text in characters, matching the exposed offsets.
+        messages = conn.execute(
+            'SELECT id,role,substr(content,?,?),length(content),criado_em FROM mensagens WHERE '
+            + where + ' ORDER BY id DESC LIMIT ?',
+            [content_offset + 1, page_chars, *values, 1 if message_id is not None else limite + 1],
         ).fetchall()
-    return {"id": row[0], "titulo": row[1], "atualizado_em": row[2],
-            "mensagens": [{"role": role, "content": content[:4000], "criado_em": criado_em}
-                         for role, content, criado_em in reversed(mensagens)]}
+    more = message_id is None and len(messages) > limite
+    messages = messages[:limite]
+    if message_id is not None and messages and content_offset > messages[0][3]:
+        raise ValueError('content_offset is past the end of this message')
+    output = []
+    for identity, role, content, total, created in reversed(messages):
+        end = content_offset + len(content)
+        output.append({'id': identity, 'message_id': identity, 'role': role,
+                       'content': content, 'criado_em': created,
+                       'content_offset': content_offset, 'total_chars': total,
+                       'next_content_offset': end if end < total else None,
+                       'content_truncated': end < total})
+    return {'id': row[0], 'titulo': row[1], 'atualizado_em': row[2], 'mensagens': output,
+            'found': bool(output) if message_id is not None else True,
+            'has_more': more, 'next_before_id': output[0]['id'] if more else None}
 
 
 def _definir_titulo_automatico(conn, conversation_id, primeiro_texto_usuario):

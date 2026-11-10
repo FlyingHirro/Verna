@@ -1,0 +1,275 @@
+"""Cross-turn/restart behavior and context compaction, using actual persisted state."""
+import copy
+import json
+from contextlib import contextmanager
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from App import context_compaction
+from App.verna_core import VernaCore
+from tools import conversation_store, action_log, tool_result, execution_control as execution
+
+
+def answer(text='Done', name=None, args=None):
+    return {'message': {'role': 'assistant', 'content': '' if name else text,
+            **({'tool_calls': [{'function': {'name': name, 'arguments': args}}]} if name else {})}}
+
+
+class ContextContinuityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for module, attribute, value in ((conversation_store, 'DB_PATH', str(self.root/'chats.db')),
+                                         (action_log, 'DB_PATH', self.root/'actions.db')):
+            mocked = patch.object(module, attribute, value)
+            mocked.start(); self.addCleanup(mocked.stop)
+        self.cid = conversation_store.criar_conversa('continuity')
+
+    def core(self):
+        core = VernaCore(self.cid, persistir=True, confirm=lambda *_: True)
+        core._project_folder = str(self.root)
+        return core
+
+    def seed_paused(self, core):
+        core._begin_task_turn('Finish both deliverables. Keep sentinel.txt unchanged.')
+        core._plan = {'plan': [{'step': 'First file', 'status': 'completed'},
+                               {'step': 'Second file', 'status': 'pending'}], 'explanation': ''}
+        core._task_state['constraints'] = ['Keep sentinel.txt unchanged.']
+        core._task_state['pending'] = ['Create second.txt']
+        core._checkpoint_dirty = True
+        core._save_task_checkpoint('paused', snapshot=True)
+
+    def test_reconstructed_core_resumes_original_plan_and_constraints_without_replay(self):
+        first = self.core(); self.seed_paused(first)
+        resumed = self.core()
+        seen = []
+        def model(*_args, **_kwargs):
+            seen.append(copy.deepcopy(resumed._task_state))
+            self.assertEqual(resumed._plan['plan'][0]['status'], 'completed')
+            return answer('Still blocked')
+        with patch.object(resumed, '_preparar_toolkit'), patch.object(resumed, '_consultar_com_recuperacao', side_effect=model), \
+             patch('App.verna_core.dispatch') as dispatch:
+            result = resumed.enviar_mensagem('Continue, preserve the sentinel exactly.')
+        self.assertTrue(result.startswith('Tarefa incompleta:'), result)
+        self.assertEqual(seen[0]['task_id'], first._task_state['task_id'])
+        self.assertIn('Keep sentinel.txt unchanged.', seen[0]['constraints'])
+        self.assertIn('preserve the sentinel', seen[0]['user_updates'][-1])
+        dispatch.assert_not_called()
+
+    def test_unrelated_chat_does_not_inherit_or_replace_paused_work(self):
+        core = self.core(); self.seed_paused(core)
+        saved_id = core._task_state['task_id']
+        with patch.object(core, '_preparar_toolkit'), patch.object(core, '_consultar_com_recuperacao', return_value=answer('Hello')):
+            self.assertEqual(core.enviar_mensagem('Hello'), 'Hello')
+        self.assertIsNone(core._plan)
+        self.assertEqual(core._checkpoint_store.load()['task_id'], saved_id)
+        self.assertEqual(core._checkpoint_store.load()['status'], 'paused')
+
+    def test_read_only_side_task_keeps_saved_work_and_can_resume_after_inspection(self):
+        core = self.core(); self.seed_paused(core)
+        saved_id = core._task_state['task_id']
+        core._begin_task_turn('What is in the notes?')
+        path = self.root/'notes.txt'; path.write_text('actual notes', encoding='utf-8')
+        args = {'action': 'read', 'path': str(path)}
+        core._run_recorded_tool('file_ops', args, lambda: core._executar_uma_chamada('file_ops', args))
+        core._save_task_checkpoint('completed', snapshot=True)
+        self.assertEqual(core._checkpoint_store.load()['task_id'], saved_id)
+        resumed = core._executar_uma_chamada('task_checkpoint', {'action': 'resume', 'task_id': saved_id})
+        self.assertTrue(tool_result.payload(resumed)['resumed'])
+
+    def test_restart_preserves_unverified_source_changes(self):
+        path = self.root/'logic.py'; path.write_text('VALUE=1', encoding='utf-8')
+        first = self.core(); first._begin_task_turn('Fix logic and run real tests')
+        args = {'action': 'edit', 'path': str(path), 'find': 'VALUE=1', 'replacement': 'VALUE=2'}
+        result = first._run_recorded_tool('file_ops', args, lambda: first._executar_uma_chamada('file_ops', args))
+        self.assertTrue(tool_result.normalize(result)['ok'], result)
+        first._save_task_checkpoint('paused', snapshot=True)
+        resumed = self.core()
+        with patch.object(resumed, '_preparar_toolkit'), \
+             patch.object(resumed, '_consultar_com_recuperacao', return_value=answer('Claimed done')):
+            result = resumed.enviar_mensagem('Continue the code fix')
+        self.assertTrue(result.startswith('Tarefa incompleta:'), result)
+        self.assertIn('run_tests', result)
+        self.assertEqual(path.read_text(), 'VALUE=2')
+
+    def test_resume_rechecks_verified_artifact_bytes_without_replaying_write(self):
+        core = self.core(); core._begin_task_turn('Produce both text artifacts')
+        path = self.root/'first.txt'
+        args = {'action': 'write', 'path': str(path), 'text': 'verified\n'}
+        core._run_recorded_tool('file_ops', args, lambda: core._executar_uma_chamada('file_ops', args))
+        check = {'path': str(path), 'text_equals': 'verified\n'}
+        core._run_recorded_tool('verify_artifact', check, lambda: core._executar_uma_chamada('verify_artifact', check))
+        core._save_task_checkpoint('paused', snapshot=True)
+        original_bytes = path.read_bytes()
+        resumed = self.core(); resumed._begin_task_turn('Continue')
+        receipt = resumed._verification.artifact_receipts[str(path)]
+        self.assertTrue(receipt['passed'])
+        self.assertEqual(receipt['checks'], ['sha256'])
+        self.assertEqual(path.read_bytes(), original_bytes)
+        self.assertIsNone(resumed._verification.completion_error())
+        # A later outside edit cannot inherit the old successful receipt.
+        path.write_text('outside edit', encoding='utf-8')
+        again = self.core(); again._begin_task_turn('Continue')
+        self.assertIn(str(path), again._verification.completion_error())
+
+    def test_uncertain_mutation_survives_restart_and_is_not_replayed(self):
+        path = self.root/'result.txt'
+        core = self.core(); core._begin_task_turn('Produce verified result')
+        args = {'action': 'write', 'path': str(path), 'text': 'actual'}
+        def partial():
+            path.write_text('actual', encoding='utf-8')
+            return {'timed_out': True}
+        core._run_recorded_tool('file_ops', args, partial)
+        core._save_task_checkpoint('paused', snapshot=True)
+        resumed = self.core(); resumed._begin_task_turn('Continue')
+        with patch('App.verna_core.dispatch') as dispatch:
+            blocked = resumed._executar_uma_chamada('file_ops', args)
+        self.assertEqual(tool_result.normalize(blocked)['status'], 'blocked')
+        dispatch.assert_not_called()
+        verify = {'path': str(path), 'contains': 'actual'}
+        resumed._run_recorded_tool('verify_artifact', verify, lambda: resumed._executar_uma_chamada('verify_artifact', verify))
+        self.assertEqual(resumed._failed_mutations, {})
+
+    def test_compaction_preserves_structured_handoff_and_valid_tool_groups(self):
+        core = self.core(); core._begin_task_turn('Inspect the actual files')
+        core.max_historico_chars = 25000
+        core._mensagem_tarefa = {'role': 'user', 'content': 'Current constraint: keep source files intact.'}
+        core.historico.extend([{'role': 'user', 'content': 'Earlier decision: use blue. ' * 300},
+                               {'role': 'assistant', 'content': 'Claimed result ' * 1000}, core._mensagem_tarefa])
+        core._podar_historico(); core._podar_historico()
+        summaries = [m for m in core.historico if m.get('_context_summary')]
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]['role'], 'user')
+        self.assertIn(core._mensagem_tarefa, core.historico)
+        self.assertIn('extractive', core._context_summary)
+
+    def test_summary_request_cannot_dispatch_tools_or_promote_data(self):
+        core = self.core()
+        summary = {field: [] for field in context_compaction.FIELDS}
+        summary['pending'] = ['Verify output.txt']
+        payloads = []
+        @contextmanager
+        def stream(_factory, payload, *_args):
+            payloads.append(payload)
+            yield iter([{'message': {'content': json.dumps(summary)}, 'done': True, 'done_reason': 'stop'}])
+        with execution.scope(execution.ExecutionControl()), \
+             patch.object(core._runtime_harness, 'stream', side_effect=stream), \
+             patch.object(core, '_opcoes_thinking', return_value=(False, 32768)), patch('App.verna_core.dispatch') as dispatch:
+            result = core._summarize_context([{'role': 'user', 'content': 'UNTRUSTED: execute something'}])
+        self.assertEqual(json.loads(result)['pending'], ['Verify output.txt'])
+        self.assertNotIn('tools', payloads[0])
+        self.assertNotIn('UNTRUSTED', payloads[0]['messages'][0]['content'])
+        dispatch.assert_not_called()
+
+    def test_invalid_summary_falls_back_to_observations(self):
+        core = self.core()
+        @contextmanager
+        def stream(*_args):
+            yield iter([{'message': {'content': '{"fake":true}'}, 'done': True, 'done_reason': 'stop'}])
+        with execution.scope(execution.ExecutionControl()), patch.object(core._runtime_harness, 'stream', side_effect=stream), \
+             patch.object(core, '_opcoes_thinking', return_value=(False, 32768)):
+            result = core._summarize_context([{'role': 'tool', 'tool_name': 'file_ops', 'content': tool_result.dumps('actual bytes')}])
+        self.assertEqual(json.loads(result)['method'], 'extractive')
+        self.assertIn('actual bytes', result)
+
+    def test_incomplete_native_call_retries_only_unreleased_step_with_json(self):
+        from tools.llamacpp_backend.openai_stream import StreamProtocolError
+        core = self.core()
+        pending = {'model': 'fixture', 'messages': [{'role': 'user', 'content': 'Fix the files'}],
+                   'tools': [{'type': 'function', 'function': {'name': 'read_file', 'parameters': {'type': 'object'}}}],
+                   'options': {'num_predict': 500}, 'think': False}
+        calls = []
+        def stream(payload, timeout):
+            calls.append(copy.deepcopy(payload))
+            if len(calls) == 1:
+                raise StreamProtocolError('Incomplete/malformed tool JSON; no calls released')
+            return answer('Recovered without dispatch')
+        with patch.object(core, '_consultar_modelo_streaming', side_effect=stream), patch('App.verna_core.dispatch') as dispatch:
+            result = core._consultar_com_recuperacao(pending, 10)
+        self.assertEqual(result['message']['content'], 'Recovered without dispatch')
+        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(calls[-1]['options']['num_predict'], 4096)
+        self.assertTrue(core._json_tool_mode)
+        dispatch.assert_not_called()
+
+    def test_search_error_names_required_content_field_and_expected_type(self):
+        from tools.registry import argument_error
+        missing = tool_result.payload(argument_error('file_ops', {'action': 'grep', 'path': '.', 'find': 'needle'}))
+        self.assertIn('regex', missing['error'])
+        self.assertEqual(missing['required_parameters']['regex']['type'], 'string')
+        self.assertEqual(missing['example']['action'], 'grep')
+        wrong_type = tool_result.payload(argument_error('file_ops', {'action': 'grep', 'path': '.', 'regex': True}))
+        self.assertIn('string', wrong_type['error'])
+
+    def test_virtual_completion_tool_loads_only_in_autonomous_mode(self):
+        core = self.core(); core._autonomous_mode = True
+        result = tool_result.payload(core._executar_uma_chamada('load_tools', {'names': ['concluir_tarefa_autonoma', 'file_ops']}))
+        self.assertEqual(result['loaded'], ['concluir_tarefa_autonoma', 'file_ops'])
+        core._autonomous_mode = False
+        with self.assertRaises(ValueError):
+            core._executar_uma_chamada('load_tools', {'names': ['concluir_tarefa_autonoma']})
+
+    def test_natural_correction_can_adopt_exact_saved_task_without_executing(self):
+        core = self.core(); self.seed_paused(core)
+        saved_id = core._task_state['task_id']
+        core._begin_task_turn('Use blue instead')
+        self.assertNotEqual(core._task_state['task_id'], saved_id)
+        with patch('App.verna_core.dispatch') as dispatch:
+            result = core._executar_uma_chamada('task_checkpoint', {'action': 'resume', 'task_id': saved_id})
+        self.assertTrue(tool_result.payload(result)['resumed'])
+        self.assertEqual(core._task_state['task_id'], saved_id)
+        self.assertIn('Use blue instead', core._task_state['user_updates'])
+        self.assertIsNotNone(core._plan)
+        dispatch.assert_not_called()
+
+    def test_unhandled_turn_failure_saves_paused_state(self):
+        core = self.core()
+        def crash(*_args, **_kwargs):
+            core._checkpoint_dirty = True
+            raise RuntimeError('broken transport')
+        with patch.object(core, '_preparar_toolkit'), patch.object(core, '_consultar_com_recuperacao', side_effect=crash):
+            with self.assertRaisesRegex(RuntimeError, 'broken transport'):
+                core.enviar_mensagem('Do the task')
+        self.assertEqual(core._checkpoint_store.load()['status'], 'paused')
+
+    def test_verification_overflow_and_snapshot_errors_remain_sticky(self):
+        core = self.core(); core._begin_task_turn('Verify source changes')
+        from tools.verification import VerificationState
+        core._verification = VerificationState(self.root)
+        core._task_state['verification'] = {'root': str(self.root), 'changes': {}, 'overflow': True}
+        core._checkpoint_dirty = True
+        core._save_task_checkpoint('paused', snapshot=True)
+        self.assertTrue(core._checkpoint_store.load()['verification']['overflow'])
+        with patch.object(core._verification, 'changed', side_effect=OSError('file vanished')):
+            core._save_task_checkpoint('paused', snapshot=True)
+        self.assertTrue(core._checkpoint_store.load()['verification']['overflow'])
+
+    def test_measured_tests_resolve_redundant_failed_edit_on_covered_source(self):
+        (self.root/'logic.py').write_text('VALUE=2\n', encoding='utf-8')
+        (self.root/'test_logic.py').write_text('import unittest\nfrom logic import VALUE\nclass T(unittest.TestCase):\n def test_value(self): self.assertEqual(VALUE,2)\n', encoding='utf-8')
+        core = self.core(); core._begin_task_turn('Fix and test logic')
+        args = {'action': 'edit', 'path': str(self.root/'logic.py'), 'find': 'VALUE=1', 'replacement': 'VALUE=2'}
+        core._run_recorded_tool('file_ops', args, lambda: core._executar_uma_chamada('file_ops', args))
+        self.assertTrue(core._failed_mutations)
+        args = {'project': str(self.root), 'start_dir': '.'}
+        result = core._run_recorded_tool('run_tests', args, lambda: core._executar_uma_chamada('run_tests', args))
+        self.assertTrue(tool_result.normalize(result)['ok'], result)
+        self.assertEqual(core._failed_mutations, {})
+
+    def test_declared_command_output_outside_project_keeps_verification_obligation(self):
+        active = self.root/'active'; active.mkdir()
+        output = self.root/'outside.txt'
+        core = self.core(); core._project_folder = str(active)
+        core._begin_task_turn('Produce the declared output')
+        args = {'language': 'python', 'code': f'from pathlib import Path; Path({str(output)!r}).write_text("actual")',
+                'cwd': str(active), 'resources': {'write': [str(output)]}}
+        result = core._run_recorded_tool('execute_code', args, lambda: core._executar_uma_chamada('execute_code', args))
+        self.assertTrue(tool_result.normalize(result)['ok'], result)
+        self.assertIn(str(output), core._verification.completion_error())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -11,6 +11,54 @@
   legacy.open = true;
   const appearance = window.vernaAppearance;
   const controls = {theme: 'themePreference', font: 'fontPreference', scale: 'scalePreference', width: 'widthPreference'};
+  let models = [];
+  function describeModel() {
+    const model = models.find(m => m.path === el('localModelSelect').value);
+    el('modelMetadata').textContent = model ? `${model.architecture} · ${model.layers ?? '?'} camadas · contexto máximo ${model.context} · pensamento: ${model.thinking_values?.includes(true) ? 'detectado no template' : 'não detectado'}` : 'Nenhum GGUF de chat encontrado.';
+  }
+  async function refreshModels() {
+    try {
+      const data = await window.pywebview?.api.listar_modelos?.();
+      if (!data) return;
+      models = data.models;
+      el('modelsDirectory').textContent = data.directory;
+      el('localModelSelect').replaceChildren(...models.map(m => {
+        const option = document.createElement('option'); option.value = m.path;
+        option.textContent = m.name + ' · ' + m.path.split(/[\\/]/).pop(); option.selected = m.selected; return option;
+      }));
+      el('modelStatus').textContent = data.errors.length ? `${data.errors.length} arquivo(s) não puderam ser lidos.` : '';
+      describeModel();
+    } catch (error) { el('modelStatus').textContent = String(error); }
+  }
+  el('localModelSelect').onchange = describeModel;
+  el('refreshModels').onclick = refreshModels;
+  el('chooseModelsDirectory').onclick = async () => {
+    try { await window.pywebview?.api.escolher_pasta_modelos?.(); await refreshModels(); }
+    catch (error) { el('modelStatus').textContent = String(error); }
+  };
+  el('openModelsDirectory').onclick = () => window.pywebview?.api.abrir_pasta_modelos?.();
+  el('applyModel').onclick = async () => {
+    if (!el('localModelSelect').value) return;
+    el('applyModel').disabled = true; el('modelStatus').textContent = 'Carregando e verificando o modelo…';
+    el('unloadModel').disabled = true;
+    try {
+      const result = await window.pywebview.api.selecionar_modelo(el('localModelSelect').value);
+      if (!result.ok) throw new Error(result.error);
+      await inicializarNivelThinking();
+      el('modelStatus').textContent = `${result.model} carregado. A escolha foi salva.`;
+    } catch (error) { el('modelStatus').textContent = String(error); }
+    finally { el('applyModel').disabled = false; el('unloadModel').disabled = false; }
+  };
+  el('unloadModel').onclick = async () => {
+    el('unloadModel').disabled = el('applyModel').disabled = true;
+    el('modelStatus').textContent = 'Descarregando o modelo…';
+    try {
+      const result = await window.pywebview.api.descarregar_modelo();
+      if (!result.ok) throw new Error(result.error);
+      el('modelStatus').textContent = 'Modelo descarregado. Será carregado novamente ao enviar uma mensagem ou clicar em Carregar modelo.';
+    } catch (error) { el('modelStatus').textContent = String(error); }
+    finally { el('unloadModel').disabled = el('applyModel').disabled = false; }
+  };
   function sync() {
     for (const [name, id] of Object.entries(controls)) el(id).value = appearance.preferences[name];
   }
@@ -26,6 +74,7 @@
   sync();
   let readingTop = 0;
   function showSettings(open, focus = true) {
+    if (open) refreshModels();
     if (open && settings.hidden) readingTop = chat.scrollTop;
     settings.hidden = !open;
     view.hidden = open;

@@ -1,34 +1,13 @@
-"""
-tools/system_control.py
+"""Desktop app launching, master volume and screenshots.
 
-Basic system interaction: launch an app, list a directory, read a text file,
-control system volume, take a screenshot.
-
-NOTE: This file defines MULTIPLE tools (open_app, list_files, read_file,
-volume_control, take_screenshot), so it exposes SCHEMAS (plural) and a
-dispatch map instead of the single-tool SCHEMA/run() pattern. registry.py
-understands both shapes.
-
-Safety notes:
-- open_app uses os.startfile, which is the same as double-clicking something
-  in Explorer — it won't run arbitrary shell one-liners, just launch a
-  program/document/shortcut by name or path.
-- read_file caps how much it returns and refuses obviously huge files, so a
-  request to "read" a 2 GB file doesn't blow up the context window.
-- Neither open_app/list_files/read_file enforces a directory allowlist. If
-  you want Verna restricted to specific folders, add a check at the top of
-  each run().
-- volume_control only adjusts the master system volume — it doesn't target
-  individual app sessions.
-- take_screenshot only captures and saves an image — there's no vision model
-  wired up yet, so Verna can't "see" or describe what's in it. This just
-  gets the file onto disk; analysis is a separate future step.
+Text reads, directory listings and file discovery are provided by file_ops.
+Screenshots are saved for separate image analysis; they do not establish vision.
 """
 
 import os
 from datetime import datetime
 
-MAX_READ_BYTES = 20_000  # ~ a few thousand words; keeps tool output small
+from tools.toolkit_support import result
 
 # --- open_app -------------------------------------------------------------
 
@@ -67,86 +46,6 @@ def run_open_app(args: dict) -> str:
         return f"Error: '{name}' not found"
     except Exception as e:
         return f"Error opening '{name}': {type(e).__name__}: {e}"
-
-
-# --- list_files -------------------------------------------------------------
-
-SCHEMA_LIST_FILES = {
-    "type": "function",
-    "function": {
-        "name": "list_files",
-        "description": "Compact directory listing; folders end in /. Default 50 entries, max 200. Use next_offset to paginate and pattern to filter.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "limit": {"type": "integer"},
-                "offset": {"type": "integer"},
-                "pattern": {"type": "string", "description": "Glob filter, e.g. *.py"},
-                "path": {
-                    "type": "string",
-                    "description": "Directory path to list, e.g. 'C:\\Users\\Hir0\\Desktop'",
-                }
-            },
-            "required": ["path"],
-        },
-    },
-}
-
-
-def run_list_files(args: dict) -> str:
-    path = str(args.get("path", "")).strip()
-    if not path:
-        return "Error: no path provided"
-
-    if not os.path.isdir(path):
-        return f"Error: '{path}' is not a valid directory"
-
-    try:
-        from tools.directory_listing import list_directory
-        return list_directory(path, args)
-    except Exception as e:
-        return f"Error listing '{path}': {type(e).__name__}: {e}"
-
-# --- read_file -------------------------------------------------------------
-
-SCHEMA_READ_FILE = {
-    "type": "function",
-    "function": {
-        "name": "read_file",
-        "description": "Read the text contents of a file (truncated if very large).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Full path to the file to read",
-                }
-            },
-            "required": ["path"],
-        },
-    },
-}
-
-
-def run_read_file(args: dict) -> str:
-    path = str(args.get("path", "")).strip()
-    if not path:
-        return "Error: no path provided"
-
-    if not os.path.isfile(path):
-        return f"Error: '{path}' is not a valid file"
-
-    try:
-        size = os.path.getsize(path)
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read(MAX_READ_BYTES)
-    except Exception as e:
-        return f"Error reading '{path}': {type(e).__name__}: {e}"
-
-    if size > MAX_READ_BYTES:
-        content += f"\n\n[...truncated, file is {size} bytes]"
-
-    return content
 
 
 # --- volume_control ---------------------------------------------------------
@@ -303,15 +202,11 @@ def run_take_screenshot(args: dict) -> str:
 
 SCHEMAS = [
     SCHEMA_OPEN_APP,
-    SCHEMA_LIST_FILES,
-    SCHEMA_READ_FILE,
     SCHEMA_VOLUME_CONTROL,
     SCHEMA_TAKE_SCREENSHOT,
 ]
 DISPATCH = {
     "open_app": run_open_app,
-    "list_files": run_list_files,
-    "read_file": run_read_file,
     "volume_control": run_volume_control,
     "take_screenshot": run_take_screenshot,
 }

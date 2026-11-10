@@ -26,6 +26,7 @@ from tools.execution_control import check, OperationStopped
 TOOLS = []          # list of schemas sent to Ollama
 _DISPATCH = {}       # name -> run() function
 _TOOLS_REQUEREM_CONFIRMACAO = set()
+RETIRED_TOOLS = {'read_file': 'read', 'list_files': 'list', 'file_search': 'glob'}
 
 
 def _registrar(schema, run_fn, module_name, requer_confirmacao=False):
@@ -48,12 +49,14 @@ def _registrar(schema, run_fn, module_name, requer_confirmacao=False):
 def requer_confirmacao(name, args=None):
     """Whether a registered tool must ask the user before every execution."""
     args = args or {}
+    if name == 'process_session':
+        return args.get('action') in {'write', 'terminate', 'resize'}
     if name in {"execute_code", "run_tests", "desktop_open", "open_app", "run_command", "write_file", "download_file", "download_via_click", "create_tool"}:
         return True
     if name == "file_ops":
         return args.get("action") in {"write", "append", "edit", "move", "rename", "delete", "mkdir"}
     if name == "browser":
-        return args.get("action") in {"click", "type", "press", "evaluate"}
+        return bool(args.get('dialog_accept')) or args.get("action") in {"click", "click_at", "type", "fill", "press", "hover", "select", "check", "evaluate"}
     if name == 'reminders':
         return args.get('acao') != 'listar'
     if name in {'routines', 'memory'}:
@@ -169,14 +172,53 @@ def _discover():
                 traceback.print_exc()
 
 
+def argument_error(name, args):
+    """Describe missing top-level fields without executing or guessing values."""
+    if not isinstance(args, dict):
+        return dumps(f"Error: {name} arguments must be an object.", 'error')
+    definition = next((item['function'] for item in TOOLS
+                       if item['function']['name'] == name), {})
+    parameters = definition.get('parameters', {})
+    missing = [key for key in parameters.get('required', []) if key not in args]
+    if missing:
+        details = {key: parameters.get('properties', {}).get(key, {}) for key in missing}
+        return dumps({'error': f"Missing required arguments for {name}: {', '.join(missing)}",
+                      'required_parameters': details,
+                      'next_step': 'Correct the arguments using the loaded tool schema; do not repeat the same call.'}, 'error')
+    try:
+        from tools.tool_protocol import validate_arguments
+        validate_arguments(args, parameters)
+    except ValueError as exc:
+        guidance = {}
+        if name == 'file_ops' and args.get('action') == 'grep':
+            guidance = {'required_parameters': {key: parameters.get('properties', {}).get(key, {})
+                                               for key in ('action', 'path', 'regex')},
+                        'example': {'action': 'grep', 'path': '.', 'regex': 'search text', 'literal': True},
+                        'note': 'regex is the STRING content query; pattern is a file-name glob; find is only for edit.'}
+        if name == 'file_ops' and 'expected_sha256' in args:
+            guidance['hash_recovery'] = ('expected_sha256 is optional and must be the exact full 64-character value. '
+                'Reread and use the short expected_revision token, or omit optional preconditions for an ordinary '
+                'guarded conversation edit. Never guess or repair a hash.')
+        return dumps({'error': f'Invalid arguments for {name}: {exc}', **guidance,
+                      'next_step': 'Correct the arguments using the supplied schema; no call was executed.'}, 'error')
+    return None
+
+
 def dispatch(name: str, args: dict) -> str:
     """Run a tool by name and always return a string (never raise)."""
     fn = _DISPATCH.get(name)
     if fn is None:
+        if name in RETIRED_TOOLS:
+            return dumps({'error': f"Tool '{name}' was removed; use file_ops.",
+                          'replacement': {'name': 'file_ops', 'action': RETIRED_TOOLS[name]},
+                          'next_step': 'Load the file_ops schema and supply its required arguments. No action was executed.'}, 'error')
         return dumps(f"Error: unknown tool '{name}'", 'error')
 
     try:
         check()
+        invalid = argument_error(name, args)
+        if invalid:
+            return invalid
         from tools import capabilities
         capabilities.check(name, args or {})
         return dumps(fn(args or {}))

@@ -33,6 +33,7 @@ chama a tool delegar_tarefa.
 """
 
 import json
+import copy
 import os
 import re
 import threading
@@ -64,11 +65,11 @@ def _save_report(owner, path, report):
 TIPOS_VALIDOS = ("pesquisa", "leitura", "escrita")
 
 _FERRAMENTAS_LEITURA = (
-    "read_file", "list_files", "file_search", "read_pdf",
+    "file_ops", "read_pdf",
     "compare_field_across_files",
 )
 _FERRAMENTAS_QUE_LEEM_CONTEUDO = (
-    "read_file", "read_pdf", "compare_field_across_files",
+    "file_ops", "read_pdf", "compare_field_across_files",
 )
 
 # Sub-agentes NUNCA recebem delegar_tarefa (sem recursão), nem open_app,
@@ -182,9 +183,8 @@ _PROMPT_PESQUISA = (
 )
 
 _PROMPT_LEITURA = (
-    "\n\nTask: read files and answer a specific question. Use file_search or "
-    "list_files to locate things, read_file or read_pdf to read them, and "
-    "compare_field_across_files (never read_file once per file) when "
+    "\n\nTask: read files and answer a specific question. Use file_ops with action=glob/list to locate things, action=read or read_pdf to read them, and "
+    "compare_field_across_files (rather than reading every file separately) when "
     "comparing or aggregating a field across a folder. Answer only from what "
     "the tools returned, quoting exact values. If something is not there, "
     "say so plainly instead of guessing."
@@ -251,8 +251,20 @@ class SubAgente(VernaCore):
         # (VernaCore._executar_chamadas checa _restrito/_nomes_de_tools).
         permitidas = set(FERRAMENTAS_POR_TIPO[tipo])
         self._restrito = True
-        self._tools_envio = [t for t in TOOLS if t["function"]["name"] in permitidas]
+        self._tools_envio = [copy.deepcopy(t) for t in TOOLS if t["function"]["name"] in permitidas]
         self._nomes_de_tools = {t["function"]["name"] for t in self._tools_envio}
+        self._tool_action_allowlist = {'file_ops': frozenset({'read','list','glob','grep','csv'})}
+        for tool in self._tools_envio:
+            if tool['function']['name'] == 'file_ops':
+                params = tool['function']['parameters']
+                params['properties']['action']['enum'] = sorted(self._tool_action_allowlist['file_ops'])
+                read_keys = {'action','path','pattern','regex','literal','ignore_case','files_only',
+                             'context_lines','include_ignored','recursive','limit','offset','max_chars',
+                             'start_line','max_lines','encoding','column','equals','delimiter'}
+                params['properties'] = {key: value for key, value in params['properties'].items() if key in read_keys}
+                params['anyOf'] = [
+                    {'properties': {'action': {'enum': ['grep']}}, 'required': ['regex']},
+                    {'properties': {'action': {'enum': ['read','list','glob','csv']}}}]
 
         prompt = _PROMPTS[tipo]
         if self.arquivo_referencia:
@@ -284,6 +296,10 @@ class SubAgente(VernaCore):
 
     def _ao_resultado(self, nome, resultado):
         texto = tool_result.text(resultado)
+        data = tool_result.payload(resultado)
+        file_contents = isinstance(data, dict) and (
+            'text' in data or 'rows' in data or any(isinstance(row, dict) and 'text' in row
+                                                    for row in data.get('entries', [])))
         if not tool_result.normalize(resultado)["ok"]:
             self._repassar_resultado(nome, resultado)
             return
@@ -302,6 +318,7 @@ class SubAgente(VernaCore):
 
         elif (
             nome in _FERRAMENTAS_QUE_LEEM_CONTEUDO
+            and (nome != 'file_ops' or file_contents)
             and not texto.strip().lower().startswith(_PREFIXOS_ERRO)
             and texto.strip()
         ):

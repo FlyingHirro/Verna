@@ -16,12 +16,18 @@ window.__messages = Array.from({length:250},(_,i)=>({id:i+1,role:i%2?'assistant'
 const chats = [{id:1,titulo:'Quality fixture',preview:'Example',atualizado_em:1,project_id:null}];
 const state = {conversation_id:1,projects:[],project_id:null,tasks:[],routines:[],artifacts:[],summary:null};
 window.pywebview = {api:{
+  listar_ferramentas:async()=>[{name:'spotify',description:'Buscar e controlar músicas'},{name:'file_ops',description:'Ler e editar arquivos'},{name:'web_search',description:'Pesquisar na web'}],
+  escolher_arquivos:async()=>{__calls.push({action:'attach_picker'});return [];},
   iniciar: async()=>({conversas:chats,ativa_id:1,mensagens:__messages.slice(130),history_page:{offset:130,total:250}}),
   listar_conversas: async()=>chats,
   nova_conversa: async()=>{__messages=[];return {conversas:chats,ativa_id:1,mensagens:[],history_page:{offset:0,total:0}};},
   obter_opcoes_nivel_thinking:async()=>[{value:'ligado',label:'Ligado'}],
-  obter_nivel_thinking:async()=>'ligado', definir_nivel_thinking:async()=>true,
-  status_inferencia:async()=>({model:'fixture',engine:'running',requests:[{model:'fixture',status:'ok',duration_ms:1500,prompt_eval_count:100,eval_count:20,eval_duration:1e9,first_token_ms:250}]}),
+  obter_nivel_thinking:async()=>'ligado', definir_nivel_thinking:async(value)=>{__calls.push({action:'thinking',value});return true;},
+  descarregar_modelo:async()=>{__calls.push({action:'model_unload'});return {ok:true,unloaded:true};},
+  listar_modelos:async()=>({directory:'C:/models',errors:[],models:[{path:'C:/models/qwen.gguf',name:'Qwen',architecture:'qwen35',layers:65,context:32768,thinking_values:[false,true],selected:true}]}),
+  selecionar_modelo:async(path)=>{__calls.push({action:'model_select',path});return {ok:true,model:'Qwen'};},
+  abrir_pasta_modelos:async()=>true,
+  status_inferencia:async()=>({model:'fixture',backend:'llamacpp',engine:'configured',requests:[{model:'fixture',status:'ok',duration_ms:1500,prompt_eval_count:100,eval_count:20,eval_duration:1e9,first_token_ms:250}]}),
   workspace:async(action,args)=>{
     __calls.push({action,args});
     let data={};
@@ -114,6 +120,128 @@ class FrontendTests(unittest.TestCase):
     def test_boot_loads_only_latest_page_with_global_indices(self):
         self.assertEqual(self.page.locator('#chatScroll [data-message-index]').count(), 120)
         self.assertEqual(self.page.locator('#chatScroll [data-message-index]').first.get_attribute('data-message-index'), '130')
+        self.assertEqual(self.errors, [])
+
+    def test_at_menu_filters_inserts_tool_without_sending_and_keeps_draft(self):
+        self.page.locator('#input').fill('Use @spo')
+        self.page.wait_for_function('document.querySelector("#toolMentions [role=option]")?.textContent.includes("spotify")')
+        self.page.locator('#input').press('Enter')
+        self.assertEqual(self.page.locator('#input').input_value(),'Use @spotify ')
+        self.assertTrue(self.page.locator('#toolMentions').is_hidden())
+        self.assertFalse(self.page.evaluate('Boolean(window.__finish)'))
+        self.assertEqual(self.errors,[])
+
+    def test_at_menu_attach_and_keyboard_navigation(self):
+        self.page.locator('#input').fill('@')
+        self.page.wait_for_function('document.querySelectorAll("#toolMentions [role=option]").length===4')
+        self.page.locator('#input').press('ArrowDown')
+        self.page.locator('#input').press('Tab')
+        self.assertEqual(self.page.locator('#input').input_value(),'@spotify ')
+        self.page.locator('#input').fill('Look at @anexar')
+        self.page.locator('#toolMentions [role=option]').click()
+        self.page.wait_for_function('__calls.some(c=>c.action==="attach_picker")')
+        self.assertEqual(self.page.locator('#input').input_value(),'Look at ')
+        self.assertEqual(self.errors,[])
+
+    def test_at_menu_dismissal_and_email_do_not_trigger(self):
+        self.page.locator('#input').fill('user@example.com')
+        self.assertTrue(self.page.locator('#toolMentions').is_hidden())
+        self.page.locator('#input').fill('@')
+        self.page.locator('#input').press('Escape')
+        self.assertTrue(self.page.locator('#toolMentions').is_hidden())
+        self.assertEqual(self.page.locator('#input').input_value(),'@')
+        self.page.locator('#input').fill('@no_such_tool')
+        self.page.wait_for_function('document.getElementById("toolMentions").textContent.includes("Nenhuma ferramenta")')
+        self.page.locator('#chatScroll').click()
+        self.assertTrue(self.page.locator('#toolMentions').is_hidden())
+        self.assertEqual(self.errors,[])
+
+    def test_at_menu_stays_within_composer_on_desktop_and_mobile(self):
+        for width in (1440,600):
+            self.page.set_viewport_size({'width':width,'height':900})
+            self.page.locator('#input').fill('@')
+            self.page.wait_for_function('document.querySelectorAll("#toolMentions [role=option]").length===4')
+            menu=self.page.locator('#toolMentions').bounding_box()
+            composer=self.page.locator('#composer').bounding_box()
+            self.assertLess(abs(menu['x']-composer['x']),3)
+            self.assertLess(abs(menu['width']-composer['width']),3)
+            self.assertGreaterEqual(menu['y'],0)
+            self.assertLessEqual(menu['x']+menu['width'],width)
+        self.assertEqual(self.errors,[])
+
+    def test_latex_formula_renders_with_local_fonts_and_accessible_math(self):
+        self.page.emulate_media(reduced_motion='reduce')
+        formula = r'$$V = \frac{1}{3} \times \text{Area of Base} \times \text{Height}$$'
+        self.page.evaluate('(text)=>addMessage("assistant", text)', formula)
+        math = self.page.locator('#chatScroll .msg-assistant').last.locator('.katex-display')
+        self.assertTrue(math.is_visible())
+        self.assertEqual(math.locator('annotation').text_content().strip(), formula[2:-2].strip())
+        self.assertEqual(math.locator('.mfrac').count(), 1)
+        self.page.evaluate('document.fonts.ready')
+        self.assertTrue(self.page.evaluate('document.fonts.check("16px KaTeX_Main")'))
+        self.page.locator('#chatScroll .msg-assistant').last.screenshot(path=str(ROOT/'.runtime/latex-formula.png'))
+        self.assertEqual(self.errors, [])
+
+    def test_math_preserves_markdown_code_and_ordinary_currency(self):
+        text = r'''Inline $x_1^2$ and \(y = \frac{a}{b}\).
+
+\[\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}\]
+
+`$literal$` and `$5` cost $5 and $10 each.
+
+```latex
+$$not rendered$$
+```
+'''
+        self.page.evaluate('(text)=>addMessage("assistant", text)', text)
+        bubble = self.page.locator('#chatScroll .msg-assistant').last
+        self.assertEqual(bubble.locator('.katex').count(), 3)
+        self.assertEqual(bubble.locator('code .katex').count(), 0)
+        self.assertIn('$5 and $10', bubble.inner_text())
+        self.assertEqual(bubble.locator('pre code').text_content(), '$$not rendered$$\n')
+        self.assertEqual(self.errors, [])
+
+    def test_invalid_math_and_untrusted_commands_do_not_break_chat(self):
+        text = r'$$\frac{1}{$$ and $\href{javascript:alert(1)}{bad}$ <img src=x onerror="window.__mathXss=true">'
+        self.page.evaluate('(text)=>addMessage("assistant", text)', text)
+        bubble = self.page.locator('#chatScroll .msg-assistant').last
+        self.assertGreater(bubble.locator('.katex-error').count(), 0)
+        self.assertEqual(bubble.locator('[href^="javascript:"], [onerror]').count(), 0)
+        self.assertFalse(self.page.evaluate('Boolean(window.__mathXss)'))
+        self.assertEqual(self.errors, [])
+
+    def test_model_selector_loads_metadata_and_applies_selection(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("localModelSelect").options.length === 1')
+        self.assertIn('65 camadas',self.page.locator('#modelMetadata').inner_text())
+        self.page.locator('#applyModel').click()
+        self.page.wait_for_function('document.getElementById("modelStatus").textContent.includes("escolha foi salva")')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="model_select")[0].path'),'C:/models/qwen.gguf')
+        self.page.screenshot(path=str(ROOT/'.runtime/model-selector.png'),full_page=True)
+        self.assertEqual(self.errors,[])
+
+    def test_composer_menu_exposes_existing_thinking_control(self):
+        self.page.locator('#toolsMenuBtn').click()
+        control = self.page.locator('#toolsMenu #thinkingSelect')
+        self.assertTrue(control.is_visible())
+        self.assertEqual(self.page.locator('#thinkingSelect').count(), 1)
+        self.page.evaluate("document.getElementById('thinkingSelect').append(new Option('Desligado','desligado'))")
+        control.select_option('desligado')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="thinking").at(-1).value'), 'desligado')
+        self.page.screenshot(path=str(ROOT/'.runtime/thinking-menu.png'))
+        self.assertEqual(self.errors, [])
+
+    def test_settings_can_unload_model_and_display_failure(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("localModelSelect").options.length === 1')
+        self.page.locator('#unloadModel').click()
+        self.page.wait_for_function('document.getElementById("modelStatus").textContent.includes("Modelo descarregado")')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="model_unload").length'), 1)
+        self.page.evaluate("pywebview.api.descarregar_modelo=async()=>({ok:false,error:'Geração ativa'})")
+        self.page.locator('#unloadModel').click()
+        self.page.wait_for_function('document.getElementById("modelStatus").textContent.includes("Geração ativa")')
+        self.assertFalse(self.page.locator('#unloadModel').is_disabled())
+        self.assertFalse(self.page.locator('#applyModel').is_disabled())
         self.assertEqual(self.errors, [])
 
     def test_thinking_is_visible_and_collapsible_during_generation(self):
@@ -466,7 +594,7 @@ class FrontendTests(unittest.TestCase):
         self.assertTrue(self.page.locator('#conversationView').is_hidden())
         self.assertTrue(self.page.evaluate("document.getElementById('settingsPage').contains(document.getElementById('themePreference'))"))
         self.assertIn('Georgia', self.page.locator('#settingsTitle').evaluate('(node) => getComputedStyle(node).fontFamily'))
-        self.assertTrue(self.page.locator('#thinkingSelect').is_visible())
+        self.assertTrue(self.page.locator('#thinkingSelect').is_hidden())
         self.assertEqual(self.page.locator('#thinkingSelect').count(), 1)
         self.emit('Streaming inside settings.')
         self.page.evaluate("__finish('Completed while changing preferences')")
@@ -662,7 +790,23 @@ class FrontendTests(unittest.TestCase):
         self.page.locator('#openInference').click()
         self.page.wait_for_function('document.getElementById("inferenceMetrics").textContent.includes("100 / 20")')
         self.assertIn('250 ms', self.page.locator('#inferenceMetrics').inner_text())
+        self.assertIn('Motor llama.cpp', self.page.locator('#inferenceMetrics').inner_text())
+        self.assertIn('carregamento sob demanda', self.page.locator('#inferenceMetrics').inner_text())
         self.assertIn('20.00', self.page.locator('#inferenceMetrics').inner_text())
+
+    def test_inference_panel_shows_runtime_context_quantization_and_memory(self):
+        self.page.evaluate('''() => {
+          const original=pywebview.api.status_inferencia;
+          pywebview.api.status_inferencia=async()=>({...await original(),
+            runtime:{loaded:true,context_window:32768,quantization:'Q4_K_M',runner_ram:2147483648},
+            memory:{ram_used:8589934592,ram_total:34359738368,vram_used:0,vram_total:17179869184}});
+        }''')
+        self.page.locator('#openInference').click()
+        self.page.wait_for_function('document.getElementById("inferenceMetrics").textContent.includes("Q4_K_M")')
+        metrics=self.page.locator('#inferenceMetrics').inner_text()
+        for expected in ('32768 tokens','Q4_K_M','8.00 GiB','32.00 GiB','0.00 GiB','16.00 GiB','2.00 GiB','Carregado'):
+            self.assertIn(expected,metrics)
+        self.assertEqual(self.errors,[])
         self.assertEqual(self.errors, [])
 
 
