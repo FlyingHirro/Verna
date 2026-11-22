@@ -40,7 +40,8 @@ class ToolSourceAccessTests(unittest.TestCase):
                         'find':'VALUE = 1','replacement':'VALUE = 2'})))
                 self.assertTrue(edited['ok'], edited)
                 self.assertEqual(native.read_text(encoding='utf-8'), 'VALUE = 2\n')
-                self.assertEqual(approvals, [])
+                # The file is outside the active project, so the edit asked first.
+                self.assertEqual([name for name, _ in approvals], ['file_ops'])
                 core._confirm = lambda *_: False
                 refused = tool_result.normalize(core._executar_uma_chamada('file_ops', {
                     'action':'delete','path':str(native)}))
