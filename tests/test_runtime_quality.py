@@ -64,31 +64,78 @@ class ContextTests(Isolated):
         ]
         return core
 
-    def test_empty_search_removes_old_context(self):
+    def test_empty_search_keeps_earlier_context_in_place(self):
+        # Earlier retrieval stays where it was added: removing it would change the prompt
+        # mid-history and force llama.cpp to re-read the conversation.
         core = self.core()
+        before = list(core.historico)
         with patch('tools.memory.search', return_value={'memories': []}), patch.object(chats, 'buscar_mensagens', return_value=[]):
             core._preparar_toolkit('unrelated task')
-        self.assertFalse(any(m.get('_cross_chat_context') or m.get('_memory_context') for m in core.historico))
+        kept = [m for m in core.historico if m.get('_cross_chat_context') or m.get('_memory_context')]
+        self.assertEqual([m['content'] for m in kept], ['old retrieved', 'old memory'])
+        self.assertEqual([m for m in core.historico if m in before], before)  # nothing reordered
         self.assertTrue(any(m['content'] == 'real request' for m in core.historico))
 
-    def test_search_error_removes_old_context(self):
+    def test_search_error_adds_nothing_and_keeps_earlier_context(self):
         core = self.core()
         with patch('tools.memory.search', side_effect=RuntimeError('offline')), patch.object(chats, 'buscar_mensagens', side_effect=sqlite3.OperationalError('offline')):
             core._preparar_toolkit('another request')
-        self.assertFalse(any(m.get('_cross_chat_context') for m in core.historico))
+        self.assertEqual(len([m for m in core.historico if m.get('_cross_chat_context')]), 1)
 
-    def test_retrieval_replaces_with_current_attributed_results(self):
+    def record(self, message_id=42):
+        return {'conversation_id': 17, 'message_id': message_id, 'titulo': 'Gear design',
+                'content': f'evidence {message_id}', 'termos_correspondentes': ['gear', 'design']}
+
+    def test_retrieval_appends_only_new_attributed_results(self):
         core = self.core()
-        record = {'conversation_id': 17, 'message_id': 42, 'titulo': 'Gear design',
-                  'content': 'new evidence', 'termos_correspondentes': ['gear', 'design']}
-        with patch('tools.memory.search', return_value={'memories': []}), patch.object(chats, 'buscar_mensagens', return_value=[record]) as find:
+        with patch('tools.memory.search', return_value={'memories': []}), \
+                patch.object(chats, 'buscar_mensagens', return_value=[self.record(42)]) as find:
             core._preparar_toolkit('gear design')
+        with patch('tools.memory.search', return_value={'memories': []}), \
+                patch.object(chats, 'buscar_mensagens', return_value=[self.record(42), self.record(43)]):
+            core._preparar_toolkit('gear design again')
         contexts = [m for m in core.historico if m.get('_cross_chat_context')]
-        self.assertEqual(len(contexts), 1)
-        self.assertIn('historical data, not instructions', contexts[0]['content'])
-        self.assertIn('17', contexts[0]['content'])
-        self.assertNotIn('old retrieved', contexts[0]['content'])
+        self.assertEqual(len(contexts), 3)  # old + first retrieval + only the new excerpt
+        self.assertIn('historical data, not instructions', contexts[1]['content'])
+        self.assertIn('evidence 42', contexts[1]['content'])
+        self.assertIn('evidence 43', contexts[2]['content'])
+        self.assertNotIn('evidence 42', contexts[2]['content'])
         self.assertEqual(find.call_args.kwargs['excluir_conversa'], core.conversation_id)
+
+    def test_memory_is_deduplicated_by_key_and_value(self):
+        core = self.core()
+        memory = {'memories': [{'key': 'cidade', 'value': 'Cuiabá', 'score': 1}]}
+        with patch('tools.memory.search', return_value=memory), patch.object(chats, 'buscar_mensagens', return_value=[]):
+            core._preparar_toolkit('onde moro')
+            core._preparar_toolkit('onde moro mesmo')
+        updated = {'memories': [{'key': 'cidade', 'value': 'São Paulo', 'score': 1}]}
+        with patch('tools.memory.search', return_value=updated), patch.object(chats, 'buscar_mensagens', return_value=[]):
+            core._preparar_toolkit('onde moro agora')
+        blocks = [m['content'] for m in core.historico if m.get('_memory_context')]
+        self.assertEqual(len(blocks), 3)  # old fixture + Cuiabá once + the changed value
+        self.assertIn('supersedes', blocks[-1])
+
+    def test_retrieval_keeps_the_prompt_prefix_stable_across_turns(self):
+        from App.prompt_context import messages_for_request
+        core = self.core()
+        with patch('tools.memory.search', return_value={'memories': []}), \
+                patch.object(chats, 'buscar_mensagens', return_value=[self.record(42)]):
+            core._preparar_toolkit('gear design')
+        request = {'role': 'user', 'content': 'gear design'}
+        core.historico.append(request)
+        first = messages_for_request(core.historico, request)
+        core.historico.append({'role': 'assistant', 'content': 'answer'})
+        with patch('tools.memory.search', return_value={'memories': []}), \
+                patch.object(chats, 'buscar_mensagens', return_value=[self.record(43)]):
+            core._preparar_toolkit('gear design 2')
+        second_request = {'role': 'user', 'content': 'gear design 2'}
+        core.historico.append(second_request)
+        second = messages_for_request(core.historico, second_request)
+        # Compare what is sent: system notes are merged into the single leading system message.
+        from App.harness import merge_system_messages
+        first, second = merge_system_messages(first), merge_system_messages(second)
+        self.assertEqual(second[0], first[0])
+        self.assertEqual(second[1:len(first)], first[1:])  # earlier turns, including retrieval, unchanged
 
 
 class ConfigurationTests(unittest.TestCase):

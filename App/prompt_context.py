@@ -5,8 +5,11 @@ from tools import tool_result
 
 # These are runtime-supplied user-role facts, never authoritative system rules.
 # Refreshing them near the request avoids invalidating the entire old history.
+# Mutable per-turn state, moved just before the current request each turn.
+# Retrieved memory/other-chat excerpts are NOT here: they stay where they were
+# added, so the history stays an append-only prefix that llama.cpp can reuse.
 TURN_DATA = frozenset({'_task_checkpoint', '_plan_context', '_continuity_context',
-                       '_context_summary', '_memory_context', '_cross_chat_context'})
+                       '_context_summary'})
 
 
 def messages_for_request(messages, current_request=None):
