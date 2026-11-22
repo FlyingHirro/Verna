@@ -32,6 +32,7 @@ def runtime_snapshot():
     profile = chat_profile(config)
     result = {'context_window':context_window(config), 'loaded':False,
               'quantization':profile.get('quantization'), 'draft_tokens':config.get('default_draft',0)}
+    if 'imatrix' in profile:result['imatrix']=profile['imatrix']  # absent on profiles saved before imatrix detection
     with factory._lock:
         manager = factory._manager
         if manager is not None and manager.current is not None:

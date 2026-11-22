@@ -34,13 +34,41 @@ def read_metadata(path):
         data={}
         for _ in range(count):
             key=string();kind=number('I')
-            keep=(key.startswith('general.') or key.endswith(('.block_count','.context_length','.pooling_type','.nextn_predict_layers')) or key=='tokenizer.chat_template')
+            keep=(key.startswith('general.') or key.endswith(('.block_count','.context_length','.pooling_type','.nextn_predict_layers')) or key=='tokenizer.chat_template' or key.startswith('quantize.imatrix.') or key in ('imatrix.chunk_count','imatrix.chunk_size'))
             result=value(kind,keep)
             if keep:data[key]=result
     return data
 
+def imatrix(data):
+    """Describe the importance matrix llama-quantize recorded, or None when it used none."""
+    def text(key):
+        value=data.get('quantize.imatrix.'+key)
+        if not isinstance(value,str) or not value.strip():return None
+        # Quantizers record their own local path; only the file name means anything here.
+        return value.replace('\\','/').rstrip('/').rsplit('/',1)[-1] or None
+    def count(key):return _count(data.get('quantize.imatrix.'+key))
+    info={'file':text('file'),'dataset':text('dataset'),'entries':count('entries_count'),'chunks':count('chunks_count')}
+    return info if any(v is not None for v in info.values()) else None
+
+def _count(value):
+    return value if isinstance(value,int) and not isinstance(value,bool) and value>=0 else None
+
+def _companion(info,path,files):
+    """Find the imatrix GGUF shipped beside a model that records using it."""
+    for candidate,chunks in files:
+        if candidate.parent!=path.parent:continue
+        named=info['file'] is not None and candidate.name==info['file']
+        counted=info['chunks'] is not None and chunks==info['chunks']
+        # A recorded chunk count that disagrees means another run's matrix, whatever its name.
+        if (named or counted) and not (info['chunks'] is not None and chunks is not None and chunks!=info['chunks']):
+            return candidate.name
+    return None
+
 def metadata(path):
     data=read_metadata(path)
+    if data.get('general.type')=='imatrix':
+        # llama-imatrix output: input to llama-quantize, never loaded by llama-server.
+        return {'kind':'imatrix','chunks':_count(data.get('imatrix.chunk_count')),'name':Path(path).name}
     architecture=data.get('general.architecture','unknown');template=data.get('tokenizer.chat_template') or ''
     toggle='enable_thinking' in template
     thinking=[False,True] if toggle else ([True] if '<think>' in template or 'thinking' in template.lower() else [False])
@@ -59,7 +87,7 @@ def metadata(path):
     return {'architecture':architecture,'layers':data.get(architecture+'.block_count'), 'quantization':quantization,
             'context':data.get(architecture+'.context_length',76880),'name':data.get('general.name',Path(path).stem),
             'template':bool(template),'thinking_values':thinking,'thinking_default':default,'thinking_toggle':toggle,'thinking_source':'chat_template',
-            'mtp_layers':data.get(architecture+'.nextn_predict_layers',0),
+            'mtp_layers':data.get(architecture+'.nextn_predict_layers',0),'imatrix':imatrix(data),
             'kind':'embedding' if 'embed' in architecture or architecture+'.pooling_type' in data else ('projector' if architecture=='clip' else 'chat')}
 
 def catalog(config):
@@ -71,7 +99,7 @@ def catalog(config):
     selected = str(Path(model).resolve()) if model else None
     excluded={str(Path(config[k]).resolve()) for k in ('draft','projector') if config.get(k)}
     if config.get('embedding',{}).get('model'):excluded.add(str(Path(config['embedding']['model']).resolve()))
-    items=[];errors=[]
+    items=[];errors=[];imatrices=[]
     paths=set(root.rglob('*.gguf'))
     if selected and Path(selected).is_file():paths.add(Path(selected))
     for index,path in enumerate(sorted(paths)):
@@ -79,9 +107,12 @@ def catalog(config):
         if str(path.resolve()) in excluded or (str(path.resolve())!=selected and not path.resolve().is_relative_to(root)):continue
         try:
             info=metadata(path)
+            if info['kind']=='imatrix':imatrices.append((path.resolve(),info['chunks']))
             if info['kind']!='chat' or not info['template']:continue
             items.append({**info,'path':str(path.resolve()),'selected':str(path.resolve())==selected})
         except (OSError,ValueError,UnicodeError) as exc:errors.append({'path':str(path),'error':str(exc)})
+    for item in items:
+        if item['imatrix']:item['imatrix']={**item['imatrix'],'companion':_companion(item['imatrix'],Path(item['path']),imatrices)}
     return {'directory':str(root),'models':items,'errors':errors}
 
 def profile(config,path):

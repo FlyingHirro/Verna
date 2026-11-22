@@ -4,8 +4,9 @@ from unittest.mock import patch,Mock
 from tools.llamacpp_backend import model_library as library,factory
 from tools.llamacpp_backend.runtime_supervisor import command
 
-def gguf(path,architecture='qwen2',thinking=True):
+def gguf(path,architecture='qwen2',thinking=True,extra=None):
     values={'general.architecture':architecture,'general.name':'Fixture','tokenizer.chat_template':thinking if isinstance(thinking,str) else ('{{ enable_thinking }}' if thinking else '{{ messages }}'),architecture+'.block_count':12,architecture+'.context_length':8192}
+    values.update(extra or {})
     def string(v):
         b=v.encode();return struct.pack('<Q',len(b))+b
     body=b'GGUF'+struct.pack('<IQQ',3,0,len(values))
@@ -72,6 +73,28 @@ class ModelLibraryTests(unittest.TestCase):
         core=VernaCore(None,persistir=False,nivel_thinking='alto')
         with patch.object(factory,'metadata',return_value={'context':8192,'thinking_values':[False]}):
             self.assertEqual(core._opcoes_thinking(),(False,8192))
+
+    def test_metadata_reports_imatrix_recorded_by_llama_quantize(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'iq.gguf'
+            gguf(p,extra={'quantize.imatrix.file':r'C:\quant\Inkling-2.imatrix','quantize.imatrix.dataset':'/data/calibration_datav3.txt',
+                          'quantize.imatrix.entries_count':336,'quantize.imatrix.chunks_count':125})
+            self.assertEqual(library.metadata(p)['imatrix'],{'file':'Inkling-2.imatrix','dataset':'calibration_datav3.txt','entries':336,'chunks':125})
+            plain=Path(d)/'plain.gguf';gguf(plain)
+            self.assertIsNone(library.metadata(plain)['imatrix'])
+
+    def test_catalog_links_shipped_imatrix_and_never_lists_it_as_a_model(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);model=root/'Model-Q4_K_S.gguf'
+            gguf(model,extra={'quantize.imatrix.file':'imatrix.gguf','quantize.imatrix.chunks_count':125})
+            gguf(root/'imatrix.gguf',extra={'general.type':'imatrix','imatrix.chunk_count':125})
+            config={'profiles':{'production_v5':{'model':str(model)}}}
+            result=library.catalog(config)
+            self.assertEqual([Path(m['path']).name for m in result['models']],['Model-Q4_K_S.gguf'])
+            self.assertEqual(result['models'][0]['imatrix']['companion'],'imatrix.gguf')
+            # Same name but another run's chunk count: not the matrix this quant used.
+            gguf(root/'imatrix.gguf',extra={'general.type':'imatrix','imatrix.chunk_count':999})
+            self.assertIsNone(library.catalog(config)['models'][0]['imatrix']['companion'])
 
     def test_metadata_discovers_family_layers_context_and_thinking(self):
         with tempfile.TemporaryDirectory() as d:

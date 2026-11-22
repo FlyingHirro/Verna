@@ -1355,13 +1355,14 @@ $$not rendered$$
         self.page.evaluate('''() => {
           const original=pywebview.api.status_inferencia;
           pywebview.api.status_inferencia=async()=>({...await original(),
-            runtime:{loaded:true,context_window:32768,quantization:'Q4_K_M',runner_ram:2147483648},
+            runtime:{loaded:true,context_window:32768,quantization:'Q4_K_M',runner_ram:2147483648,
+                     imatrix:{file:'imatrix.gguf',dataset:'calib_train.txt',entries:392,chunks:27873,companion:'imatrix.gguf'}},
             memory:{ram_used:8589934592,ram_total:34359738368,vram_used:0,vram_total:17179869184}});
         }''')
         self.page.locator('#openInference').click()
         self.page.wait_for_function('document.getElementById("inferenceMetrics").textContent.includes("Q4_K_M")')
         metrics=self.page.locator('#inferenceMetrics').inner_text()
-        for expected in ('32768 tokens','Q4_K_M','8.00 GiB','32.00 GiB','0.00 GiB','16.00 GiB','2.00 GiB','Carregado'):
+        for expected in ('32768 tokens','Q4_K_M','8.00 GiB','32.00 GiB','0.00 GiB','16.00 GiB','2.00 GiB','Carregado','Aplicada na quantização · calib_train.txt · 27873 chunks · 392 tensores · imatrix.gguf na pasta do modelo'):
             self.assertIn(expected,metrics)
         self.assertEqual(self.errors,[])
         self.assertEqual(self.errors, [])

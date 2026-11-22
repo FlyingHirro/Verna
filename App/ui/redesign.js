@@ -129,6 +129,10 @@
       renderMetrics();
     }
   };
+  // undefined: profile saved before detection existed; null: the GGUF records no imatrix.
+  const imatrix = info => info === undefined ? 'Não lida · selecione o modelo de novo nas Configurações'
+    : info === null ? 'Não usada na quantização'
+    : ['Aplicada na quantização', info.dataset || info.file, info.chunks && `${info.chunks} chunks`, info.entries && `${info.entries} tensores`, info.companion && `${info.companion} na pasta do modelo`].filter(Boolean).join(' · ');
   function renderMetrics() {
     const state = {ready: 'Disponível', configured: 'Configurado · carregamento sob demanda', pending: 'Aguardando inicialização', error: 'Erro', stopped: 'Encerrado'};
     const backend = 'llama.cpp';
@@ -149,7 +153,8 @@
       ['RAM do sistema', `${gib(memory.ram_used)} / ${gib(memory.ram_total)}`],
       ['VRAM dedicada do sistema', `${gib(memory.vram_used)} / ${gib(memory.vram_total)}`],
       ['RAM do processo do modelo', Number.isFinite(runtime.runner_ram) ? gib(runtime.runner_ram) : runtime.loaded === false ? 'Modelo descarregado' : 'Sem leitura'],
-      ['Quantização', runtime.quantization || 'Não informada pelo modelo']
+      ['Quantização', runtime.quantization || 'Não informada pelo modelo'],
+      ['Matriz de importância (imatrix)', imatrix(runtime.imatrix)]
     ];
     el('inferenceMetrics').replaceChildren();
     for (const [label, value] of rows) el('inferenceMetrics').append(node('dt', label), node('dd', value));

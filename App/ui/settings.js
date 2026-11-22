@@ -38,9 +38,14 @@
   }, {root:settings, rootMargin:'-80px 0px -40% 0px', threshold:0});
   document.querySelectorAll('.settings-card').forEach(card => sectionObserver.observe(card));
   let models = [];
+  function describeImatrix(info) {
+    if (!info) return 'sem imatrix';
+    const source = info.dataset || info.file;
+    return `imatrix aplicada na quantização${source ? `: ${source}` : ''}${info.chunks ? ` (${info.chunks} chunks)` : ''}${info.companion ? ` · ${info.companion} está nesta pasta` : ''}`;
+  }
   function describeModel() {
     const model = models.find(m => m.path === el('localModelSelect').value);
-    el('modelMetadata').textContent = model ? `${model.architecture} · ${model.layers ?? '?'} camadas · contexto máximo ${model.context} · pensamento: ${model.thinking_values?.some(value => value) ? 'detectado no template' : 'não detectado'}` : 'Nenhum GGUF de chat encontrado.';
+    el('modelMetadata').textContent = model ? `${model.architecture} · ${model.layers ?? '?'} camadas · contexto máximo ${model.context} · pensamento: ${model.thinking_values?.some(value => value) ? 'detectado no template' : 'não detectado'} · ${describeImatrix(model.imatrix)}` : 'Nenhum GGUF de chat encontrado.';
   }
   async function refreshModels() {
     try {
