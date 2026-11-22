@@ -215,10 +215,6 @@ body.ready .chat {
     opacity 240ms ease;
 }
 
-.brand:hover .brand-logo {
-  transform: translateY(-1px) scale(1.045);
-}
-
 .brand-name {
   font-weight: 600;
   letter-spacing: 0.01em;
@@ -514,19 +510,20 @@ input.conv-item-title {
 
   background: var(--accent);
 
-  transform: translateY(0);
+  opacity: .35;
 
-  animation: thinkingBounce 900ms ease-in-out infinite;
+  /* A soft wave of opacity: the dots stay put while Verna thinks. */
+  animation: thinkingPulse 1400ms cubic-bezier(.25, 1, .5, 1) infinite;
   /* Hidden while idle: hold the loop so the window stays still all day. */
   animation-play-state: paused;
 }
 
 .thinking-dots span:nth-child(2) {
-  animation-delay: 120ms;
+  animation-delay: 200ms;
 }
 
 .thinking-dots span:nth-child(3) {
-  animation-delay: 240ms;
+  animation-delay: 400ms;
 }
 
 
@@ -556,9 +553,6 @@ input.conv-item-title {
 .status-indicator.tool .single-dot {
   background: var(--accent);
 
-  box-shadow:
-    0 0 10px rgba(98, 122, 202, .42);
-
   transform: scale(1.08);
 }
 
@@ -567,16 +561,13 @@ input.conv-item-title {
    DOT ANIMATION
    ===================================================== */
 
-@keyframes thinkingBounce {
+@keyframes thinkingPulse {
   0%,
-  60%,
   100% {
-    transform: translateY(0);
     opacity: .35;
   }
 
-  30% {
-    transform: translateY(-3px);
+  25% {
     opacity: 1;
   }
 }
@@ -718,7 +709,6 @@ input.conv-item-title {
 
 .msg-assistant .bubble {
   background: var(--panel-2);
-  border-left: 2px solid var(--accent-deep);
 }
 
 .msg-user .bubble {
@@ -1210,7 +1200,6 @@ body.ready .composer {
 
   background: rgba(30, 32, 33, 0.94);
   border: 1px solid rgba(98, 122, 202, 0.22);
-  border-left: 2px solid var(--accent);
   border-radius: 8px;
 
   color: var(--text-muted);
@@ -1218,9 +1207,7 @@ body.ready .composer {
   font-size: var(--text-xs);
   line-height: 1.35;
 
-  box-shadow:
-    0 8px 26px rgba(0, 0, 0, 0.26),
-    0 0 14px rgba(98, 122, 202, 0.07);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.26);
 
   overflow-wrap: anywhere;
 
