@@ -51,17 +51,65 @@ def _registrar(schema, run_fn, module_name, requer_confirmacao=False):
         _TOOLS_REQUEREM_CONFIRMACAO.add(name)
 
 
-def requer_confirmacao(name, args=None):
-    """Whether a registered tool must ask the user before every execution."""
+APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Disposable output folders inside the application tree; everything else there
+# is code, configuration or instructions that control the agent itself.
+_APP_SCRATCH_DIRS = ('output', 'results', 'screenshots')
+_FILE_OPS_MUTATIONS = {'write', 'append', 'edit', 'mkdir', 'move', 'rename'}
+
+
+def _real(path, base=None):
+    path = os.path.expanduser(str(path))
+    if not os.path.isabs(path):
+        path = os.path.join(base or os.getcwd(), path)
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _inside(path, root):
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False  # Different drives.
+
+
+def _file_write_needs_confirmation(path, workspace=None):
+    """Writes need approval unless they target the active project folder.
+
+    The application's own source always asks, even when it is the active
+    project, so a prompt-injected model cannot silently edit its own
+    permission checks or instructions.
+    """
+    target = _real(path, workspace)
+    app_root = _real(APP_ROOT)
+    if _inside(target, app_root):
+        return not any(_inside(target, os.path.join(app_root, folder)) for folder in _APP_SCRATCH_DIRS)
+    return not (workspace and _inside(target, _real(workspace)))
+
+
+def requer_confirmacao(name, args=None, workspace=None):
+    """Whether a registered tool must ask the user before this execution.
+
+    This is the single confirmation gate. ``workspace`` is the active project
+    folder, used to let routine file edits inside it run without a dialog.
+    """
     args = args or {}
     if name == 'mcp':
         return args.get('action') in {'list_tools', 'call_tool'}
     if name == 'process_session':
         return args.get('action') in {'write', 'terminate', 'resize'}
-    if name in {"execute_code", "desktop_open", "open_app", "run_command", "download_file", "download_via_click"}:
+    if name in {"execute_code", "desktop_open", "open_app", "run_command", "write_file",
+                "download_file", "download_via_click"}:
         return True
     if name == "file_ops":
-        return args.get("action") == 'delete'
+        action = args.get("action")
+        if action == 'delete':
+            return True
+        if action not in _FILE_OPS_MUTATIONS:
+            return False
+        paths = [args.get('path')] + ([args.get('destination')] if action in {'move', 'rename'} else [])
+        # Missing/invalid paths fail in the tool itself; ask rather than guess.
+        return any(not isinstance(p, str) or not p.strip() or _file_write_needs_confirmation(p, workspace)
+                   for p in paths)
     if name == 'reminders':
         return args.get('acao') != 'listar'
     if name in {'routines', 'memory'}:

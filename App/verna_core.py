@@ -155,10 +155,8 @@ EXTENSOES_SEM_LEITURA_AUTOMATICA = {
     ".iso", ".bin",
 }
 
-# Kept in sync with the current assistant.py: write_file and download_file
-# also touch disk/network in ways that deserve a confirmation gate, not just
-# open_app/run_command.
-CONFIRM_REQUIRED = {"open_app", "run_command", "write_file", "download_file", "download_via_click"}
+# Which calls need the user's approval is decided only by
+# tools.registry.requer_confirmacao; do not add a second list here.
 
 # Tools with per-URL retry limits. Only downloads require a previously observed
 # URL; page fetches accept direct URLs without a prior search.
@@ -1563,7 +1561,7 @@ class VernaCore:
                         self._restart_pending_mutations.discard(target)
         fingerprint = self._call_fingerprint(nome,args)
         outcome = tool_result.normalize(resultado)
-        if outcome['ok'] and mutating and requer_confirmacao(nome, args):
+        if outcome['ok'] and mutating and requer_confirmacao(nome, args, self._project_folder):
             self._task_started_explicitly = True
         if self._verification is not None and outcome['ok'] and mutating:
             from pathlib import Path
@@ -1917,7 +1915,7 @@ class VernaCore:
                     f"{nome} without usable content. {proximo_passo}"
                 )
 
-        if nome in CONFIRM_REQUIRED or requer_confirmacao(nome, args):
+        if requer_confirmacao(nome, args, self._project_folder):
             approval_args = copy.deepcopy(args)
             if not self._confirm(nome, approval_args):
                 return tool_result.dumps('The user did not confirm this action. It was not run.', 'declined')

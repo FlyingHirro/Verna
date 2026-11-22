@@ -228,17 +228,27 @@ class PermissionAndConflictTests(Isolated):
         scope.start()
         self.addCleanup(scope.stop)
 
-    def test_file_ops_read_and_write_need_no_confirmation(self):
+    def test_file_ops_read_and_project_write_need_no_confirmation(self):
         path = self.root / 'sample.txt'
         path.write_text('old', encoding='utf-8')
         confirm = Mock(return_value=True)
         core = VernaCore(None, persistir=False, confirm=confirm)
+        core._project_folder = str(self.root)
         self.run_tool(core, 'file_ops', {'action': 'read', 'path': str(path)})
         confirm.assert_not_called()
         result = self.run_tool(core, 'file_ops', {'action': 'write', 'path': str(path), 'text': 'new', 'overwrite': True})
         self.assertTrue(result['ok'])
         self.assertEqual(path.read_text(encoding='utf-8'), 'new')
         confirm.assert_not_called()
+
+    def test_file_ops_write_outside_active_project_asks(self):
+        path = self.root / 'sample.txt'
+        confirm = Mock(return_value=False)
+        core = VernaCore(None, persistir=False, confirm=confirm)
+        result = self.run_tool(core, 'file_ops', {'action': 'write', 'path': str(path), 'text': 'new'})
+        confirm.assert_called_once()
+        self.assertFalse(result['ok'])
+        self.assertFalse(path.exists())
 
     def test_legacy_write_confirmation_uses_exact_content(self):
         path = self.root / 'sample.txt'

@@ -30,7 +30,7 @@ Reaproveita as mesmas convenções de segurança do download_file.py:
   - NUNCA abre/executa o arquivo baixado — só mostra no Explorador.
   - Limite de tamanho (mesmo padrão/teto do download_file.py).
   - Faz parte do mesmo grupo de tools que exigem confirmação antes de
-    rodar (CONFIRM_REQUIRED em verna_core.py) e do guard de URL que exige
+    rodar (tools/registry.py: requer_confirmacao) e do guard de URL que exige
     que a URL tenha vindo de um web_search real nesta conversa
     (_TOOLS_COM_GUARD_DE_URL em verna_core.py) — ambos precisam incluir
     "download_via_click" pra essas proteções realmente valerem aqui

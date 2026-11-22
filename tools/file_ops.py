@@ -10,7 +10,7 @@ from tools.file_editing import MAX_EDIT_BYTES, digest, edit_text, write_text, re
 from tools.repository_search import search
 from tools import write_file
 
-SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion requires confirmation. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
+SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion always requires confirmation; other mutations require it outside the active project folder and for Verna's own source. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
     "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv"]),
     "path": prop(), "destination": prop(),
     "lf_lines": prop("array", items=prop(), description="Write/append one LF after each array item. For a file ending in a newline, supply its lines here instead of text. Do not include newline escapes in the items."),
