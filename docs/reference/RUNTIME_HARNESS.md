@@ -1,3 +1,7 @@
+> Documento detalhado preservado da organização anterior. Pode conter nomes,
+> limites e resultados históricos. O guia mantido para o modelo é
+> [VERNA.md](../../VERNA.md); confira o código atual antes de alterar comportamento.
+
 # Harness de execução da Verna
 
 A harness tem três partes:
@@ -83,7 +87,7 @@ esses testes não comprovam qualidade de resposta ou desempenho do modelo real.
   original user messages and stored action results can be retrieved when needed.
 - The prompt identifies the full application directory. Explicit user requests
   can modify App, UI, VERNA.md, skills and native tools through confirmed file_ops.
-  Generated tools remain under create_tool. Native code changes need a restart.
+  Generated tools remain under the create-tool skill. Native code changes need a restart.
 
 ## Agent execution and stronger tools
 

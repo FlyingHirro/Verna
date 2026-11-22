@@ -1,17 +1,21 @@
+> Documento detalhado preservado da organização anterior. Pode conter nomes,
+> limites e resultados históricos. O guia mantido para o modelo é
+> [VERNA.md](../../VERNA.md); confira o código atual antes de alterar comportamento.
+
 # Recursos de trabalho da Verna
 
 ## Personalidade e instruções de operação
 
 Procedimentos reutilizáveis estão disponíveis como skills: use `/skills` para
 listar e `/skill depurar descreva o problema` para ativar. Consulte
-[skills/README.md](skills/README.md) para instalar ou criar outras.
+[skills/README.md](../../skills/README.md) para instalar ou criar outras.
 
 A harness de execução está em `App/runtime_harness.py`: controla turnos,
 cancelamento, prazos e streaming com fila limitada. Detalhes e limites em
 [RUNTIME_HARNESS.md](RUNTIME_HARNESS.md).
 
 `PERSONALIDADE`, em `App/verna_core.py`, contém a identidade, o humor e a voz.
-O arquivo [VERNA.md](VERNA.md), na raiz da aplicação, contém as instruções de
+O arquivo [VERNA.md](../../VERNA.md), na raiz da aplicação, contém as instruções de
 trabalho: ferramentas, permissões, pesquisa, memória, continuidade, verificação
 e modo autônomo. Não é necessário duplicar essas regras no prompt da personalidade.
 

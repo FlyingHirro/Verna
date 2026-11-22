@@ -1,3 +1,7 @@
+> Documento detalhado preservado da organização anterior. Pode conter nomes,
+> limites e resultados históricos. O guia mantido para o modelo é
+> [VERNA.md](../../VERNA.md); confira o código atual antes de alterar comportamento.
+
 # Discord integration
 
 Verna can receive a direct bot mention, process it through `VernaCore` and its

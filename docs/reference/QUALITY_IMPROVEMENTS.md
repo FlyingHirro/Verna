@@ -1,3 +1,7 @@
+> Documento detalhado preservado da organização anterior. Pode conter nomes,
+> limites e resultados históricos. O guia mantido para o modelo é
+> [VERNA.md](../../VERNA.md); confira o código atual antes de alterar comportamento.
+
 # Correções de confiabilidade — 25/10/2026
 ## Inicialização e aparência — 03/11/2026
 ## Revisão GUANGY e execução Blender — segunda rodada de 25/10
@@ -95,9 +99,8 @@ Os dez itens foram implementados no núcleo, nas ferramentas e na interface.
 - `VERNA_MODEL`: padrão `VernaGem2-MTP-QAT`, preservando o modelo anterior do núcleo.
 - `VERNA_VISION_MODEL`: usa o modelo principal quando não informado.
 - `VERNA_EMBED_MODEL`: padrão `nomic-embed-text`.
-- `VERNA_OLLAMA_URL`: padrão `http://localhost:11434`.
 - `VERNA_TASK_TIMEOUT`: prazo total da tarefa em segundos; padrão `1800`.
-- `VERNA_DATA_DIR`: continua controlando a pasta de dados. A telemetria fica em `ollama-requests.sqlite3`, com retenção das últimas 5.000 chamadas, sem prompts, respostas ou credenciais.
+- `VERNA_DATA_DIR`: continua controlando a pasta de dados. A telemetria fica em `ollama-requests.sqlite3` (nome histórico), com retenção das últimas 5.000 chamadas, sem prompts, respostas ou credenciais.
 As configurações são lidas ao iniciar o processo. Reinicie a Verna para carregar as alterações.
 ## Contrato de resultados
 ```json

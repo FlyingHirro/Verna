@@ -1,3 +1,7 @@
+> Documento detalhado preservado da organização anterior. Pode conter nomes,
+> limites e resultados históricos. O guia mantido para o modelo é
+> [VERNA.md](../../VERNA.md); confira o código atual antes de alterar comportamento.
+
 # Toolkit da Verna
 
 Projetos, tarefas, rotinas, resultados, memória visual e voz local:
@@ -49,18 +53,50 @@ Os limites de tamanho/tempo aparecem nos schemas ou nos erros das ferramentas. C
 
 O chat começa usando chamadas nativas do Ollama. Se uma geração terminar sem texto ou chamadas e sem indicar limite de tokens, o core tenta novamente com um envelope JSON restrito e mantém esse transporte pelo restante da conversa em memória. Os schemas completos entram no contexto; resultados anteriores são preservados como dados. O envelope inteiro é validado antes do despacho: nomes indisponíveis, argumentos que não sejam objetos e JSON incompleto não são executados. As confirmações e o registro de ações continuam no mesmo caminho de execução.
 
-`create_tool` expõe `tool_description` para evitar que o renderizador Gemma do Ollama omita um argumento chamado `description`. O backend mantém compatibilidade com o nome antigo e salva a descrição normal nos metadados da ferramenta gerada. Isso corrige o transporte; código produzido pelo modelo ainda precisa passar pelos validadores e testes.
+A criação e atualização de ferramentas reutilizáveis é o procedimento da skill
+`create-tool`, selecionável por `@create-tool`, `/skill create-tool` ou
+`skills(action='read', name='create-tool')`. A antiga tool `create_tool` foi
+removida do catálogo. A skill orienta a preparar uma especificação JSON e executar
+seu script `skills/create-tool/scripts/manage_tool.py` usando `execute_code`.
+O helper `tools/generated_tool_support.py` mantém validação de Python/JSON Schema,
+escrita atômica e restauração da versão anterior quando uma importação falha.
 
-`file_ops` e `write_file` direcionam alterações em `tools/generated` para `create_tool`, que valida e recarrega a ferramenta. Assim, uma edição direta não deixa o arquivo e a função carregada na memória em versões diferentes. Em `execute_code(language='python')`, o `cwd` também entra no caminho de importação, preservando o `PYTHONPATH` herdado, para permitir testes dos módulos reais do projeto mesmo quando o script temporário fica em outra pasta.
+`file_ops` e `write_file` direcionam alterações em `tools/generated` para essa
+skill. Depois de executar código/comandos ou consultar uma sessão de processo,
+o core atualiza o registro local, detectando ferramentas novas, alteradas ou
+removidas. Erros de recarga aparecem em `generated_tools` nos dados do resultado.
+As confirmações normais continuam valendo para escrita, execução de scripts e
+cada execução da tool gerada. Em `execute_code(language='python')`, o `cwd` também
+entra no caminho de importação, preservando o `PYTHONPATH` herdado.
 
 A Verna recebe no prompt o caminho absoluto do diretório completo `tools`,
 independentemente do projeto ativo, e autorização para inspecionar e editar seus
 arquivos no trabalho solicitado. Ferramentas nativas e helpers usam `file_ops`
-ou `write_file`; ferramentas em `tools/generated` usam `create_tool` para edição,
+ou `write_file`; ferramentas em `tools/generated` usam a skill `create-tool` para edição,
 com leitura disponível por `file_ops`. As confirmações de escrita continuam no
 fluxo normal. Alterações de fonte nativa precisam de reinicialização da Verna.
 
 ## Contas e configuração
+
+### Latência de entrada e cache de contexto
+
+A cópia enviada ao modelo mantém o histórico estável antes dos dados variáveis
+do turno (checkpoint, plano, memórias e trechos de outras conversas). Esses dados
+ficam próximos do pedido atual, preservando seus papéis e as instruções de sistema.
+O identificador interno da tarefa desktop continua no controle da aplicação;
+o prompt recebe apenas a indicação estável de que há uma tarefa ativa.
+
+As opções de `load_tools` usam descrições resumidas; a seleção continua carregando
+o schema completo. Depois que o modelo usa um catálogo, sua cópia no prompt
+preserva nomes/status e remove descrições repetidas. O histórico original e o
+registro de ações são mantidos. A leitura de uma skill ativa suas instruções no
+sistema e devolve metadados, evitando repetir o corpo no resultado da ferramenta.
+
+O backend solicita `cache_prompt=true`. A telemetria registra
+`prompt_cached_tokens` e `prompt_processed_tokens` quando o servidor os informa;
+valores ausentes permanecem desconhecidos. Mudanças de modelo, schemas,
+instruções, projeto ou histórico podem limitar o reaproveitamento. O modelo e as
+configurações de thinking não são alterados por essa preparação do contexto.
 
 As variáveis são opcionais, exceto as credenciais do Spotify ao usar essa integração:
 
@@ -68,7 +104,6 @@ As variáveis são opcionais, exceto as credenciais do Spotify ao usar essa inte
 |---|---|
 | `VERNA_MODEL` | `VernaGem`, mesmo modelo para chat e agentes |
 | `VERNA_VISION_MODEL` | Mesmo modelo do chat; precisa oferecer visão |
-| `VERNA_OLLAMA_URL` | `http://localhost:11434`, sem `/api/chat` |
 | `VERNA_EMBED_MODEL` | `nomic-embed-text` |
 | `VERNA_DATA_DIR` | `%USERPROFILE%\.verna`, memória/screenshots/token Spotify |
 | `VERNA_FFMPEG` | Caminho opcional do executável FFmpeg |

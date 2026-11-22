@@ -1,3 +1,7 @@
+> Documento detalhado preservado da organização anterior. Pode conter nomes,
+> limites e resultados históricos. O guia mantido para o modelo é
+> [VERNA.md](../../VERNA.md); confira o código atual antes de alterar comportamento.
+
 # Interrupção de respostas
 
 Use **Interromper** ou **Ctrl+S** durante a geração, no chat normal ou no modo
@@ -44,7 +48,7 @@ com tags de controle ou envelopes JSON continua pelo filtro completo.
   descarte de JSON/chamadas incompletas, cancelamento entre ferramentas e chunk final.
 - `tests/test_frontend_quality.py`: botão, Ctrl+S, rascunho, medição de contexto,
   eventos atrasados e regressões da interface em Chromium.
-- `tests/test_runtime_quality.py` e `tests/test_ollama_recovery.py`: contratos do
+- `tests/test_runtime_quality.py` e `tests/test_inference_recovery.py`: contratos do
   runtime, streaming, cancelamento e recuperação do protocolo.
 
 Os testes usam transporte simulado e banco isolado. Não constituem validação
