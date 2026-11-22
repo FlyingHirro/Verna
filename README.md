@@ -9,7 +9,7 @@ principal. O projeto **Verna** usa esse mesmo arquivo como referência.
 
 ## Instalar e executar
 
-Com Python 3.12 ou superior, na pasta do projeto:
+Com Python 3.14 (versão testada), na pasta do projeto:
 
 ```powershell
 python -m venv .venv

@@ -185,7 +185,7 @@ verification separately.
 
 ## Verna application: development and source map
 
-Windows desktop: Python 3.12+, pywebview, local HTML/CSS/JS, SQLite and standalone
+Windows desktop: Python 3.14, pywebview, local HTML/CSS/JS, SQLite and standalone
 llama.cpp/GGUF. Chat, vision, agents and embeddings use the local backend. Older
 Ollama manuals are historical; the core does not require a cloud inference account.
 
