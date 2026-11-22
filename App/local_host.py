@@ -1,0 +1,650 @@
+"""Loopback host that lets `verna` terminal clients drive the process owning the model.
+
+One host per engine-owning process (desktop or a CLI owner). Binds 127.0.0.1
+only, requires a per-instance bearer token, rejects browser requests (any
+``Origin``) and foreign ``Host`` headers. Each client gets its own NDJSON event
+stream filtered to its conversation; approvals and menus of a client's task are
+routed to that client only and are declined when it cancels or disconnects.
+"""
+import hmac
+import json
+import os
+import secrets
+import select
+import socket
+import threading
+import time
+import uuid
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import psutil
+
+from App import cli_sessions
+from tools import conversation_store as chats, execution_control as execution, permissions, workspace_store as store
+from tools.toolkit_support import DATA_DIR
+
+REGISTRATION = DATA_DIR / 'cli-host.json'
+DISCONNECT_GRACE = 10.0  # Seconds without an event stream before a client counts as gone.
+APPROVAL_TIMEOUT = 300
+HEARTBEAT = 15.0
+BODY_LIMIT = 1048576
+TEXT_LIMIT = 200000
+EVENT_BACKLOG = 4096
+CONVERSATION_KINDS = frozenset({'text', 'thought', 'tool', 'progress', 'task'})
+_registration_lock = threading.Lock()
+_live_instances = set()  # Hosts running in this process; same-pid registrations of these are never stolen.
+
+
+def _alive(pid):
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and psutil.pid_exists(pid)
+
+
+def _load(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def read_registration(path=REGISTRATION):
+    data = _load(path)
+    return data if data and _alive(data.get('pid')) else None
+
+
+def live_cli_host(path=REGISTRATION):
+    data = read_registration(path)
+    return data if data and data.get('owner') == 'cli' and data.get('pid') != os.getpid() else None
+
+
+class HttpError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _bool(data, key):
+    value = data.get(key, False)
+    if type(value) is not bool:
+        raise ValueError(f'{key} must be true or false.')
+    return value
+
+
+def _conversation(value):
+    if isinstance(value, bool) or not str(value).isdigit() or not chats.conversa_existe(int(value)):
+        raise ValueError('Conversation not found.')
+    return int(value)
+
+
+class Client:
+    def __init__(self, host, folder, conversation_id):
+        self.id = uuid.uuid4().hex
+        self.host = host
+        self.folder = folder
+        self.conversation_id = conversation_id
+        self.events = deque(maxlen=EVENT_BACKLOG)
+        self.seq = 0
+        self.streams = 0
+        self.last_seen = time.monotonic()
+        self.running = None  # request_id of this client's task, if any.
+        self.channel = ClientChannel(host, self)
+
+    def gone(self):
+        """No open event stream for DISCONNECT_GRACE seconds, or the host is closing."""
+        with self.host.condition:
+            return self.host.closing or (self.streams == 0 and time.monotonic() - self.last_seen > DISCONNECT_GRACE)
+
+
+class ClientChannel:
+    """Task 2 channel protocol: approvals/menus of this client's tasks go to this client only."""
+
+    def __init__(self, host, client):
+        self.host = host
+        self.client = client
+        self.pending = {}
+
+    def confirm(self, task_id, conversation_id, name, args):
+        pending = {'id': uuid.uuid4().hex, 'kind': 'confirm', 'event': threading.Event(), 'value': False}
+        self._wait(pending, {'id': pending['id'], 'name': name, 'args': args or {},
+                             'conversation_id': conversation_id, 'task_id': task_id})
+        return pending['value']
+
+    def interact(self, task_id, conversation_id, args):
+        from tools.interaction import validate
+        args = validate(args)
+        pending = {'id': uuid.uuid4().hex, 'kind': 'menu', 'event': threading.Event(), 'value': None,
+                   'options': args['options'], 'allow_custom': args['allow_custom']}
+        answered = self._wait(pending, {'id': pending['id'], 'question': args['question'], 'options': args['options'],
+                                        'allow_custom': args['allow_custom'], 'conversation_id': conversation_id,
+                                        'task_id': task_id})
+        return {'cancelled': pending['value'] is None, 'answer': pending['value'], 'timed_out': not answered}
+
+    def _wait(self, pending, payload):
+        if self.client.gone():
+            return True  # Nobody to ask: declined/cancelled.
+        with self.host.condition:
+            self.pending[pending['id']] = pending
+            self.host.deliver(self.client, pending['kind'], payload)
+        threading.Thread(target=self._watch, args=(pending,), name='verna-host-approval', daemon=True).start()
+        try:
+            return execution.wait(pending['event'], APPROVAL_TIMEOUT)
+        finally:
+            with self.host.condition:
+                self.pending.pop(pending['id'], None)
+                pending['event'].set()  # Stops the watcher; late answers get 409.
+                self.host.deliver(self.client, pending['kind'] + '_closed', {'id': pending['id']})
+
+    def _watch(self, pending):
+        while not pending['event'].is_set():
+            if self.client.gone():
+                self.resolve(pending['id'], pending['kind'], None, default=True)
+                return
+            pending['event'].wait(min(0.25, max(0.02, DISCONNECT_GRACE / 4)))
+
+    def resolve(self, pending_id, kind, value, default=False):
+        with self.host.condition:
+            pending = self.pending.get(pending_id)
+            if not pending or pending['kind'] != kind or pending['event'].is_set():
+                return False
+            if not default:
+                pending['value'] = value
+            pending['event'].set()
+            return True
+
+    def decline_all(self):
+        with self.host.condition:
+            for pending in list(self.pending.values()):
+                pending['event'].set()  # Values keep their declined/cancelled defaults.
+
+
+class LocalHost:
+    def __init__(self, engine, owner, path=REGISTRATION):
+        if owner not in ('desktop', 'cli'):
+            raise ValueError('owner must be desktop or cli')
+        self.engine = engine
+        self.owner = owner
+        self.path = Path(path)
+        self.instance = uuid.uuid4().hex
+        self.token = ''
+        self.port = None
+        self.server = None
+        self.thread = None
+        self.started = None
+        self.closing = False
+        self.condition = threading.Condition(threading.RLock())
+        self.clients = {}
+        self.slots = threading.BoundedSemaphore(64)
+        self._unsubscribe = None
+
+    # --- lifecycle ---------------------------------------------------------
+
+    def start(self):
+        if self.server:
+            return {'port': self.port, 'token': self.token}
+        self.token = secrets.token_urlsafe(32)
+        self.closing = False
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), self._handler())
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        self.started = time.time()
+        self._unsubscribe = self.engine.add_listener(self._on_engine_event)
+        _live_instances.add(self.instance)
+        self.thread = threading.Thread(target=self.server.serve_forever, name='verna-local-host', daemon=True)
+        self.thread.start()
+        return {'port': self.port, 'token': self.token}
+
+    def register(self):
+        if not self.server:
+            raise RuntimeError('Start the host before registering it.')
+        with _registration_lock:
+            current = read_registration(self.path)
+            if current and current.get('instance') != self.instance and (
+                    current.get('pid') != os.getpid() or current.get('instance') in _live_instances):
+                return False
+            record = {'pid': os.getpid(), 'port': self.port, 'token': self.token, 'owner': self.owner,
+                      'instance': self.instance, 'started': self.started}
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.path.with_name(f'{self.path.name}.{os.getpid()}.{self.instance}.tmp')
+            temp.write_text(json.dumps(record), encoding='utf-8')
+            for attempt in range(20):
+                try:
+                    os.replace(temp, self.path)
+                    return True
+                except PermissionError:  # A reader holds the file open for a moment on Windows.
+                    if attempt == 19:
+                        temp.unlink(missing_ok=True)
+                        raise
+                    time.sleep(0.05)
+        return False
+
+    def stop(self):
+        server = self.server
+        if server is None:
+            return
+        with self.condition:
+            self.closing = True
+            for client in self.clients.values():
+                client.channel.decline_all()
+                self.deliver(client, 'host_closing', {'instance': self.instance})
+            end = time.monotonic() + 1.0
+            while any(c.streams for c in self.clients.values()) and time.monotonic() < end:
+                self.condition.wait(0.05)
+        if self._unsubscribe:
+            try:
+                self._unsubscribe()
+            except Exception:
+                pass
+            self._unsubscribe = None
+        self.server = None
+        server.shutdown()
+        server.server_close()
+        _live_instances.discard(self.instance)
+        with _registration_lock:
+            saved = _load(self.path)
+            if saved and saved.get('instance') == self.instance:
+                try:
+                    self.path.unlink()
+                except OSError:
+                    pass
+
+    def client_count(self):
+        with self.condition:
+            self._prune()
+            return sum(1 for c in self.clients.values() if not c.gone())
+
+    def _prune(self):
+        for client in list(self.clients.values()):
+            if client.running is None and not client.channel.pending and client.gone() \
+                    and time.monotonic() - client.last_seen > 2 * DISCONNECT_GRACE:
+                self.clients.pop(client.id, None)
+
+    # --- events ------------------------------------------------------------
+
+    def deliver(self, client, kind, data):
+        with self.condition:
+            client.seq += 1
+            client.events.append({'seq': client.seq, 'kind': kind, 'data': data})
+            self.condition.notify_all()
+
+    def broadcast(self, kind, data):
+        with self.condition:
+            for client in self.clients.values():
+                self.deliver(client, kind, data)
+
+    def _on_engine_event(self, kind, data):
+        if kind not in CONVERSATION_KINDS or not isinstance(data, dict):
+            return  # Desktop approvals/menus and other internals never reach terminals.
+        cid = data.get('conversation_id')
+        if cid is None:
+            return
+        with self.condition:
+            for client in self.clients.values():
+                if client.conversation_id is not None and str(client.conversation_id) == str(cid):
+                    self.deliver(client, kind, data)
+
+    def _stream(self, handler, client, after):
+        handler.send_response(200)
+        handler.send_header('Content-Type', 'application/x-ndjson; charset=utf-8')
+        handler.send_header('Transfer-Encoding', 'chunked')
+        handler.send_header('Cache-Control', 'no-store')
+        handler.send_header('X-Content-Type-Options', 'nosniff')
+        handler.send_header('Connection', 'close')
+        handler.end_headers()
+        handler.close_connection = True
+        sock = handler.connection
+
+        def write(item):
+            body = (json.dumps(item, ensure_ascii=False, default=str) + '\n').encode('utf-8')
+            handler.wfile.write(b'%X\r\n%s\r\n' % (len(body), body))
+            handler.wfile.flush()
+
+        with self.condition:
+            client.streams += 1
+            client.last_seen = time.monotonic()
+        try:
+            last_write = time.monotonic()
+            while True:
+                with self.condition:
+                    pending = [e for e in client.events if e['seq'] > after]
+                    if not pending and not self.closing:
+                        self.condition.wait(0.5)
+                        pending = [e for e in client.events if e['seq'] > after]
+                    closing = self.closing
+                for event in pending:
+                    write(event)
+                    after = event['seq']
+                    last_write = time.monotonic()
+                with self.condition:
+                    drained = client.seq <= after
+                if closing and drained:
+                    handler.wfile.write(b'0\r\n\r\n')
+                    handler.wfile.flush()
+                    return
+                if time.monotonic() - last_write >= HEARTBEAT:
+                    write({'kind': 'ping'})
+                    last_write = time.monotonic()
+                if _peer_closed(sock):
+                    return
+        except (OSError, ValueError):
+            return  # Client gone.
+        finally:
+            with self.condition:
+                client.streams -= 1
+                client.last_seen = time.monotonic()
+                self.condition.notify_all()
+
+    # --- HTTP --------------------------------------------------------------
+
+    def _handler(self):
+        host = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(25)
+
+            def log_message(self, *_):
+                pass  # Never log tokens, conversation text or query strings.
+
+            def reply(self, status, data):
+                body = json.dumps(data, ensure_ascii=False, default=str).encode('utf-8')
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.close_connection = True
+                self.wfile.write(body)
+
+            def authorized(self):
+                return hmac.compare_digest(self.headers.get('Authorization', '').encode(),
+                                           ('Bearer ' + host.token).encode())
+
+            def dispatch(self):
+                if not host.slots.acquire(blocking=False):
+                    return self.reply(503, {'error': 'Too many connections. Try again.'})
+                try:
+                    # Native clients only: no browser (Origin) and no DNS-rebinding (Host) access.
+                    if self.headers.get('Origin') is not None or \
+                            self.headers.get('Host') != f'127.0.0.1:{host.port}':
+                        return self.reply(403, {'error': 'Forbidden.'})
+                    if not self.authorized():
+                        return self.reply(401, {'error': 'Invalid access token.'})
+                    if host.closing:
+                        return self.reply(503, {'error': 'The Verna host is closing.'})
+                    parts = urlsplit(self.path)
+                    query = parse_qs(parts.query)
+                    if self.command == 'GET' and parts.path == '/v1/events':
+                        client = host.client(query.get('client_id', [''])[0])
+                        after = max(0, int(query.get('after', ['0'])[0] or 0))
+                        self.connection.settimeout(HEARTBEAT + 15)
+                        return host._stream(self, client, after)
+                    data = {}
+                    if self.command == 'POST':
+                        if self.headers.get('Transfer-Encoding'):
+                            raise ValueError('Transfer-Encoding is not accepted.')
+                        length = int(self.headers.get('Content-Length', '0'))
+                        if not 0 < length <= BODY_LIMIT:
+                            return self.reply(413, {'error': 'Request body is empty or too large.'})
+                        if self.headers.get_content_type() != 'application/json':
+                            return self.reply(415, {'error': 'Send JSON.'})
+                        data = json.loads(self.rfile.read(length))
+                        if not isinstance(data, dict):
+                            raise ValueError('A JSON object is expected.')
+                    status, result = host.route(self.command, parts.path, query, data)
+                    self.reply(status, result)
+                except HttpError as exc:
+                    self.reply(exc.status, {'error': str(exc)})
+                except (ValueError, TypeError, KeyError, UnicodeError) as exc:
+                    self.reply(400, {'error': str(exc)[:500] or 'Invalid request.'})
+                except (ConnectionError, TimeoutError):
+                    pass
+                except Exception:
+                    try:
+                        self.reply(500, {'error': 'The Verna host failed. Check the Verna app.'})
+                    except (ConnectionError, TimeoutError, OSError):
+                        pass
+                finally:
+                    host.slots.release()
+
+            do_GET = dispatch
+            do_POST = dispatch
+
+        return Handler
+
+    def client(self, client_id):
+        with self.condition:
+            client = self.clients.get(client_id) if isinstance(client_id, str) else None
+            if client is None:
+                raise HttpError(404, 'Unknown client. Open a session first.')
+            return client
+
+    def route(self, method, path, query, data):
+        def arg(name):
+            return query.get(name, [''])[0]
+
+        if method == 'GET' and path == '/v1/health':
+            return 200, {'ok': True, 'owner': self.owner, 'instance': self.instance, 'pid': os.getpid(),
+                         'clients': self.client_count()}
+        if method == 'POST' and path == '/v1/session':
+            return 200, self.open_session(data)
+        if method == 'POST' and path == '/v1/message':
+            return self.send(data)
+        if method == 'POST' and path == '/v1/cancel':
+            client = self.client(data.get('client_id'))
+            client.channel.decline_all()
+            ok = False
+            if client.conversation_id is not None:
+                ok = bool(self.engine.cancelar_modo_autonomo(client.conversation_id))
+            return 200, {'ok': ok}
+        if method == 'POST' and path == '/v1/confirm':
+            client = self.client(data.get('client_id'))
+            answers = {'yes': True, 'conversation': 'conversation', 'no': False}
+            if data.get('answer') not in answers or not isinstance(data.get('id'), str):
+                raise ValueError('answer must be yes, conversation or no.')
+            if not client.channel.resolve(data['id'], 'confirm', answers[data['answer']]):
+                return 409, {'error': 'This approval has expired.'}
+            return 200, {'ok': True}
+        if method == 'POST' and path == '/v1/menu':
+            client = self.client(data.get('client_id'))
+            value = data.get('value')
+            with self.condition:
+                pending = client.channel.pending.get(data.get('id')) if isinstance(data.get('id'), str) else None
+                if not pending or pending['kind'] != 'menu' or pending['event'].is_set():
+                    return 409, {'error': 'This question has expired.'}
+                if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > 10000
+                                          or (not pending['allow_custom'] and value not in pending['options'])):
+                    raise ValueError('Choose one of the offered answers.')
+                client.channel.resolve(pending['id'], 'menu', value)
+            return 200, {'ok': True}
+        if method == 'GET' and path == '/v1/models':
+            return 200, {**self.engine.listar_modelos(), 'loaded': bool(self._runtime().get('loaded'))}
+        if method == 'POST' and path == '/v1/model':
+            return self.set_model(data)
+        if method == 'GET' and path == '/v1/thinking':
+            return 200, {'options': self.engine.obter_opcoes_nivel_thinking(), 'current': self.engine.obter_nivel_thinking()}
+        if method == 'GET' and path == '/v1/tools':
+            return 200, {'tools': self.engine.listar_ferramentas()}
+        if method == 'GET' and path == '/v1/skills':
+            client = self.client(arg('client_id'))
+            active = self.engine.skills_ativas(client.conversation_id) if client.conversation_id is not None else []
+            return 200, {'catalog': self.engine.listar_skills(), 'active': active}
+        if method == 'POST' and path == '/v1/skill':
+            client = self.client(data.get('client_id'))
+            if not isinstance(data.get('name'), str) or not data['name'].strip():
+                raise ValueError('Name a skill.')
+            active = _bool(data, 'active')
+            result = self.engine.alternar_skill(self.ensure_conversation(client), data['name'], active)
+            return (200 if result.get('ok') else 409), result
+        if method == 'GET' and path == '/v1/conversations':
+            folder = arg('folder')
+            if not folder or not os.path.isabs(folder):
+                raise ValueError('folder must be an absolute path.')
+            return 200, {'conversations': cli_sessions.conversations_for(folder)}
+        if method == 'GET' and path == '/v1/history':
+            cid = _conversation(arg('conversation_id'))
+            offset = arg('offset')
+            return 200, chats.pagina_mensagens(cid, offset=max(0, int(offset)) if offset else None, limite=80)
+        if method == 'POST' and path == '/v1/conversation':
+            return self.conversation_action(data)
+        if method == 'GET' and path == '/v1/state':
+            client = self.client(arg('client_id'))
+            runtime = self._runtime()
+            queue = getattr(self.engine, '_task_queue', None)
+            return 200, {'owner': self.owner, 'model': runtime.get('model'), 'context': runtime.get('context'),
+                         'loaded': bool(runtime.get('loaded')),
+                         'queue_length': len(queue) if isinstance(queue, list) else 0,
+                         'permission_default': permissions.get_level(),
+                         'conversation_id': client.conversation_id, 'folder': client.folder}
+        return 404, {'error': 'Unknown operation.'}
+
+    @staticmethod
+    def _runtime():
+        try:
+            from tools.llamacpp_backend.factory import runtime_settings
+            result = runtime_settings()
+            return result if isinstance(result, dict) else {}
+        except Exception:
+            return {}
+
+    # --- operations --------------------------------------------------------
+
+    def open_session(self, data):
+        folder = data.get('folder')
+        if not isinstance(folder, str) or not os.path.isabs(folder) or not os.path.isdir(folder):
+            raise ValueError('folder must be an existing absolute folder.')
+        folder = cli_sessions.normalize(folder)
+        cid = None
+        if data.get('conversation_id') is not None:
+            cid = _conversation(data['conversation_id'])
+            if cli_sessions.folder_for(cid) is None:
+                cli_sessions.bind(cid, folder)
+        elif _bool(data, 'continue'):
+            found = cli_sessions.conversations_for(folder)
+            cid = found[0]['id'] if found else None
+        project = cli_sessions.enclosing_project(folder)
+        client = Client(self, folder, cid)
+        with self.condition:
+            self._prune()
+            self.clients[client.id] = client
+        return {'client_id': client.id, 'conversation_id': cid, 'folder': folder,
+                'project': {'id': project['id'], 'name': project.get('name', '')} if project else None}
+
+    def ensure_conversation(self, client):
+        with self.condition:
+            if client.conversation_id is not None:
+                return client.conversation_id
+            cid = chats.criar_conversa()
+            cli_sessions.bind(cid, client.folder)
+            project = cli_sessions.enclosing_project(client.folder)
+            if project:
+                store.assign(cid, project['id'])
+            client.conversation_id = cid
+            return cid
+
+    def send(self, data):
+        client = self.client(data.get('client_id'))
+        text = data.get('text', '')
+        attachments = data.get('attachments') or []
+        if (not isinstance(attachments, list) or len(attachments) > 30
+                or any(not isinstance(p, str) or not os.path.isabs(p) or not os.path.isfile(p) for p in attachments)):
+            raise ValueError('attachments must be up to 30 existing files given as absolute paths.')
+        if not isinstance(text, str) or not (text.strip() or attachments) or len(text) > TEXT_LIMIT:
+            raise ValueError(f'Write a message of up to {TEXT_LIMIT} characters.')
+        autonomous, deep = _bool(data, 'autonomous'), _bool(data, 'deep')
+        permission = data.get('permission')
+        if permission not in permissions.LEVELS:
+            raise ValueError('permission must be one of: ' + ', '.join(permissions.LEVELS) + '.')
+        thinking = data.get('thinking')
+        if thinking is not None and thinking not in {o.get('value') for o in self.engine.obter_opcoes_nivel_thinking()}:
+            raise ValueError('That thinking level is not available for the current model.')
+        with self.condition:
+            if client.running is not None:
+                return 409, {'error': 'Wait for the current answer to finish or cancel it.'}
+            request_id = uuid.uuid4().hex
+            client.running = request_id
+        try:
+            cid = self.ensure_conversation(client)
+        except Exception:
+            with self.condition:
+                client.running = None
+            raise
+
+        def run():
+            try:
+                result = self.engine._run_desktop_task(
+                    cid, text if text.strip() else 'Dá uma olhada nesse anexo.', attachments, deep, autonomous,
+                    ui_request_id=request_id, thinking=thinking, permission_level=permission,
+                    channel=client.channel, working_folder=client.folder, origin=self.owner)
+                outcome = getattr(getattr(self.engine, '_cores', {}).get(cid), '_turn_outcome', None)
+                status = outcome.get('status') if isinstance(outcome, dict) and outcome.get('status') else 'completed'
+            except Exception:
+                status, result = 'error', 'The request failed. Check the Verna app for details.'
+            with self.condition:
+                client.running = None
+                self.deliver(client, 'finished', {'request_id': request_id, 'conversation_id': cid,
+                                                  'result': str(result if result is not None else '')[:200000],
+                                                  'status': status})
+
+        threading.Thread(target=run, name='verna-host-turn', daemon=True).start()
+        return 202, {'request_id': request_id, 'conversation_id': cid}
+
+    def set_model(self, data):
+        if data.get('unload') is True:
+            result = self.engine.descarregar_modelo()
+            event = {'path': None, 'unloaded': True}
+        else:
+            path = data.get('path')
+            models = self.engine.listar_modelos().get('models', [])
+            if not isinstance(path, str) or path not in {m.get('path') for m in models}:
+                raise ValueError('Choose a model from the Verna model library.')
+            result = self.engine.selecionar_modelo(path)
+            event = {'path': path, 'unloaded': False}
+        if not result.get('ok'):
+            return 409, {**result, 'error': 'Could not change the model: ' + str(result.get('error', 'unknown error'))}
+        self.broadcast('model', event)
+        return 200, result
+
+    def conversation_action(self, data):
+        client = self.client(data.get('client_id'))
+        action = data.get('action')
+        if action == 'rename':
+            cid = _conversation(data['conversation_id']) if data.get('conversation_id') is not None else client.conversation_id
+            title = data.get('title')
+            if cid is None:
+                raise ValueError('There is no conversation to rename yet.')
+            if not isinstance(title, str) or not title.strip() or len(title) > 120:
+                raise ValueError('title must have 1 to 120 characters.')
+            self.engine.renomear_conversa(cid, title.strip())
+            return 200, {'conversation_id': cid, 'title': title.strip()}
+        if action not in ('new', 'open'):
+            raise ValueError('action must be new, open or rename.')
+        with self.condition:
+            if client.running is not None:
+                return 409, {'error': 'Wait for the current answer to finish or cancel it.'}
+            if action == 'new':
+                client.conversation_id = None  # Created, bound and assigned on the next message.
+            else:
+                cid = _conversation(data.get('conversation_id'))
+                if cli_sessions.folder_for(cid) is None:
+                    cli_sessions.bind(cid, client.folder)
+                client.conversation_id = cid
+        return 200, {'conversation_id': client.conversation_id}
+
+
+def _peer_closed(sock):
+    """True when the client hung up (readable socket with EOF). Never consumes data."""
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        if not readable:
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b''
+    except (OSError, ValueError):
+        return True
