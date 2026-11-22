@@ -993,6 +993,68 @@ $$not rendered$$
         self.page.evaluate('vernaUI.onConfirmExpired(7)')
         self.assertTrue(self.page.locator('#confirmOverlay').is_hidden())
 
+    def open_confirmation(self, confirm_id=7):
+        self.page.evaluate(f"vernaUI.onConfirmNeeded({{id:{confirm_id},nome:'file_ops',args:{{action:'delete',path:'C:/project/old.txt'}},conversation_id:1,task_id:'task-1234567890'}})")
+        self.page.locator('#confirmOverlay').wait_for()
+
+    def confirmation_answers(self):
+        return self.page.evaluate("__calls.filter(c => c.action === 'confirmation').map(c => [c.id, c.accepted])")
+
+    def test_confirmation_is_modal_and_focuses_the_safe_choice(self):
+        self.page.locator('#input').focus()
+        self.open_confirmation()
+        self.assertTrue(self.page.evaluate("confirmOverlay.matches(':modal')"))
+        self.assertEqual(self.page.evaluate('document.activeElement.id'), 'confirmNo')
+        self.assertEqual(self.page.locator('#confirmContext').inner_text(), 'Conversa #1 · tarefa task-123')
+        self.assertTrue(self.page.title().startswith('Aprovação pendente'))
+        for _ in range(6):
+            self.page.keyboard.press('Tab')
+            self.assertTrue(self.page.evaluate("!!document.activeElement.closest('#confirmOverlay')"))
+        self.page.locator('#confirmYes').click()
+        self.page.wait_for_function('!confirmOverlay.open')
+        self.assertEqual(self.confirmation_answers(), [[7, True]])
+        self.assertEqual(self.page.evaluate('document.activeElement.id'), 'input')
+        self.assertEqual(self.page.title(), 'Verna')
+
+    def test_escape_denies_the_confirmation_once(self):
+        self.open_confirmation()
+        self.page.keyboard.press('Escape')
+        self.page.wait_for_function('!confirmOverlay.open')
+        self.page.locator('#confirmNo').evaluate('button => button.click()')
+        self.assertEqual(self.confirmation_answers(), [[7, False]])
+
+    def test_confirmation_appears_above_an_open_panel(self):
+        self.page.locator('#openCommands').click()
+        self.page.locator('#commandPalette').wait_for()
+        self.open_confirmation()
+        top = self.page.evaluate("(() => { const r = confirmYes.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).id; })()")
+        self.assertEqual(top, 'confirmYes')
+        self.page.locator('#confirmConversation').click()
+        self.page.wait_for_function('!confirmOverlay.open')
+        self.assertEqual(self.confirmation_answers(), [[7, 'conversation']])
+
+    def test_failed_answer_keeps_the_request_open_with_an_error(self):
+        self.page.evaluate("() => { window.pywebview.api.responder_confirmacao = async () => { throw new Error('bridge down'); }; }")
+        self.open_confirmation()
+        self.page.locator('#confirmYes').click()
+        self.page.locator('#confirmError').wait_for()
+        self.assertTrue(self.page.evaluate('confirmOverlay.open'))
+        self.assertEqual(self.page.evaluate('document.activeElement.id'), 'confirmYes')
+        self.page.evaluate("() => { window.pywebview.api.responder_confirmacao = async (id, accepted) => { __calls.push({action:'confirmation', id, accepted}); return true; }; }")
+        self.page.locator('#confirmYes').click()
+        self.page.wait_for_function('!confirmOverlay.open')
+        self.assertEqual(self.confirmation_answers(), [[7, True]])
+
+    def test_long_arguments_wrap_inside_the_dialog(self):
+        self.page.evaluate("vernaUI.onConfirmNeeded({id:9,nome:'write_file',args:{path:'C:/' + 'pasta-muito-longa/'.repeat(30) + 'arquivo.md',conteudo:'linha\\n'.repeat(400)}})")
+        self.page.locator('#confirmOverlay').wait_for()
+        sizes = self.page.evaluate("(() => { const a = confirmArgs, m = document.querySelector('#confirmOverlay .modal').getBoundingClientRect(); return {scrollX: a.scrollWidth > a.clientWidth, bottom: m.bottom, height: innerHeight, actions: confirmYes.getBoundingClientRect().bottom}; })()")
+        self.assertFalse(sizes['scrollX'])
+        self.assertIn('conteudo:\nlinha\nlinha\n', self.page.locator('#confirmArgs').inner_text())
+        self.assertNotIn('\\n', self.page.locator('#confirmArgs').inner_text())
+        self.assertLessEqual(sizes['bottom'], sizes['height'])
+        self.assertLessEqual(sizes['actions'], sizes['height'])
+
     def test_search_loads_next_page(self):
         self.page.locator('#convSearch').fill('fixture')
         self.page.locator('#sidebarSearchMore').wait_for()

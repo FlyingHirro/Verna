@@ -48,8 +48,10 @@ window.vernaUI = {
 
   onConfirmNeeded(payload) {
     window.vernaExperience?.confirm(payload.nome);
-    showConfirm(payload.id, payload.nome, payload.args);
-    if (payload.conversation_id) confirmTool.textContent += ` · conversa #${payload.conversation_id} · tarefa ${(payload.task_id || '').slice(0, 8)}`;
+    const context = payload.conversation_id
+      ? `Conversa #${payload.conversation_id} · tarefa ${(payload.task_id || '').slice(0, 8)}`
+      : '';
+    showConfirm(payload.id, payload.nome, payload.args, context);
   },
 
   onConfirmExpired(id) {
@@ -224,6 +226,8 @@ const convSearch = document.getElementById("convSearch");
 const confirmOverlay = document.getElementById("confirmOverlay");
 const confirmTool = document.getElementById("confirmTool");
 const confirmArgs = document.getElementById("confirmArgs");
+const confirmContext = document.getElementById("confirmContext");
+const confirmError = document.getElementById("confirmError");
 const confirmYes = document.getElementById("confirmYes");
 const confirmNo = document.getElementById("confirmNo");
 
@@ -668,62 +672,120 @@ function markToolDone(nome) {
 // CONFIRMAÇÃO
 // =====================================================
 
+// The approval is a native modal <dialog>: it sits in the top layer above any
+// other open panel, makes the page behind it inert and traps focus. Closing it
+// any way other than an answer (Esc, a forced close) counts as Cancelar, so the
+// worker never waits on a request nobody can see.
 let confirmRequestId = null;
+let confirmSending = false;
+let confirmReturnFocus = null;
+let confirmPreviousTitle = null;
+const confirmConversation = document.getElementById("confirmConversation");
 
-function showConfirm(id, nome, args) {
+function showConfirm(id, nome, args, context = "") {
   confirmRequestId = id;
+  confirmSending = false;
   confirmTool.textContent = nome;
+  confirmContext.textContent = context;
+  confirmContext.hidden = !context;
+  confirmArgs.textContent = formatConfirmArgs(args);
+  confirmArgs.scrollTop = 0;
+  confirmError.hidden = true;
+  confirmOverlay.removeAttribute("aria-busy");
 
-
-  confirmArgs.textContent = JSON.stringify(
-    args || {},
-    null,
-    2
-  );
-
-
-  confirmOverlay.hidden = false;
+  openConfirmDialog();
+  // Safe default: Enter or Space right after the dialog opens cancels.
+  confirmNo.focus();
 }
 
+// One "key: value" line per argument. Text keeps its real line breaks so file
+// contents read as written instead of a JSON string full of \n escapes.
+function formatConfirmArgs(args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return JSON.stringify(args ?? {}, null, 2);
+  const entries = Object.entries(args);
+  if (!entries.length) return "(sem parâmetros)";
+  return entries.map(([key, value]) => {
+    if (typeof value === "string") return value.includes("\n") ? `${key}:\n${value}` : `${key}: ${value}`;
+    return `${key}: ${JSON.stringify(value, null, 2)}`;
+  }).join("\n");
+}
+
+function openConfirmDialog() {
+  if (!confirmOverlay.open) {
+    confirmReturnFocus = document.activeElement;
+    confirmOverlay.showModal();
+  }
+  // The taskbar shows the title, so a pending approval is visible while
+  // Verna sits behind other windows.
+  if (confirmPreviousTitle === null) confirmPreviousTitle = document.title;
+  document.title = `Aprovação pendente · ${confirmPreviousTitle}`;
+}
 
 function hideConfirm() {
-  confirmOverlay.hidden = true;
+  if (confirmOverlay.open) confirmOverlay.close();
 }
 
-
-confirmYes.addEventListener("click", () => {
-  const id = confirmRequestId;
-  confirmRequestId = null;
-  hideConfirm();
-
-
-  window.pywebview.api.responder_confirmacao(
-    id,
-    true
-  );
+confirmOverlay.addEventListener("close", () => {
+  if (confirmRequestId !== null && !confirmSending) {
+    // Closed without an answer: deny instead of leaving the worker waiting.
+    answerConfirm(false, { reopenOnError: true });
+  }
+  if (confirmPreviousTitle !== null) {
+    document.title = confirmPreviousTitle;
+    confirmPreviousTitle = null;
+  }
+  const target = confirmReturnFocus;
+  confirmReturnFocus = null;
+  if (target?.isConnected && typeof target.focus === "function") target.focus({ preventScroll: true });
 });
 
-
-document.getElementById("confirmConversation").addEventListener("click", () => {
-  const id = confirmRequestId;
-  confirmRequestId = null;
-  hideConfirm();
-  // Approves and remembers this tool/action for the rest of the conversation.
-  window.pywebview.api.responder_confirmacao(id, "conversation");
+// A native modal still lets Tab leave the page; keep it cycling inside.
+confirmOverlay.addEventListener("keydown", (event) => {
+  if (event.key !== "Tab") return;
+  const stops = [confirmArgs, confirmNo, confirmConversation, confirmYes].filter((el) => !el.hidden);
+  const index = stops.indexOf(document.activeElement);
+  const next = event.shiftKey
+    ? (index <= 0 ? stops.length - 1 : index - 1)
+    : (index === -1 || index === stops.length - 1 ? 0 : index + 1);
+  event.preventDefault();
+  stops[next].focus();
 });
 
-
-confirmNo.addEventListener("click", () => {
-  const id = confirmRequestId;
-  confirmRequestId = null;
-  hideConfirm();
-
-
-  window.pywebview.api.responder_confirmacao(
-    id,
-    false
-  );
+confirmOverlay.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  answerConfirm(false);
 });
+
+async function answerConfirm(value, { reopenOnError = false } = {}) {
+  const id = confirmRequestId;
+  if (id === null || confirmSending) return;
+  confirmSending = true;
+  confirmOverlay.setAttribute("aria-busy", "true");
+  try {
+    // false means the request was already resolved elsewhere (phone, timeout,
+    // interruption); the dialog closes either way.
+    await window.pywebview.api.responder_confirmacao(id, value);
+    if (confirmRequestId === id) {
+      confirmRequestId = null;
+      hideConfirm();
+    }
+  } catch (error) {
+    console.warn("Confirmation answer failed", error);
+    if (confirmRequestId !== id) return;
+    confirmSending = false;
+    confirmOverlay.removeAttribute("aria-busy");
+    confirmError.textContent = "A resposta não chegou à Verna. Escolha de novo; ela continua esperando.";
+    confirmError.hidden = false;
+    if (reopenOnError) openConfirmDialog();
+    const retry = value === true ? confirmYes : value === "conversation" ? confirmConversation : confirmNo;
+    retry.focus();
+  }
+}
+
+confirmYes.addEventListener("click", () => answerConfirm(true));
+// Approves and remembers this tool/action for the rest of the conversation.
+confirmConversation.addEventListener("click", () => answerConfirm("conversation"));
+confirmNo.addEventListener("click", () => answerConfirm(false));
 
 
 // =====================================================

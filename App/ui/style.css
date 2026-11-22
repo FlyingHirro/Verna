@@ -1284,26 +1284,31 @@ body.ready .composer {
    CONFIRMATION MODAL
    ========================================================= */
 
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 200;
+/* Approval dialog: a native modal <dialog>; .modal is its visible card. */
+.confirm-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: visible;
+}
 
+.confirm-dialog[open] {
+  animation: none;
+}
+
+.confirm-dialog::backdrop {
   background: rgba(10, 10, 12, 0.60);
-
-  display: flex;
-  align-items: center;
-  justify-content: center;
-
   animation: overlayIn 180ms ease both;
 }
 
-.modal-overlay[hidden] {
-  display: none;
-}
-
 .modal {
-  width: min(380px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
   padding: 20px 22px;
 
   background: var(--panel);
@@ -1346,11 +1351,29 @@ body.ready .composer {
   color: var(--accent);
   font-family: var(--font-mono);
   font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.modal-context {
+  margin: -4px 0 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.modal-error {
+  margin: 0 0 12px;
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.45;
 }
 
 .modal-args {
-  max-height: 140px;
+  flex: 0 1 auto;
+  min-height: 3rem;
+  max-height: min(40vh, 320px);
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 
   margin: 0 0 16px;
   padding: 10px;
@@ -1365,6 +1388,7 @@ body.ready .composer {
 
 .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
 }

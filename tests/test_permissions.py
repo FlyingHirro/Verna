@@ -176,6 +176,31 @@ class BridgeTests(unittest.TestCase):
         api.responder_confirmacao(8, 'yes please')
         self.assertIs(api._confirm_result, True)
 
+    def test_answer_from_phone_closes_the_desktop_dialog(self):
+        from App.verna_ui_bridge import Api
+        import threading
+        api = Api.__new__(Api)
+        api._confirm_lock = threading.Lock()
+        api._confirm_event = threading.Event()
+        api._confirm_id = 0
+        api._confirm_pending_id = None
+        api._workspace_task = None
+        api._mobile_event = lambda *a: None
+        scripts = []
+        api._window = mock.Mock(evaluate_js=scripts.append)
+        result = {}
+        worker = threading.Thread(target=lambda: result.setdefault('value', api._confirm_serial('file_ops', {})))
+        worker.start()
+        for _ in range(200):
+            if api._confirm_pending_id:
+                break
+            threading.Event().wait(.01)
+        # The phone answers through the same bridge method as the desktop.
+        self.assertTrue(api.responder_confirmacao(1, True))
+        worker.join(2)
+        self.assertIs(result['value'], True)
+        self.assertIn('window.vernaUI.onConfirmExpired(1)', scripts)
+
 
 if __name__ == '__main__':
     unittest.main()

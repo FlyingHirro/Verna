@@ -356,18 +356,20 @@
 
   <div class="tool-popups" id="toolPopups" aria-live="polite"></div>
 
-  <div class="modal-overlay" id="confirmOverlay" hidden>
+  <dialog class="confirm-dialog" id="confirmOverlay" aria-labelledby="confirmTitle" aria-describedby="confirmTool confirmContext">
     <div class="modal">
-      <p class="modal-title">Verna quer executar</p>
+      <p class="modal-title" id="confirmTitle">Verna quer executar</p>
       <p class="modal-tool" id="confirmTool"></p>
-      <pre class="modal-args" id="confirmArgs"></pre>
+      <p class="modal-context" id="confirmContext" hidden></p>
+      <pre class="modal-args" id="confirmArgs" tabindex="0" aria-label="Parâmetros da ação"></pre>
+      <p class="modal-error" id="confirmError" role="alert" hidden></p>
       <div class="modal-actions">
         <button class="btn-ghost" id="confirmNo" type="button">Cancelar</button>
         <button class="btn-ghost" id="confirmConversation" type="button" title="Confirma e não pergunta de novo por esta ferramenta e ação nesta conversa">Permitir nesta conversa</button>
         <button class="btn-solid" id="confirmYes" type="button">Confirmar</button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <dialog id="activityPanel" class="activity-panel">
     <header>

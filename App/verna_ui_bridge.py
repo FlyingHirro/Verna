@@ -746,6 +746,9 @@ class Api(WorkspaceFeatures):
             if task:
                 workspace_store.update('task', task_id, {'status': 'running'})
             raise execution.OperationStopped('timeout')
+        # The answer may have come from the phone: close the desktop dialog too.
+        # The UI ignores ids it is no longer showing.
+        self._window.evaluate_js(f"window.vernaUI.onConfirmExpired({confirm_id})")
         if task:
             workspace_store.update('task', task_id, {'status': 'running'})
         with self._confirm_lock:
