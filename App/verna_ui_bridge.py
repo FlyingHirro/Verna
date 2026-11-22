@@ -122,6 +122,9 @@ class Api(WorkspaceFeatures):
         self._window = window
 
     def start_services(self):
+        from tools import desktop_control
+        # Ctrl+Alt+Esc: stop desktop input and cancel whatever task is driving it.
+        desktop_control.on_panic(lambda reason: self.cancelar_modo_autonomo())
         self._start_workspace()
         self._runtime_services.start()
         self._reminder_scheduler.start()

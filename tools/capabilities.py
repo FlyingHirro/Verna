@@ -25,6 +25,8 @@ def required(name, args):
         return frozenset({'read', 'write'})
     if name in {'update_plan', 'task_checkpoint'}:
         return frozenset({'read'})  # conversation state only; no external mutation
+    if name == 'desktop' and args.get('action') in {'screenshot', 'observe', 'windows', 'elements'}:
+        return frozenset({'read'})  # screen content; input actions fall through to ALL
     if name == 'process_session' and args.get('action') == 'poll':
         return frozenset({'read'})
     if name in {'analyze_image', 'analyze_video'}:

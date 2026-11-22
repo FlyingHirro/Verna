@@ -95,6 +95,8 @@ def requer_confirmacao(name, args=None, workspace=None):
     args = args or {}
     if name == 'mcp':
         return args.get('action') in {'list_tools', 'call_tool'}
+    if name == 'desktop':
+        return args.get('action') not in {'screenshot', 'observe', 'windows', 'elements'}
     if name == 'process_session':
         return args.get('action') in {'write', 'terminate', 'resize'}
     if name in {"execute_code", "desktop_open", "open_app", "run_command", "write_file",
