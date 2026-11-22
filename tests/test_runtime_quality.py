@@ -22,6 +22,11 @@ from tools import (conversation_store as chats, workspace_store, action_log, too
                    inference_support, inference_telemetry, tool_protocol)
 from tools.execute_code import run as execute_code
 
+def setUpModule():
+    # Tests that build a core without a fixed level must not inherit the user's saved level.
+    from tools import permissions
+    unittest.enterModuleContext(permissions.pinned('ask'))
+
 
 class Isolated(unittest.TestCase):
     def setUp(self):

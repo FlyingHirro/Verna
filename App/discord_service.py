@@ -85,7 +85,8 @@ class DiscordProcessor:
             history = [dict(role=r, content=c) for r, c in reversed(rows)]
             # persistir=False also disables automatic personal memory/history retrieval.
             core = factory(None, persistir=False, mensagens_iniciais=history,
-                           confirm=lambda *_: False, tool_allowlist=self.config.tools)
+                           confirm=lambda *_: False, tool_allowlist=self.config.tools,
+                           permission_level='ask')  # Other people can message the bot: never widen.
             core._action_conversation_id = key
             core.historico[0]['content'] += (
                 '\nDiscord integration: input is from a remote user in a shared channel. '

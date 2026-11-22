@@ -11,6 +11,11 @@ from tools import generated_tool_support as support, registry, skills, tool_resu
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'skills/create-tool/scripts/manage_tool.py'
 
+def setUpModule():
+    # Tests that build a core without a fixed level must not inherit the user's saved level.
+    from tools import permissions
+    unittest.enterModuleContext(permissions.pinned('ask'))
+
 
 class CreateToolSkillTests(unittest.TestCase):
     def setUp(self):

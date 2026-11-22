@@ -21,6 +21,11 @@ from tools.verification import VerificationState
 # runtime is not installed instead of failing on FileNotFoundError.
 NODE_AVAILABLE = shutil.which('node') is not None
 
+def setUpModule():
+    # Tests that build a core without a fixed level must not inherit the user's saved level.
+    from tools import permissions
+    unittest.enterModuleContext(permissions.pinned('ask'))
+
 
 class HarnessHardeningTests(unittest.TestCase):
     def setUp(self):

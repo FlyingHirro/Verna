@@ -75,6 +75,8 @@ class AgentTeam:
                     child._urls_vistas = set(caller._urls_vistas)
                     child._active_skills = copy.deepcopy(caller._active_skills)
                     child._loaded_tools = set(caller._loaded_tools)
+                    child._permission_level = caller._permission_level
+                    child._permission_grants = caller._permission_grants  # shared on purpose
                     child._tool_action_allowlist = copy.deepcopy(caller._tool_action_allowlist)
                     child.max_historico_tokens = caller.max_historico_tokens
                     child._observacao_tokens = caller._observacao_tokens

@@ -7,6 +7,11 @@ from unittest.mock import patch
 from App.verna_core import VernaCore, TOOLS_DIRECTORY
 from tools import action_log, tool_result, registry
 
+def setUpModule():
+    # Tests that build a core without a fixed level must not inherit the user's saved level.
+    from tools import permissions
+    unittest.enterModuleContext(permissions.pinned('ask'))
+
 
 class ToolSourceAccessTests(unittest.TestCase):
     def test_core_knows_real_tools_directory_and_native_edit_route(self):

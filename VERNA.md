@@ -77,12 +77,15 @@ Inspect current owning source before changing behavior; documentation is not pro
   Reread stale references; preserve encoding/newlines/whitespace. Use atomic
   edits=[{find,replacement},...] without top-level find/replacement; expected_count
   defaults per entry and dry_run previews the diff. Follow live schema details.
-- Confirmation policy (tools/registry.py `requer_confirmacao`, the only gate):
-  write_file and file_ops delete always prompt. file_ops write/append/edit/
-  mkdir/move/rename run without a dialog inside the active project folder and
-  prompt anywhere else, including Verna's own source, guide, skills and config
-  even when Verna is the active project. Reads and ordinary browser
-  interactions run without that dialog. A declined prompt is final.
+- Confirmation policy: tools/registry.py `requer_confirmacao` marks risky calls;
+  tools/permissions.py applies Hiro's global level (only Hiro changes it, in the
+  UI). Read-only refuses anything that writes or executes (blocked = final; say
+  what would be needed). Ask (default): write_file, file_ops delete, commands,
+  code and downloads prompt; file_ops changes run freely inside the active
+  project. Trusted project: file changes and commands inside the active project
+  run without a dialog. Full access: no dialogs. At every level, edits to
+  Verna's own source/guide/skills/config prompt. "Allow in this conversation"
+  covers one tool+action. Discord is always Ask. A declined prompt is final.
 - Runtime supplies absolute application/tools paths regardless of active project.
   Native App/UI/tools/helpers/skills and this guide may be read/edited within
   explicit requests, subject to actual confirmation. Do not claim native source

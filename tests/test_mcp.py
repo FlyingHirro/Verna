@@ -36,6 +36,12 @@ app.run(transport='streamable-http' if len(sys.argv) > 1 else 'stdio')
 '''
 
 
+def setUpModule():
+    # Tests that build a core without a fixed level must not inherit the user's saved level.
+    from tools import permissions
+    unittest.enterModuleContext(permissions.pinned('ask'))
+
+
 class ConfigTests(unittest.TestCase):
     def test_validation_rejects_ambiguous_invalid_or_unknown_config(self):
         for server in ({}, {'command': 'x', 'url': 'http://localhost'},

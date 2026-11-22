@@ -8,6 +8,11 @@ from tools import blender_support
 from App.verna_core import VernaCore
 from tools import tool_result, registry
 
+def setUpModule():
+    # Tests that build a core without a fixed level must not inherit the user's saved level.
+    from tools import permissions
+    unittest.enterModuleContext(permissions.pinned('ask'))
+
 
 class BlenderSupportTests(unittest.TestCase):
     def test_registered_tool_creates_and_exports_through_confirmed_dispatch(self):

@@ -88,6 +88,17 @@ class Api(WorkspaceFeatures):
             raise ValueError('Ação inválida.')
         return self._mobile.status()
 
+    def obter_nivel_permissao(self):
+        """Desktop UI only: the global permission level and the available levels."""
+        from tools import permissions
+        return {'level': permissions.get_level(),
+                'levels': [{'value': level, 'label': permissions.LABELS[level]} for level in permissions.LEVELS]}
+
+    def definir_nivel_permissao(self, level):
+        """Desktop UI only; never exposed to models or remote integrations."""
+        from tools import permissions
+        return {'level': permissions.set_level(level)}
+
     def configurar_mcp(self, action='get', config=None, server=None):
         """Desktop settings only. Models cannot edit the MCP server configuration."""
         from tools import mcp_client
@@ -514,7 +525,8 @@ class Api(WorkspaceFeatures):
         with self._confirm_lock:
             if confirm_id != self._confirm_pending_id:
                 return False
-            self._confirm_result = bool(aceito)
+            # 'conversation' approves and remembers this tool/action for the conversation.
+            self._confirm_result = 'conversation' if aceito == 'conversation' else bool(aceito)
             self._confirm_pending_id = None
             self._confirm_event.set()
             self._mobile_event('confirm_closed', confirm_id)

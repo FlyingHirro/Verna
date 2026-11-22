@@ -6,6 +6,11 @@ from unittest import mock
 from tools import registry
 from tools.registry import requer_confirmacao
 
+def setUpModule():
+    # Tests that build a core without a fixed level must not inherit the user's saved level.
+    from tools import permissions
+    unittest.enterModuleContext(permissions.pinned('ask'))
+
 
 class FileOpsConfirmationTests(unittest.TestCase):
     def setUp(self):

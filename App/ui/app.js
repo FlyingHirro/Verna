@@ -688,6 +688,15 @@ confirmYes.addEventListener("click", () => {
 });
 
 
+document.getElementById("confirmConversation").addEventListener("click", () => {
+  const id = confirmRequestId;
+  confirmRequestId = null;
+  hideConfirm();
+  // Approves and remembers this tool/action for the rest of the conversation.
+  window.pywebview.api.responder_confirmacao(id, "conversation");
+});
+
+
 confirmNo.addEventListener("click", () => {
   const id = confirmRequestId;
   confirmRequestId = null;

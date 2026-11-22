@@ -17,7 +17,7 @@ from tools.tool_protocol import json_tool_payload, decode_json_tool_response, va
 from tools.verification import VerificationState
 from tools.run_tests import take_receipt
 from tools.model_config import MODEL as MODELO, TOOL_CREATION_TIMEOUT
-from tools import tool_result, execution_control as execution, operation_guard
+from tools import tool_result, execution_control as execution, operation_guard, permissions
 from App.harness import build_system_prompt, merge_system_messages
 from App.prompt_context import messages_for_request
 from App.runtime_harness import RuntimeHarness
@@ -243,7 +243,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
     def __init__(self, conversation_id, on_tool_start=None, on_tool_result=None,
                  confirm=None, mensagens_iniciais=None, nivel_thinking=None,
                  on_progresso_autonomo=None, on_pensamento=None, persistir=True, interact=None,
-                 on_texto=None, tool_allowlist=None):
+                 on_texto=None, tool_allowlist=None, permission_level=None, permission_grants=None):
         self.conversation_id = conversation_id
         self._action_conversation_id = conversation_id
         # persistir=False -> nada vai pro conversation_store (usado pelos
@@ -263,6 +263,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._restrito = False
         self._tool_action_allowlist = {}
         self._tool_allowlist = None if tool_allowlist is None else frozenset(tool_allowlist)
+        # None follows the global level (tools/permissions.py); integrations that
+        # take input from other people pin a level instead.
+        self._permission_level = permission_level
+        # "Allow in this conversation" grants; agents share their parent's set.
+        self._permission_grants = permission_grants if permission_grants is not None else set()
         self._subagente_ativo = None
         self._mensagem_tarefa = None
         self._verification = None
@@ -1371,10 +1376,17 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     f"{nome} without usable content. {proximo_passo}"
                 )
 
-        if requer_confirmacao(nome, args, self._project_folder):
+        decision = permissions.decide(nome, args, self._project_folder, self._permission_level,
+                                      self._permission_grants)
+        if decision == permissions.DENY:
+            return tool_result.dumps(permissions.denial_message(nome), 'blocked')
+        if decision == permissions.CONFIRM:
             approval_args = copy.deepcopy(args)
-            if not self._confirm(nome, approval_args):
+            answer = self._confirm(nome, approval_args)
+            if not answer:
                 return tool_result.dumps('The user did not confirm this action. It was not run.', 'declined')
+            if answer == 'conversation' and approval_args == args:
+                self._permission_grants.add(permissions.grant_key(nome, args))
             if approval_args != args:
                 return tool_result.dumps('Approved arguments changed; request a new confirmation.', 'blocked')
         verify()
