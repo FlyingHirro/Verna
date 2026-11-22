@@ -27,6 +27,7 @@ class WorkspaceFeatures:
         self._queue_condition = threading.Condition()
         self._ui_recovered = False
         self._ui_recovery = {}
+        self._event_triggers = None
 
     def _recover_ui_state(self):
         with self._state_lock:
@@ -57,14 +58,21 @@ class WorkspaceFeatures:
         for routine in store.listing('routine'):
             if routine.get('running'):
                 routine = store.save('routine', {**routine, 'running': False, 'missed': True}, routine['id'])
-            if routine.get('enabled') and routine['next_due'] < time.time():
+            if routine.get('enabled') and routine.get('next_due') is not None and routine['next_due'] < time.time():
                 store.save('routine', {**routine, 'missed': True}, routine['id'])
         self._workspace_stop.clear()
         self._workspace_thread = threading.Thread(target=self._routine_loop, daemon=True, name='verna-routines')
         self._workspace_thread.start()
+        from App.event_triggers import TriggerManager
+        from tools import permissions
+        self._event_triggers = TriggerManager(self._launch_event_routine,
+            lambda routine_id: bool((store.get('routine', routine_id) or {}).get('running')), permissions.get_level)
+        self._event_triggers.start()
 
     def _stop_workspace(self):
         self._workspace_stop.set()
+        if self._event_triggers:
+            self._event_triggers.close()
         self.cancelar_modo_autonomo()
         self._voice.close()
         if self._workspace_thread:
@@ -80,24 +88,38 @@ class WorkspaceFeatures:
     def _routine_tick(self):
         with self._routine_lock:
             for item in store.listing('routine'):
-                if not item.get('enabled') or item.get('missed') or item.get('running') or item['next_due'] > time.time():
+                if (item.get('schedule') == 'event' or not item.get('enabled') or item.get('missed') or item.get('running')
+                        or item.get('next_due') is None or item['next_due'] > time.time()):
                     continue
                 self._launch_routine(item)
 
-    def _launch_routine(self, item):
+    def _launch_event_routine(self, item, event, permission_level):
+        with self._routine_lock:
+            current = store.get('routine', item['id'])
+            if not current or not current.get('enabled') or current.get('running'):
+                raise ValueError('Rotina indisponível ou já em execução')
+            return self._launch_routine(current, event, permission_level)
+
+    def _launch_routine(self, item, event=None, permission_level=None):
         if item.get('running'):
             raise ValueError('Rotina já está em execução')
         item = store.save('routine', {**item, 'running': True, 'missed': False}, item['id'])
-        conversation_id = conversation_store.criar_conversa('Rotina: ' + item['name'])
+        title = ('Gatilho: ' if event else 'Rotina: ') + item['name']
+        conversation_id = conversation_store.criar_conversa(title)
         store.assign(conversation_id, item.get('project_id'))
+        from App.event_triggers import event_prompt
+        prompt = event_prompt(item['prompt'], event) if event else item['prompt']
         def worker():
             try:
-                self._run_desktop_task(conversation_id, item['prompt'], [], False, True, routine_id=item['id'])
+                self._run_desktop_task(conversation_id, prompt, [], False, True, routine_id=item['id'],
+                                       permission_level=permission_level)
             finally:
                 with self._routine_lock:
                     current = store.get('routine', item['id'])
                     if current:
                         current.update(running=False, last_run=time.time(), last_conversation=conversation_id)
+                        if event:
+                            current['last_event'] = {k: v for k, v in event.items() if k != 'body'}
                         if current['schedule'] == 'once':
                             current['enabled'] = False
                         else:
@@ -105,6 +127,18 @@ class WorkspaceFeatures:
                         store.save('routine', current, current['id'])
         threading.Thread(target=worker, daemon=True, name='verna-routine-run').start()
         return {'conversation_id': conversation_id}
+
+    def _trigger_status(self):
+        manager = self._event_triggers
+        status = {}
+        for routine in store.listing('routine'):
+            if routine.get('schedule') != 'event':
+                continue
+            entry = {'error': manager.errors.get(routine['id']) if manager else None}
+            if (routine.get('trigger') or {}).get('type') == 'webhook' and manager:
+                entry['webhook_url'] = manager.webhook_url(routine['id'])
+            status[routine['id']] = entry
+        return status
 
     def _workspace_push(self, task_id):
         publish = getattr(self, '_mobile_event', None)
@@ -126,7 +160,7 @@ class WorkspaceFeatures:
         store.event(task_id, kind, text, conversation_id=conversation_id, **extra)
         self._workspace_push(task_id)
 
-    def _run_desktop_task(self, conversation_id, text, attachments=None, deep=False, autonomous=False, routine_id=None, resume_id=None, ui_request_id=None, thinking=None, checkpoint_id=None):
+    def _run_desktop_task(self, conversation_id, text, attachments=None, deep=False, autonomous=False, routine_id=None, resume_id=None, ui_request_id=None, thinking=None, checkpoint_id=None, permission_level=None):
         resumed = store.get('task', resume_id) if resume_id else None
         task = store.save('task', {'conversation_id': conversation_id, 'objective': resumed['objective'] if resumed else text[:20000],
             'status': 'queued', 'events': [], 'pending': [], 'files': [], 'routine_id': routine_id,
@@ -152,6 +186,7 @@ class WorkspaceFeatures:
                     core._desktop_task_id = task_id
                     core._resumed_checkpoint = None
                     core._ui_request_id = ui_request_id
+                    core._permission_level = permission_level  # e.g. Gmail/webhook triggers are capped at 'ask'
                     if thinking is not None:
                         core.definir_nivel_thinking(thinking)
                     self._core_ativo = core
@@ -195,6 +230,7 @@ class WorkspaceFeatures:
                 return answer
             finally:
                 if core:
+                    core._permission_level = None
                     if thinking is not None:
                         with self._state_lock:
                             core.definir_nivel_thinking(self.nivel_thinking_atual)
@@ -376,7 +412,7 @@ class WorkspaceFeatures:
             if summaries:
                 summaries['stale'] = summaries.get('message_count') != conversation_store.contar_mensagens(cid)
             return {'projects': store.listing('project'), 'project_id': store.project_for(cid),
-                    'tasks': tasks, 'routines': store.listing('routine'),
+                    'tasks': tasks, 'routines': store.listing('routine'), 'trigger_status': self._trigger_status(),
                     'artifacts': [x for x in store.listing('artifact') if x['conversation_id'] == cid],
                     'summary': summaries, 'conversation_id': cid}
         if action == 'conversation_messages':

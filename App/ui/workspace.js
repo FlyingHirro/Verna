@@ -167,11 +167,32 @@
   function renderRoutines() {
     content.append(node('p', 'Executam com a Verna aberta ou minimizada. Execuções perdidas precisam ser acionadas manualmente.', 'workspace-hint'), button('Nova rotina', () => routineEditor()));
     for (const r of state?.routines || []) {
-      const c = card(r.name); c.append(node('p', r.prompt), node('p', `${r.running ? 'Em execução' : r.enabled ? 'Ativa' : 'Pausada'} · ${r.missed ? 'Execução perdida' : 'Próxima: ' + new Date(r.next_due * 1000).toLocaleString()}`));
+      const c = card(r.name); c.append(node('p', r.prompt));
+      const stateLabel = r.running ? 'Em execução' : r.enabled ? 'Ativa' : 'Pausada';
+      if (r.schedule === 'event') {
+        const status = state?.trigger_status?.[r.id] || {};
+        c.append(node('p', `${stateLabel} · ${triggerSummary(r.trigger || {})}`));
+        if (r.last_event) c.append(node('p', 'Último evento: ' + JSON.stringify(r.last_event).slice(0, 200), 'workspace-hint'));
+        if (status.error) c.append(node('p', 'Erro no gatilho: ' + status.error, 'workspace-hint'));
+        if (status.webhook_url) {
+          const code = node('pre', `curl -X POST ${status.webhook_url} -H "X-Verna-Secret: ${r.trigger.secret}" -H "Content-Type: application/json" -d "{\\"texto\\": \\"exemplo\\"}"`, 'workspace-code');
+          c.append(node('p', 'Chame este endereço (só neste PC) com o segredo no cabeçalho X-Verna-Secret:', 'workspace-hint'), code);
+        }
+      } else {
+        c.append(node('p', `${stateLabel} · ${r.missed ? 'Execução perdida' : 'Próxima: ' + new Date(r.next_due * 1000).toLocaleString()}`));
+      }
       c.append(button('Editar', () => routineEditor(r)), button('Executar uma vez', async () => { await call('routine_run', {id: r.id}); await refresh(); await renderCurrent(); }), button(r.enabled ? 'Pausar' : 'Ativar', async () => { await call('routine', {action: r.enabled ? 'pause' : 'save', id: r.id, enabled: true}); await refresh(); await renderCurrent(); }));
       c.append(button('Excluir', async () => { c.replaceChildren(node('p', 'Excluir esta rotina?'), button('Confirmar exclusão', async () => { await call('routine', {action: 'delete', id: r.id}); await refresh(); await renderCurrent(); }), button('Voltar', renderCurrent)); }));
       if (r.last_conversation) c.append(button('Último resultado', async () => { panel.close(); await selecionarConversa(r.last_conversation); }));
     }
+  }
+  function triggerSummary(t) {
+    const events = {process_started: `quando ${t.process} abrir`, process_stopped: `quando ${t.process} fechar`, usb_inserted: 'quando um pendrive for conectado', battery_low: `bateria abaixo de ${t.threshold}%`, unlocked: 'quando o PC for desbloqueado'};
+    if (t.type === 'folder') return `Arquivos ${t.pattern} em ${t.path}`;
+    if (t.type === 'gmail') return `Gmail: ${t.query} (a cada ${t.minutes} min)`;
+    if (t.type === 'webhook') return 'Chamada local (webhook)';
+    if (t.type === 'system') return events[t.event] || t.event;
+    return 'Gatilho';
   }
   function routineEditor(r = {}) {
     editing = true;
@@ -179,7 +200,26 @@
     const name = field(form, 'Nome', 'name', r.name); name.required = true;
     const prompt = field(form, 'O que a Verna deve fazer?', 'prompt', r.prompt, 'textarea'); prompt.required = true;
     const project = select(form, 'Projeto', 'project', projectOptions(), r.project_id || '');
-    const schedule = select(form, 'Agenda', 'schedule', [['once', 'Uma vez'], ['interval', 'Intervalo'], ['weekly', 'Semanal']], r.schedule || 'weekly');
+    const schedule = select(form, 'Agenda', 'schedule', [['once', 'Uma vez'], ['interval', 'Intervalo'], ['weekly', 'Semanal'], ['event', 'Quando algo acontecer']], r.schedule || 'weekly');
+    const t = r.trigger || {};
+    const triggerType = select(form, 'Gatilho', 'trigger_type', [['folder', 'Arquivo novo ou alterado numa pasta'], ['gmail', 'E-mail novo no Gmail'], ['webhook', 'Chamada local (webhook)'], ['system', 'Evento do sistema']], t.type || 'folder');
+    const folderPath = field(form, 'Pasta', 'trigger_path', t.path || '');
+    const folderPattern = field(form, 'Arquivos (padrão, ex.: *.pdf)', 'trigger_pattern', t.pattern || '*');
+    const gmailQuery = field(form, 'Busca do Gmail (ex.: from:chefe is:unread)', 'trigger_query', t.query || '');
+    const gmailMinutes = field(form, 'Verificar a cada (minutos)', 'trigger_minutes', t.minutes || 5, 'number'); gmailMinutes.min = 1;
+    const systemEvent = select(form, 'Evento', 'trigger_event', [['process_started', 'Programa abriu'], ['process_stopped', 'Programa fechou'], ['usb_inserted', 'Pendrive conectado'], ['battery_low', 'Bateria baixa'], ['unlocked', 'PC desbloqueado']], t.event || 'process_started');
+    const processName = field(form, 'Programa (ex.: notepad.exe)', 'trigger_process', t.process || '');
+    const threshold = field(form, 'Bateria abaixo de (%)', 'trigger_threshold', t.threshold || 20, 'number');
+    const cooldown = field(form, 'Intervalo mínimo entre execuções (segundos)', 'trigger_cooldown', t.cooldown_seconds ?? 60, 'number'); cooldown.min = 0;
+    const triggerNote = node('p', 'E-mails e webhooks vêm de outras pessoas: essas execuções sempre pedem confirmação para ações arriscadas, mesmo em Acesso total.', 'workspace-hint');
+    form.append(triggerNote);
+    function triggerPayload() {
+      const type = triggerType.value, base = {type, cooldown_seconds: Number(cooldown.value)};
+      if (type === 'folder') return {...base, path: folderPath.value, pattern: folderPattern.value};
+      if (type === 'gmail') return {...base, query: gmailQuery.value, minutes: Number(gmailMinutes.value)};
+      if (type === 'system') return {...base, event: systemEvent.value, process: processName.value, threshold: Number(threshold.value)};
+      return base;
+    }
     const when = field(form, 'Data e hora (execução única)', 'when', r.when || '', 'datetime-local');
     const minutes = field(form, 'Intervalo em minutos', 'minutes', r.minutes || 60, 'number'); minutes.min = 1;
     const clock = field(form, 'Horário semanal', 'clock', r.clock || '09:00', 'time');
@@ -190,9 +230,25 @@
     });
     form.append(days);
     const zone = field(form, 'Fuso horário', 'timezone', r.timezone || 'America/Cuiaba');
-    function visibility() { when.parentElement.hidden = schedule.value !== 'once'; minutes.parentElement.hidden = schedule.value !== 'interval'; clock.parentElement.hidden = days.hidden = schedule.value !== 'weekly'; }
-    schedule.addEventListener('change', visibility); visibility();
-    formSubmit(form, 'Salvar rotina', async () => { await call('routine', {action: 'save', id: r.id, name: name.value, prompt: prompt.value, project_id: project.value, schedule: schedule.value, when: when.value, minutes: Number(minutes.value), clock: clock.value, weekdays: dayInputs.filter(c => c.checked).map(c => Number(c.value)), timezone: zone.value, enabled: r.enabled ?? true}); await refresh(); await renderCurrent(); });
+    function visibility() {
+      const s = schedule.value, ev = s === 'event', type = triggerType.value, sys = systemEvent.value;
+      when.parentElement.hidden = s !== 'once'; minutes.parentElement.hidden = s !== 'interval'; clock.parentElement.hidden = days.hidden = s !== 'weekly';
+      zone.parentElement.hidden = ev;
+      triggerType.parentElement.hidden = cooldown.parentElement.hidden = !ev;
+      folderPath.parentElement.hidden = folderPattern.parentElement.hidden = !ev || type !== 'folder';
+      gmailQuery.parentElement.hidden = gmailMinutes.parentElement.hidden = !ev || type !== 'gmail';
+      systemEvent.parentElement.hidden = !ev || type !== 'system';
+      processName.parentElement.hidden = !ev || type !== 'system' || !['process_started', 'process_stopped'].includes(sys);
+      threshold.parentElement.hidden = !ev || type !== 'system' || sys !== 'battery_low';
+      triggerNote.hidden = !ev || !['gmail', 'webhook'].includes(type);
+    }
+    for (const control of [schedule, triggerType, systemEvent]) control.addEventListener('change', visibility);
+    visibility();
+    formSubmit(form, 'Salvar rotina', async () => {
+      const payload = {action: 'save', id: r.id, name: name.value, prompt: prompt.value, project_id: project.value, schedule: schedule.value, when: when.value, minutes: Number(minutes.value), clock: clock.value, weekdays: dayInputs.filter(c => c.checked).map(c => Number(c.value)), timezone: zone.value, enabled: r.enabled ?? true};
+      if (schedule.value === 'event') payload.trigger = triggerPayload();
+      await call('routine', payload); await refresh(); await renderCurrent();
+    });
     form.append(button('Voltar', renderCurrent)); content.append(form);
   }
   function renderArtifacts() {
