@@ -59,30 +59,62 @@ typography:
     fontWeight: 500
     lineHeight: 1.4
     letterSpacing: "-0.025em"
+  display-compact:
+    fontFamily: "Georgia, \"Palatino Linotype\", \"Book Antiqua\", serif"
+    fontSize: "3.25rem"
+    fontWeight: 400
+  dialog-title-compact:
+    fontFamily: "Georgia, \"Palatino Linotype\", \"Book Antiqua\", serif"
+    fontSize: "1.25rem"
+    fontWeight: 500
+  markdown-h1:
+    fontFamily: "Georgia, \"Palatino Linotype\", \"Book Antiqua\", serif"
+    fontSize: "1.65rem"
+    fontWeight: 500
+  markdown-h2:
+    fontFamily: "Georgia, \"Palatino Linotype\", \"Book Antiqua\", serif"
+    fontSize: "1.4rem"
+    fontWeight: 500
+  markdown-h3:
+    fontFamily: "Georgia, \"Palatino Linotype\", \"Book Antiqua\", serif"
+    fontSize: "1.15rem"
+    fontWeight: 500
+  specimen:
+    fontFamily: "Georgia, \"Palatino Linotype\", \"Book Antiqua\", serif"
+    fontSize: "1.6rem"
+    fontWeight: 400
   title:
     fontFamily: "\"Segoe UI\", system-ui, -apple-system, sans-serif"
-    fontSize: "1.1rem"
+    fontSize: "1.125rem"
     fontWeight: 600
   body:
     fontFamily: "\"Segoe UI\", system-ui, -apple-system, sans-serif"
     fontSize: "0.9375rem"
     fontWeight: 400
     lineHeight: 1.85
+  body-ui-strong:
+    fontFamily: "\"Segoe UI\", system-ui, -apple-system, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 400
   body-ui:
     fontFamily: "\"Segoe UI\", system-ui, -apple-system, sans-serif"
     fontSize: "0.8125rem"
     fontWeight: 400
     lineHeight: 1.65
+  meta:
+    fontFamily: "\"Segoe UI\", system-ui, -apple-system, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 400
   label:
     fontFamily: "\"Segoe UI\", system-ui, -apple-system, sans-serif"
-    fontSize: "0.6875rem"
+    fontSize: "0.75rem"
     fontWeight: 600
     letterSpacing: "0.09em"
   eyebrow:
     fontFamily: "\"Segoe UI\", system-ui, -apple-system, sans-serif"
-    fontSize: "0.625rem"
+    fontSize: "0.75rem"
     fontWeight: 600
-    letterSpacing: "0.18em"
+    letterSpacing: "0.14em"
   mono:
     fontFamily: "ui-monospace, \"JetBrains Mono\", \"SFMono-Regular\", Menlo, monospace"
     fontSize: "0.8125rem"
@@ -277,29 +309,47 @@ All define the same 13 tokens in `App/ui/appearance.css`; full values for the si
 
 **Character:** A bookish serif used only to address Hiro, set against the native Windows sans for everything operational. The serif is tightly tracked (negative letter-spacing from -0.025em to -0.055em) and always weight 400 or 500, never bold.
 
+### Type ramp
+Functional sizes come from one ramp, defined as custom properties in `appearance.css` `:root`. Rules use the tokens, not literal values.
+
+| Token | Size | Role |
+|---|---|---|
+| `--text-xs` | 0.75rem / 12px | Meta and captions, badges, chips, shortcut hints, toast titles, rail labels, eyebrows. The floor: no operational text goes below it. |
+| `--text-sm` | 0.8125rem / 13px | Body UI: controls, menus, settings descriptions, inspector text, code, welcome prompt tiles. |
+| `--text-md` | 0.875rem / 14px | Emphasized UI: setting labels, header conversation title, page intro, prompt-tile titles. |
+| `--text-base` | 0.9375rem / 15px | Conversation text and the composer. |
+| `--text-lead` | 1rem / 16px | Large UI in the older panels. |
+| `--text-lg` | 1.125rem / 18px | Settings card titles and section titles. |
+| `--text-xl` | 1.375rem / 22px | Panel headings in the older layers. |
+| `--text-2xl` | 1.625rem / 26px | Large figures in the older layers. |
+
+The serif roles (display, headline, brand, dialog title, Markdown headings) keep their own named sizes below; they are voice, not ramp steps.
+
 ### Hierarchy
 - **Display** (400, clamp(2.7rem, 5vw, 4.3rem), line-height 1.1, -0.055em): the empty-conversation greeting only; its second line is italic in `accent`. Drops to 3.25rem on short windows (height up to 850px).
 - **Headline** (400, clamp(2rem, 3.5vw, 2.65rem), -0.045em): the Configurações page title.
 - **Brand** (400, 1.85rem, -0.04em): the "Verna" wordmark in the rail, beside the masked logo.
-- **Dialog title** (serif 500, 1.5rem, line-height 1.4): the question in interactive-question dialogs. Message Markdown headings use the same serif at 500 (h1 1.65rem, h2 1.4rem, h3 1.15rem).
-- **Title** (sans 600, 1.1rem): settings card headings. Chat header conversation title is sans 600 at 0.875rem.
-- **Body** (400, 0.9375rem / 15px, line-height 1.85): conversation text and the composer input (composer line-height 1.65). The column is capped by the chosen conversation width (45, 54 or 68rem).
-- **Body UI** (400, 0.8125rem / 13px, line-height 1.65): most controls, settings descriptions, rail search, menus, inspector text. Secondary captions step down to 0.75rem and 0.6875rem.
-- **Label** (600, 0.6875rem, +0.09em): rail section labels ("Projeto", "Estado"). Sentence case, not uppercase.
-- **Eyebrow** (600, 0.625rem, +0.18em, `text-muted`): kicker above page titles, the welcome greeting and dialog titles. The inspector kicker is the one place that uses `text-transform: uppercase`.
+- **Dialog title** (serif 500, 1.5rem, 1.25rem on small screens, line-height 1.4): the question in interactive-question dialogs. The Aparência type preview shows a 1.6rem serif specimen. Message Markdown headings use the same serif at 500 (h1 1.65rem, h2 1.4rem, h3 1.15rem).
+- **Title** (sans 600, `--text-lg`): settings card headings. Chat header conversation title is sans 600 at `--text-md`.
+- **Body** (400, `--text-base`, line-height 1.85): conversation text and the composer input (composer line-height 1.65). The column is capped by the chosen conversation width (45, 54 or 68rem).
+- **Body UI** (400, `--text-sm`, line-height 1.65): most controls, settings descriptions, rail search, menus, command palette rows, inspector text. Secondary captions step down to `--text-xs`.
+- **Meta** (400, `--text-xs`, `text-muted`): conversation previews, header caption, toast titles, attachment chip info, runtime state badge, range ends, command palette footer, the "Ctrl K" shortcut.
+- **Label** (600, `--text-xs`, +0.09em): rail section labels ("Projeto", "Estado"). Sentence case, not uppercase. Weight and tracking separate it from meta, not size.
+- **Eyebrow** (600, `--text-xs`, +0.14em, `text-muted`): kicker above page titles, the welcome greeting and dialog titles. The inspector kicker is the one place that uses `text-transform: uppercase`.
+- **Mono** (`var(--font-mono)`): code at `--text-sm`; inspector paths, diffs, URLs and file names at `--text-xs`. There is one mono stack; nothing hard-codes its own.
 
-The in-app scale sets `html { font-size: 90% to 120% }` as a percentage, so it multiplies Windows text scaling instead of replacing it. Everything sized in rem follows it.
+The in-app scale sets `html { font-size: 90% to 120% }` as a percentage, so it multiplies Windows text scaling instead of replacing it. Every font size in every layer is in rem (or em for inline code and math), so the whole interface follows it, including the context inspector, toasts, command palette and workspace cards.
 
 ### Named Rules
 **The Address Rule.** The serif is for moments when Verna addresses Hiro or names a place (greeting, page title, dialog question, brand, message headings). Controls, data, labels and status are never set in the display face.
 
 **The No-Bold-Serif Rule.** Display type stays at 400 (500 for dialog and Markdown headings). Hierarchy in the serif comes from size and tight tracking, not weight.
 
+**The 12px Floor.** Functional text never renders below `--text-xs` at 100% scale. A smaller narrow-window variant is not a fix for a crowded header; hide the label behind its icon instead.
+
 ### Recorded drift (not fixed)
-- **px sizes don't follow the text scale.** The older layers (`workspace.css`, `workbench.css`, `interaction.css`, `context-activity.css`, `redesign.css` and parts of `style.css`) set font sizes in px. In the context inspector, files list, diffs, toasts and command palette, text from 10px to 14px ignores the 90 to 120% preference.
-- **Two mono stacks.** The inspector hard-codes `ui-monospace, Consolas, monospace` instead of `var(--font-mono)`.
 - **A font choice the UI can't reach.** `appearance.js` accepts a fourth body font, "humanist" (Candara, Calibri, Trebuchet MS), but Settings offers no option for it.
-- **Welcome prompt cards** render their container text at the browser's button default (13.33px), because `button` does not inherit font-size there. Their inner `strong` and `small` set their own sizes.
+- **Literal values survive in overridden rules.** The older layers still carry their original rules under the newer ones; they now use ramp tokens, but some are dead (overridden by `appearance.css` or `refinement.css`) and could be deleted.
 
 ## Layout
 
@@ -365,7 +415,7 @@ The Conversa / Configurações switch in the header: a 1px `border` frame with 0
 A floating `panel-float` capsule (1.15rem radius, 1px `border-strong`, resting whisper shadow) that holds, in order: the tools "+" button (opens a `panel` menu with attach, research depth, thinking level and an autonomous-mode pill toggle), the autosizing textarea (max 180px), a borderless permission-level select (`text-muted`, `danger` for full access, `accent` for read-only), quiet screen and voice icon buttons, and the round send button. While a generation is running, send is hidden and a red pill cancel button appears. Voice states recolor the mic button: recording is `danger`, hands-free listening uses an `accent` border.
 
 ### Conversation rail
-`panel` background with a hairline right border. From top to bottom: the masked logo with the serif wordmark, a `bg` project box (0.8rem radius), the primary "Nova conversa" button, search, and the conversation list. Each conversation is a 0.65rem row with a sans 500 title and a muted 0.6875rem preview. The active row gets an `accent-soft` fill, a `border-strong` outline and a 3px inset `accent` stripe on the left. The bottom of the rail holds the tools panel, settings (outlined `border`, `accent-soft` when pressed) and runtime status (an animated dot with an idle, thinking or tool state).
+`panel` background with a hairline right border. From top to bottom: the masked logo with the serif wordmark, a `bg` project box (0.8rem radius), the primary "Nova conversa" button, search, and the conversation list. Each conversation is a 0.65rem row with a sans 500 title and a muted `--text-xs` preview. The active row gets an `accent-soft` fill, a `border-strong` outline and a 3px inset `accent` stripe on the left. The bottom of the rail holds the tools panel, settings (outlined `border`, `accent-soft` when pressed) and runtime status (an animated dot with an idle, thinking or tool state).
 
 ### Messages
 - **Assistant:** no bubble. Plain text on `bg` at body size with line-height 1.85. Markdown headings in the serif, links in `accent` with a 3px underline offset, inline code on `accent-soft`, code blocks on `code-bg` (8px radius, copy button top-right), blockquotes with a 3px `accent` left rule in `text-muted`.
@@ -400,7 +450,7 @@ A right-hand panel with a 3-up segmented tab bar (`bg` frame, `accent-soft` sele
 - **Components restyled across many files.** The same selector is re-declared, with later files winning:
   - `.conv-new-btn` across 6 files (`style`, `redesign`, `appearance`, `refinement`, `hover` and the shared button rules in `workspace`).
   - `.composer` / `#composer` across 6 (`style`, `workspace`, `redesign`, `appearance`, `refinement`, `motion`).
-  - Rail width set three times (240px, then 260px, then 16rem). Brand size three times (17px, then 1.65rem, then 1.85rem). Message gap four times (24px, then 40px, then 2.5rem, then 2rem).
+  - Rail width set three times (240px, then 260px, then 16rem). Brand size three times (`--text-lg`, then 1.65rem, then 1.85rem). Message gap four times (24px, then 40px, then 2.5rem, then 2rem).
 
   To change a component, check every file in the load order. Don't trust the first rule you find.
 - **Four focus-ring definitions:**
@@ -417,7 +467,7 @@ A right-hand panel with a 3-up segmented tab bar (`bg` frame, `accent-soft` sele
 
 ### Do:
 - **Do** write every surface, text, border and accent against the semantic tokens and check the result in at least Grafite, Papel and one tinted theme (Sepia or Forest). That is the minimum check for the Token-Only Rule.
-- **Do** size type and spacing in rem on the 0.25rem rhythm (0.25, 0.5, 0.75, 1, 1.5 or 2rem), so the 90 to 120% text scale and Windows scaling apply.
+- **Do** size type from the `--text-*` ramp and spacing in rem on the 0.25rem rhythm (0.25, 0.5, 0.75, 1, 1.5 or 2rem), so the 90 to 120% text scale and Windows scaling apply.
 - **Do** keep one full-`accent` primary action per area. Use `accent-deep` for the lowered filled action and quiet or outline buttons for the rest.
 - **Do** put floating things (menus, dialogs, toasts, slide-overs) on `panel` with a `border-strong` hairline and a shadow from the Elevation vocabulary. Working surfaces stay flat.
 - **Do** use the serif only for address (greeting, page and dialog titles, brand, message headings) at weight 400 or 500 with negative tracking.
