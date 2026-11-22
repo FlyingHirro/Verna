@@ -5,7 +5,7 @@ from tools.llamacpp_backend import model_library as library,factory
 from tools.llamacpp_backend.runtime_supervisor import command
 
 def gguf(path,architecture='qwen2',thinking=True):
-    values={'general.architecture':architecture,'general.name':'Fixture','tokenizer.chat_template':'{{ enable_thinking }}' if thinking else '{{ messages }}',architecture+'.block_count':12,architecture+'.context_length':8192}
+    values={'general.architecture':architecture,'general.name':'Fixture','tokenizer.chat_template':thinking if isinstance(thinking,str) else ('{{ enable_thinking }}' if thinking else '{{ messages }}'),architecture+'.block_count':12,architecture+'.context_length':8192}
     def string(v):
         b=v.encode();return struct.pack('<Q',len(b))+b
     body=b'GGUF'+struct.pack('<IQQ',3,0,len(values))
@@ -13,6 +13,43 @@ def gguf(path,architecture='qwen2',thinking=True):
     path.write_bytes(body)
 
 class ModelLibraryTests(unittest.TestCase):
+    def test_qwen_effort_contract_reaches_ui_core_and_provider(self):
+        from App.verna_core import VernaCore, opcoes_nivel_thinking
+        from tools.llamacpp_backend.provider_client import LlamaCppClient
+        from tools.llamacpp_backend.managed_client import ManagedClient
+        template="{% if enable_thinking %}{% set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}{% if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}error{% endif %}{% endif %}"
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'qwen.gguf';gguf(p,thinking=template)
+            info=library.metadata(p)
+        self.assertEqual(info['thinking_values'],[False,'low','medium','xhigh'])
+        self.assertEqual(info['thinking_default'],'medium')
+        info['context']=8192
+        with patch.object(factory,'metadata',return_value=info):
+            options=opcoes_nivel_thinking()
+            self.assertEqual([o['value'] for o in options],['desligado','baixo','medio','muito_alto'])
+            self.assertEqual(next(o['value'] for o in options if o['default']),'medio')
+            core=VernaCore(None,persistir=False)
+            self.assertEqual(core._opcoes_thinking(),('medium',8192))
+            from App.verna_ui_bridge import Api
+            api=Api.__new__(Api)
+            api.nivel_thinking_atual='ligado';api._cores={1:core};api.conversation_id_ativa=1
+            self.assertEqual(api.obter_nivel_thinking(),'medio')
+            self.assertEqual(core.nivel_thinking,'medio')
+            runtime={**info,'aliases':['fixture'],'server_alias':'fixture','draft_tokens':0}
+            with LlamaCppClient('http://127.0.0.1',runtime) as client:
+                for level,effort in [('baixo','low'),('medio','medium'),('muito_alto','xhigh')]:
+                    core.definir_nivel_thinking(level)
+                    think,_=core._opcoes_thinking()
+                    body=client.build_request('fixture',[],think=think)
+                    self.assertEqual(body['chat_template_kwargs'],{'enable_thinking':True,'reasoning_effort':effort})
+                self.assertEqual(client.build_request('fixture',[])['chat_template_kwargs']['reasoning_effort'],'medium')
+                self.assertEqual(client.build_request('fixture',[],think=False)['chat_template_kwargs'],{'enable_thinking':False})
+                with self.assertRaises(ValueError):client.build_request('fixture',[],think='high')
+            config={'feature_smoke_verified':True,'profiles':{'production_v5':{**info,'alias':'fixture'}}}
+            shown=ManagedClient(None,config,None,10).show('fixture').model_dump()
+            self.assertIn('thinking',shown['capabilities'])
+            self.assertEqual(shown['thinking']['default'],'medium')
+
     def test_unload_releases_chat_runtime_and_keeps_selection(self):
         manager = Mock()
         config = {'selected': 'fixture'}
@@ -33,7 +70,7 @@ class ModelLibraryTests(unittest.TestCase):
     def test_core_uses_selected_context_and_supported_thinking_values(self):
         from App.verna_core import VernaCore
         core=VernaCore(None,persistir=False,nivel_thinking='alto')
-        with patch('tools.model_config.BACKEND','llamacpp'),patch.object(factory,'metadata',return_value={'context':8192,'thinking_values':[False]}):
+        with patch.object(factory,'metadata',return_value={'context':8192,'thinking_values':[False]}):
             self.assertEqual(core._opcoes_thinking(),(False,8192))
 
     def test_metadata_discovers_family_layers_context_and_thinking(self):
@@ -63,7 +100,7 @@ class ModelLibraryTests(unittest.TestCase):
     def test_selection_failure_keeps_configuration_and_releases_runtime(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);p=root/'new.gguf';gguf(p)
-            config={'profiles':{'production_v5':{'model':str(root/'old.gguf')}},'embedding':{'model':str(root/'encoder.gguf')},'runtime_logs_root':str(root)}
+            config={'host':'127.0.0.1','port':18547,'profiles':{'production_v5':{'model':str(root/'old.gguf')}},'embedding':{'model':str(root/'encoder.gguf')},'runtime_logs_root':str(root)}
             manager=Mock();manager.lease.side_effect=RuntimeError('Unsupported architecture')
             with patch.object(factory,'_config',config),patch.object(factory,'_manager',None),patch.object(factory,'_clients',[]),patch.object(factory,'WindowsRuntimeDriver'),patch.object(factory,'RuntimeSupervisor',return_value=manager):
                 with self.assertRaises(RuntimeError):factory.select_model(str(p))

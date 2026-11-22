@@ -1,9 +1,10 @@
 """Bounded GGUF discovery; weights stay on disk and templates are never executed here."""
-import hashlib,json,os,struct
+import ast,hashlib,json,os,re,struct
 from pathlib import Path
+from .settings import chat_profile
 
 _TYPES={0:'B',1:'b',2:'H',3:'h',4:'I',5:'i',6:'f',7:'?',10:'Q',11:'q',12:'d'}
-def metadata(path):
+def read_metadata(path):
     with Path(path).open('rb') as f:
         size=Path(path).stat().st_size
         def take(n):
@@ -33,26 +34,49 @@ def metadata(path):
         data={}
         for _ in range(count):
             key=string();kind=number('I')
-            keep=(key.startswith('general.') or key.endswith(('.block_count','.context_length','.pooling_type')) or key=='tokenizer.chat_template')
+            keep=(key.startswith('general.') or key.endswith(('.block_count','.context_length','.pooling_type','.nextn_predict_layers')) or key=='tokenizer.chat_template')
             result=value(kind,keep)
             if keep:data[key]=result
+    return data
+
+def metadata(path):
+    data=read_metadata(path)
     architecture=data.get('general.architecture','unknown');template=data.get('tokenizer.chat_template') or ''
-    thinking=[False,True] if 'enable_thinking' in template else ([True] if '<think>' in template or 'thinking' in template.lower() else [False])
-    quantization={0:'F32',1:'F16',2:'Q4_0',3:'Q4_1',7:'Q8_0',8:'Q5_0',9:'Q5_1',10:'Q2_K',11:'Q3_K_S',12:'Q3_K_M',13:'Q3_K_L',14:'Q4_K_S',15:'Q4_K_M',16:'Q5_K_S',17:'Q5_K_M',18:'Q6_K'}.get(data.get('general.file_type'))
+    toggle='enable_thinking' in template
+    thinking=[False,True] if toggle else ([True] if '<think>' in template or 'thinking' in template.lower() else [False])
+    if 'reasoning_effort' in template:
+        # Read the template's declared contract; Qwen variants differ (high vs xhigh).
+        match=re.search(r'\b(?:resolved_)?reasoning_effort\s+(?:not\s+)?in\s*(\([^()]+\)|\[[^\[\]]+\])',template)
+        levels=[]
+        if match:
+            try:
+                declared=ast.literal_eval(match.group(1))
+                levels=[level for level in ('low','medium','high','xhigh','max') if level in declared]
+            except (ValueError,SyntaxError,TypeError):pass
+        if levels:thinking=([False] if toggle else [])+levels
+    default='medium' if 'medium' in thinking else (True if True in thinking else thinking[-1])
+    quantization={0:'F32',1:'F16',2:'Q4_0',3:'Q4_1',7:'Q8_0',8:'Q5_0',9:'Q5_1',10:'Q2_K',11:'Q3_K_S',12:'Q3_K_M',13:'Q3_K_L',14:'Q4_K_S',15:'Q4_K_M',16:'Q5_K_S',17:'Q5_K_M',18:'Q6_K',19:'IQ2_XXS',20:'IQ2_XS',21:'Q2_K_S',22:'IQ3_XS',23:'IQ3_XXS',24:'IQ1_S',25:'IQ4_NL',26:'IQ3_S',27:'IQ3_M',28:'IQ2_S',29:'IQ2_M',30:'IQ4_XS',31:'IQ1_M',32:'BF16',36:'TQ1_0',37:'TQ2_0',38:'MXFP4_MOE',39:'NVFP4',40:'Q1_0',41:'Q2_0',42:'F8_E4M3'}.get(data.get('general.file_type'))
     return {'architecture':architecture,'layers':data.get(architecture+'.block_count'), 'quantization':quantization,
-            'context':data.get(architecture+'.context_length',32768),'name':data.get('general.name',Path(path).stem),
-            'template':bool(template),'thinking_values':thinking,'thinking_source':'chat_template',
+            'context':data.get(architecture+'.context_length',76880),'name':data.get('general.name',Path(path).stem),
+            'template':bool(template),'thinking_values':thinking,'thinking_default':default,'thinking_toggle':toggle,'thinking_source':'chat_template',
+            'mtp_layers':data.get(architecture+'.nextn_predict_layers',0),
             'kind':'embedding' if 'embed' in architecture or architecture+'.pooling_type' in data else ('projector' if architecture=='clip' else 'chat')}
 
 def catalog(config):
-    root=Path(config.get('models_directory') or Path(config['profiles']['production_v5']['model']).parent).resolve()
-    selected=str(Path(config['profiles']['production_v5']['model']).resolve())
+    model = chat_profile(config).get('model')
+    directory = config.get('models_directory') or (Path(model).parent if model else None)
+    if directory is None:
+        return {'directory': '', 'models': [], 'errors': []}
+    root = Path(directory).resolve()
+    selected = str(Path(model).resolve()) if model else None
     excluded={str(Path(config[k]).resolve()) for k in ('draft','projector') if config.get(k)}
-    excluded.add(str(Path(config['embedding']['model']).resolve()))
+    if config.get('embedding',{}).get('model'):excluded.add(str(Path(config['embedding']['model']).resolve()))
     items=[];errors=[]
-    for index,path in enumerate(sorted(root.rglob('*.gguf'))):
+    paths=set(root.rglob('*.gguf'))
+    if selected and Path(selected).is_file():paths.add(Path(selected))
+    for index,path in enumerate(sorted(paths)):
         if index>=256:break
-        if str(path.resolve()) in excluded or not path.resolve().is_relative_to(root):continue
+        if str(path.resolve()) in excluded or (str(path.resolve())!=selected and not path.resolve().is_relative_to(root)):continue
         try:
             info=metadata(path)
             if info['kind']!='chat' or not info['template']:continue
@@ -65,4 +89,4 @@ def profile(config,path):
     item=next((m for m in catalog(config)['models'] if m['path']==str(resolved)),None)
     if item is None:raise ValueError('Escolha um GGUF de chat válido da pasta de modelos.')
     with resolved.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
-    return {**item,'model':str(resolved),'model_sha256':digest,'alias':resolved.stem,'experimental':False}
+    return {k:v for k,v in {**item,'model':str(resolved),'model_sha256':digest,'alias':resolved.stem}.items() if k not in ('selected','path')}

@@ -1,4 +1,9 @@
 import unittest
+import json
+import sqlite3
+import tempfile
+from pathlib import Path
+from contextlib import closing
 from unittest.mock import Mock,patch
 from tools.llamacpp_backend.openai_stream import verna_chunks
 from tools.llamacpp_backend.provider_client import normalize_complete
@@ -6,6 +11,19 @@ from tools.inference_metrics import runtime_snapshot
 from tools.llamacpp_backend import factory
 
 class InferenceMetricsTests(unittest.TestCase):
+    def test_legacy_telemetry_is_copied_to_the_inference_store_without_losing_history(self):
+        from tools import inference_telemetry as telemetry
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);legacy=root/'ollama-requests.sqlite3'
+            with closing(sqlite3.connect(legacy)) as db, db:
+                db.execute('CREATE TABLE requests(id INTEGER PRIMARY KEY,request_id TEXT,metadata TEXT NOT NULL)')
+                db.execute('INSERT INTO requests VALUES (1,?,?)',('old',json.dumps({'request_id':'old','status':'ok'})))
+            with patch.object(telemetry,'DB_PATH',root/'inference-requests.sqlite3'):
+                self.assertEqual(telemetry.recent()[0]['request_id'],'old')
+                telemetry.record({'request_id':'new','status':'ok'})
+                self.assertEqual([r['request_id'] for r in telemetry.recent()],['new','old'])
+            with closing(sqlite3.connect(legacy)) as db:self.assertEqual(db.execute('SELECT count(*) FROM requests').fetchone()[0],1)
+
     def test_stream_keeps_server_timings_on_usage_only_event(self):
         events=[{'choices':[{'delta':{'content':'ok'},'finish_reason':'stop'}]},
                 {'choices':[],'usage':{'prompt_tokens':10,'completion_tokens':20},'timings':{'prompt_ms':250,'predicted_ms':800}}]

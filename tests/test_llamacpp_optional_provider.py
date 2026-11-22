@@ -3,48 +3,19 @@ import contextlib
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import Mock, patch
 import httpx
 from App.verna_core import VernaCore,opcoes_nivel_thinking
-from tools import ollama_support
+from tools import inference_support
 from tools.llamacpp_backend.provider_client import ResponseView
 
 class ProviderIntegrationTests(unittest.TestCase):
-    def test_default_client_imports_and_constructs_without_ollama_sdk(self):
-        env = dict(os.environ, VERNA_BACKEND='llamacpp')
-        source = """import sys
-sys.modules['ollama'] = None
-from unittest.mock import patch, Mock
-from tools import ollama_support
-from App.verna_core import VernaCore
-with patch('tools.llamacpp_backend.factory.create_client', return_value=Mock()) as factory:
-    client = ollama_support.ollama_client()
-    assert factory.call_args.args[0] is None
-assert ollama_support.Client is None
-"""
-        subprocess.run([sys.executable, '-c', source],env=env,capture_output=True,text=True,check=True)
-
-    def test_llamacpp_is_default_without_environment_override(self):
-        env = dict(os.environ)
-        env.pop('VERNA_BACKEND', None)
-        result = subprocess.run([sys.executable, '-c', 'from tools.model_config import BACKEND; print(BACKEND)'],
-                                capture_output=True, text=True, env=env, check=True)
-        self.assertEqual(result.stdout.strip(), 'llamacpp')
-
-    def test_legacy_factory_remains_available_by_override(self):
-        with patch.object(ollama_support,'BACKEND','ollama'),patch.object(ollama_support,'Client') as original,patch('tools.llamacpp_backend.factory.create_client') as alternative:
-            wrapper=ollama_support.ollama_client(timeout=5)
-            self.assertIs(wrapper.client,original.return_value);alternative.assert_not_called()
-    def test_llamacpp_factory_never_constructs_ollama_client(self):
-        with patch.object(ollama_support,'BACKEND','llamacpp'),patch.object(ollama_support,'Client') as original,patch('tools.llamacpp_backend.factory.create_client',return_value=Mock()) as alternative:
-            wrapper=ollama_support.ollama_client(timeout=5)
-            self.assertIs(wrapper.client,alternative.return_value)
-            self.assertIsNone(alternative.call_args.args[0])
-            original.assert_not_called()
+    def test_client_routes_to_the_managed_llamacpp_factory(self):
+        with patch('tools.llamacpp_backend.factory.create_client', return_value=Mock()) as factory:
+            wrapper = inference_support.inference_client(timeout=5)
+            self.assertIs(wrapper.client, factory.return_value)
 
     def test_project_configuration_is_loaded_without_environment_setup(self):
         from tools.llamacpp_backend import factory
@@ -56,7 +27,10 @@ assert ollama_support.Client is None
             (root / '.runtime/llamacpp.json').write_text(json.dumps(config), encoding='utf-8')
             with patch.dict(os.environ, {'VERNA_LLAMACPP_CONFIG':''}), patch.object(factory, '_config', None), \
                  patch.object(factory, '__file__', str(root / 'tools/llamacpp_backend/factory.py')):
-                self.assertEqual(factory.configuration(), config)
+                loaded=factory.configuration()
+                self.assertEqual(loaded['profiles']['chat'],config['profiles']['production_v5'])
+                self.assertTrue((root/'config/llamacpp.json').is_file())
+                self.assertNotIn('feature_smoke_verified',loaded)
 
     def test_retired_raw_transport_is_rejected(self):
         from tools.llamacpp_backend.factory import transport
@@ -72,8 +46,6 @@ assert ollama_support.Client is None
         supervisor.lease.side_effect = lambda *args: contextlib.nullcontext(descriptor)
         encoder = Mock()
         encoder.lease.side_effect = lambda *args: contextlib.nullcontext(descriptor)
-        legacy = MagicMock()
-        legacy.embed.return_value = ResponseView({'embeddings':[[0.1, 0.2]]})
         requests, records = [], []
         call = {'index':0, 'id':'stable-call', 'function':{'name':'inspect_artifact', 'arguments':'{"artifact_id":"CANARY-731"}'}}
         def handler(request):
@@ -85,12 +57,12 @@ assert ollama_support.Client is None
                 {'choices':[{'delta':{'tool_calls':[call]}, 'finish_reason':'tool_calls'}]},
                 {'choices':[], 'usage':{'prompt_tokens':10, 'completion_tokens':20}}]
             return httpx.Response(200, text=''.join('data: '+json.dumps(e)+'\n\n' for e in events)+'data: [DONE]\n\n')
-        def create_client(original, timeout, client_kwargs):
-            return ManagedClient(supervisor, {'embedding':{'alias':'encoder'},'draft':'fixture'}, None, timeout, client_kwargs)
-        with patch.object(ollama_support, 'BACKEND', 'llamacpp'), patch.object(factory, 'create_client', side_effect=create_client), \
-             patch.object(ollama_support.ollama_telemetry, 'record', side_effect=records.append), \
+        def create_client(timeout, client_kwargs):
+            return ManagedClient(supervisor, {'embedding':{'alias':'encoder'},'draft':'fixture'}, timeout, client_kwargs)
+        with patch.object(factory, 'create_client', side_effect=create_client), \
+             patch.object(inference_support.inference_telemetry, 'record', side_effect=records.append), \
              patch.object(factory,'embedding_supervisor',return_value=encoder):
-            with ollama_support.ollama_client(transport=httpx.MockTransport(handler)) as client:
+            with inference_support.inference_client(transport=httpx.MockTransport(handler)) as client:
                 chunks = list(client.chat(model='fixture', messages=[{'role':'user','content':'Inspect'}],
                                           stream=True, think=True, options={'num_ctx':131072,'draft_num_predict':2}))
                 self.assertEqual(client.embed(model='encoder', input='text').model_dump()['embeddings'], [[0.1,0.2]])
@@ -99,10 +71,8 @@ assert ollama_support.Client is None
         self.assertTrue(requests[0]['chat_template_kwargs']['enable_thinking'])
         self.assertEqual((records[0]['backend'], records[0]['status'], records[0]['eval_count']), ('llamacpp','ok',20))
         self.assertEqual(records[1]['backend'], 'llamacpp')
-        legacy.chat.assert_not_called()
-        legacy.embed.assert_not_called()
     def test_ui_lists_only_verified_boolean_thinking(self):
-        with patch.object(ollama_support,'BACKEND','llamacpp'),patch('tools.llamacpp_backend.factory.metadata',return_value={'thinking_values':[False,True]}):
+        with patch('tools.llamacpp_backend.factory.metadata',return_value={'thinking_values':[False,True]}):
             self.assertEqual({v['value'] for v in opcoes_nivel_thinking()},{'ligado','desligado'})
     def test_stream_keeps_tool_identity_and_separate_thinking(self):
         core=VernaCore(None,persistir=False);thoughts=[];core._on_pensamento=thoughts.append

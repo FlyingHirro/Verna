@@ -28,15 +28,17 @@ $total = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-
 def runtime_snapshot():
     from tools.llamacpp_backend import factory
     config = factory.configuration()
-    profile = config['profiles']['production_v5']
-    result = {'context_window':config['default_context'], 'loaded':False,
-              'quantization':profile.get('quantization')}
+    from tools.llamacpp_backend.settings import chat_profile, context_window
+    profile = chat_profile(config)
+    result = {'context_window':context_window(config), 'loaded':False,
+              'quantization':profile.get('quantization'), 'draft_tokens':config.get('default_draft',0)}
     with factory._lock:
         manager = factory._manager
         if manager is not None and manager.current is not None:
             runtime=manager.current
             result['loaded']=manager.key is not None and manager.driver.alive(runtime)
             if result['loaded']:
+                result['draft_tokens']=runtime['key'][1]
                 props=getattr(manager.driver,'props',{})
                 result['context_window']=props.get('default_generation_settings',{}).get('n_ctx',runtime['key'][0])
                 result['quantization']=props.get('model_ftype') or result['quantization']

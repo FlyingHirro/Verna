@@ -1,22 +1,37 @@
-"""One owned serial GPU runtime; exact application profiles, no request retry."""
+"""Own and serialize local inference processes; never replay a failed request."""
 import copy,ctypes,hashlib,json,os,re,socket,subprocess,threading,time,uuid,urllib.request
 from contextlib import contextmanager
 from pathlib import Path
+from .settings import chat_profile, draft_mode, RUNTIME_DEFAULTS
 
-REQUIRED_PROFILES={(131072,2),(131072,0),(32768,2),(32768,0),(16384,3),(32768,3),(32468,3),(2048,0)}
 
-def command(config,profile):
-    """Build the owned chat runner command without the retired migration CLI."""
+class RuntimeLoadError(ValueError):
+    """A load failure with the runner diagnostic and log location."""
+
+def command(config,profile=None):
+    """Build a command from settings and model capabilities."""
     if config['host']!='127.0.0.1':raise ValueError('Localhost binding required')
-    p=config['profiles'][profile]
+    p=config['profiles'][profile] if profile else chat_profile(config)
+    runtime={**RUNTIME_DEFAULTS,**config.get('runtime',{})}
     args=[config['executable'],'--model',p['model'],'--alias',p['alias'],'--host',config['host'],'--port',str(config['port']),
-          '--no-webui','--offline','-c',str(p.get('runtime_context',32468)),'-np','1','--log-verbosity','4','--jinja',
-          '--flash-attn','auto','-b','1024','-ub','1024','--context-shift','--keep','4']
+          '--no-webui','--offline','-c',str(p.get('runtime_context',config.get('default_context',32768))),'-np','1','--log-verbosity','2','--jinja',
+          '--reasoning-format','deepseek','--flash-attn',runtime['flash_attention'],
+          '-b',str(runtime['batch_size']),'-ub',str(runtime['ubatch_size']),
+          '-ngl',str(runtime['gpu_layers']),'--cache-type-k',runtime['cache_type_k'],'--cache-type-v',runtime['cache_type_v']]
+    if config.get('runtime_device'):
+        args += ['--device', config['runtime_device']]
+    if runtime['inkling2_cpu_non_loop_experts'] and p.get('architecture') == 'inkling2_loop':
+        # Keep the repeated blocks (6–17) on the GPU. CPU placement of their
+        # experts can corrupt long-prompt inference in llama.cpp (#32755).
+        args += ['--override-tensor', r'blk\.([0-5]|1[8-9]|2[0-3])\.ffn_.*_exps=CPU']
+    if runtime['threads']:args+=['--threads',str(runtime['threads'])]
     if config.get('projector'):args+=['--mmproj',config['projector']]
-    draft=p.get('runtime_draft',3)
+    draft=p.get('runtime_draft',config.get('default_draft',0))
     if type(draft) is not int or draft<0:raise ValueError('Invalid draft count')
     if draft:
-        args+=['--spec-type','draft-mtp','--spec-draft-n-max',str(draft),'--spec-draft-backend-sampling','--spec-draft-model',config['draft']]
+        mode=draft_mode(config,draft)
+        args+=['--spec-type','draft-mtp' if mode=='mtp' else 'draft-simple','--spec-draft-n-max',str(draft)]
+        if config.get('draft'):args+=['--spec-draft-model',config['draft']]
     else:args+=['--spec-type','none']
     if p.get('adapter'):args+=['--lora',p['adapter']]
     return args
@@ -31,19 +46,19 @@ class RuntimeSupervisor:
         while not self.lock.acquire(timeout=.05):check()
         try:
             check()
-            if self.fault:raise RuntimeError('Supervisor is faulted; no automatic retry: '+self.fault)
             if self.current is not None and not self.driver.alive(self.current):
-                self.fault='Owned runtime exited unexpectedly';raise RuntimeError(self.fault)
+                self.driver.stop(self.current);self.current=None;self.key=None
             if self.current is not None and self.key!=key:
                 self.driver.stop(self.current);self.current=None;self.key=None
             if self.current is None:
                 if self.guard is None:self.guard=self.driver.acquire_guard(check)
                 try:
                     check();self.current=self.driver.start(key,check)
-                    self.driver.wait_ready(self.current,check);check();self.key=key
+                    self.driver.wait_ready(self.current,check);check();self.key=key;self.fault=None
                 except BaseException as exc:
                     if self.current is not None:self.driver.stop(self.current)
                     self.current=None;self.key=None;self.fault=f'{type(exc).__name__}: {exc}'
+                    if self.guard is not None:self.driver.release_guard(self.guard);self.guard=None
                     raise
             yield self.driver.descriptor(self.current)
         finally:self.lock.release()
@@ -52,7 +67,7 @@ class RuntimeSupervisor:
             try:
                 if self.current is not None:self.driver.stop(self.current)
             finally:
-                self.current=None;self.key=None
+                self.current=None;self.key=None;self.fault=None
                 if self.guard is not None:self.driver.release_guard(self.guard);self.guard=None
 
 class WindowsJob:
@@ -103,20 +118,28 @@ class WindowsRuntimeDriver:
         if digest.hexdigest()!=expected:raise ValueError('Runtime source hash mismatch: '+str(path))
         self.verified[stamp]=expected
     def start(self,key,check):
-        context,draft=key;c=self.config;p=c['profiles']['production_v5']
-        if p.get('experimental') or p.get('adapter'):raise ValueError('Supervisor supports baseline V5 only at this stage')
+        context,draft=key;c=self.config;p=chat_profile(c)
         for name in ('executable','backend'):
             self.verify(c[name],c[name+'_sha256'],check)
         self.verify(p['model'],p['model_sha256'],check)
         for name in ('projector','draft'):
-            if c.get(name):self.verify(c[name],c[name+'_sha256'],check)
+            if c.get(name) and (name!='draft' or draft):self.verify(c[name],c[name+'_sha256'],check)
         check()
         with socket.socket() as sock:sock.bind((c['host'],c['port']))
-        configured=copy.deepcopy(c);configured['profiles']['production_v5'].update(runtime_context=context,runtime_draft=draft)
-        args=command(configured,'production_v5');folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
+        configured=copy.deepcopy(c);chat_profile(configured).update(runtime_context=context,runtime_draft=draft)
+        args=command(configured);folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
+        if p.get('architecture')=='gemma4':
+            from .model_library import read_metadata
+            from .chat_templates import gemma_thinking_template
+            template=read_metadata(p['model']).get('tokenizer.chat_template','')
+            fixed=gemma_thinking_template(template)
+            if fixed!=template:
+                path=folder/'chat-template.jinja';path.write_text(fixed,encoding='utf-8')
+                args+=['--chat-template-file',str(path)]
         (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
         backend=Path(c['backend']);env=os.environ.copy();env['GGML_BACKEND_PATH']=str(backend)
-        env['PATH']=str(backend.parent.parent)+os.pathsep+str(backend.parent)+os.pathsep+env.get('PATH','')
+        library_dirs = [backend.parent.parent, backend.parent, *c.get('runtime_library_dirs', ())]
+        env['PATH'] = os.pathsep.join([*(str(path) for path in library_dirs), env.get('PATH', '')])
         startup=subprocess.STARTUPINFO();startup.dwFlags|=subprocess.STARTF_USESHOWWINDOW;startup.wShowWindow=0
         process=None
         try:
@@ -129,35 +152,41 @@ class WindowsRuntimeDriver:
     def alive(self,runtime):return runtime['process'].poll() is None
     def get(self,path):
         with urllib.request.urlopen(f'http://127.0.0.1:{self.config["port"]}'+path,timeout=2) as response:return json.load(response)
+    def load_error(self,runtime,message):
+        path=runtime['folder']/'runner.log'
+        try:
+            with path.open('rb') as stream:
+                stream.seek(max(0,path.stat().st_size-12000))
+                tail=stream.read().decode('utf-8',errors='replace')
+            errors=[line.strip() for line in tail.splitlines() if re.search(r'\bE\b|error|failed|invalid|unsupported|not support',line,re.I)]
+            detail='\n'.join((errors or tail.splitlines())[-6:])[-2400:]
+        except OSError:detail=''
+        return RuntimeLoadError(f'{message}\n{detail}\nLog: {path}')
+
     def wait_ready(self,runtime,check):
         deadline=time.monotonic()+240
         while time.monotonic()<deadline:
             check()
-            if not self.alive(runtime):raise RuntimeError('Owned runner exited during load')
+            if not self.alive(runtime):raise self.load_error(runtime,'llama.cpp encerrou ao carregar o modelo.')
             try:
                 if self.get('/health').get('status')=='ok':break
             except urllib.error.URLError:pass
             time.sleep(.1)
-        else:raise TimeoutError('Owned runner health timeout')
-        props=self.get('/props');expected=self.config['profiles']['production_v5']['alias']
+        else:raise self.load_error(runtime,'llama.cpp excedeu o tempo de carregamento.')
+        props=self.get('/props');expected=chat_profile(self.config)['alias']
         if props.get('model_alias')!=expected:raise ValueError('Runtime model identity mismatch')
-        # Pinned llama-context.cpp f174553e1 pads allocation to 256 tokens.
-        # Keep the requested logical profile; accept only its exact padded size.
         requested=runtime['key'][0];allocated=((requested+255)//256)*256
         (runtime['folder']/'props.json').write_text(json.dumps(props,indent=2))
         if props.get('default_generation_settings',{}).get('n_ctx')!=allocated:raise ValueError('Runtime reported a different context allocation')
-        text=(runtime['folder']/'runner.log').read_text(encoding='utf-8')
-        if not re.search(r'n_ctx\s*=\s*'+str(allocated)+r'\b',text):raise ValueError('Actual context allocation not preserved')
-        # Layer counts and GPU placement vary by architecture and available VRAM.
         self.props=props
-        (runtime['folder']/'context-allocation.json').write_text(json.dumps({'requested_context':requested,'allocated_context':allocated,'padding_multiple':256,'source_revision':'f174553e1'},indent=2))
+        (runtime['folder']/'context-allocation.json').write_text(json.dumps({'requested_context':requested,'allocated_context':allocated,'padding_multiple':256},indent=2))
     def descriptor(self,runtime):
-        alias=self.config['profiles']['production_v5']['alias']
-        p=self.config['profiles']['production_v5'];caps=getattr(self,'props',{}).get('chat_template_caps') or {}
+        p=chat_profile(self.config);alias=p['alias'];caps=getattr(self,'props',{}).get('chat_template_caps') or {}
         return {'url':f'http://127.0.0.1:{self.config["port"]}','context':runtime['key'][0],'draft_tokens':runtime['key'][1],
-                'aliases':[alias,alias+':latest'],'server_alias':alias,'thinking_default':True in p.get('thinking_values',[False,True]),
-                'thinking_verified':caps.get('supports_thinking',True in p.get('thinking_values',[False,True])),
-                'thinking_toggle':len(p.get('thinking_values',[False,True]))>1,
+                'aliases':[alias,alias+':latest'],'server_alias':alias,'thinking_default':p.get('thinking_default',True in p.get('thinking_values',[False,True])),
+                'thinking_values':p.get('thinking_values',[False,True]),
+                'thinking_verified':caps.get('supports_thinking',any(p.get('thinking_values',[False,True]))),
+                'thinking_toggle':p.get('thinking_toggle',len(p.get('thinking_values',[False,True]))>1),
                 'vision_verified':bool(self.config.get('projector')),'family':p.get('architecture','unknown'),
                 'system':self.config.get('system',''),
                 'runner_pid':runtime['process'].pid,'run_folder':str(runtime['folder'])}
@@ -187,7 +216,7 @@ class EmbeddingRuntimeDriver(WindowsRuntimeDriver):
               '-b',str(e.get('context',2048)),'-ub',str(e.get('context',2048)),'-np','1']
         folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
         (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
-        env=os.environ.copy();env['GGML_BACKEND_PATH']=str(Path(c['executable']).parent)
+        env=os.environ.copy();env.pop('GGML_BACKEND_PATH',None)
         env['PATH']=str(Path(c['executable']).parent)+os.pathsep+env.get('PATH','')
         process=None
         try:
@@ -204,7 +233,7 @@ class EmbeddingRuntimeDriver(WindowsRuntimeDriver):
         deadline=time.monotonic()+60
         while time.monotonic()<deadline:
             check()
-            if not self.alive(runtime):raise RuntimeError('Embedding runner exited; inspect '+str(runtime['folder']))
+            if not self.alive(runtime):raise self.load_error(runtime,'O servidor de embeddings encerrou ao carregar.')
             try:
                 if self.get('/health').get('status')=='ok':
                     if self.get('/props').get('model_alias')!=self.config['embedding']['alias']:
@@ -212,6 +241,6 @@ class EmbeddingRuntimeDriver(WindowsRuntimeDriver):
                     return
             except urllib.error.URLError:pass
             time.sleep(.1)
-        raise TimeoutError('Embedding runner health timeout')
+        raise self.load_error(runtime,'O servidor de embeddings excedeu o tempo de carregamento.')
     def descriptor(self,runtime):
         return {'url':f'http://127.0.0.1:{self.config["embedding"]["port"]}'}

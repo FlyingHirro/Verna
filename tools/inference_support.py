@@ -4,54 +4,19 @@ import threading
 import time
 import uuid
 import json
-from functools import lru_cache
-try:
-    from ollama import Client, ResponseError
-except ImportError:
-    Client = None
-    class ResponseError(Exception):
-        def __init__(self, error, status_code=-1):
-            super().__init__(error)
-            self.error, self.status_code = error, status_code
 
-from tools.toolkit_support import OLLAMA_BASE
-from tools.model_config import BACKEND
-from tools import execution_control as execution, ollama_telemetry, inference_queue
+from tools import execution_control as execution, inference_telemetry, inference_queue
 
-OLLAMA_ERRORS = (ResponseError, httpx.HTTPError, ConnectionError, ValueError)
+INFERENCE_ERRORS = (httpx.HTTPError, ConnectionError, ValueError)
 
 
-@lru_cache(maxsize=16)
-def json_transport_needs_thinking(model):
-    """Gemma 4 emits channel tokens even with think=False, corrupting JSON.
-
-    Enabling its thinking parser can keep the JSON grammar out of the thought
-    channel, but the final envelope must still be validated. Inspect the family,
-    not a user-chosen model/alias name.
-    """
-    try:
-        with ollama_client(timeout=5) as client:
-            info = client.show(model).model_dump(exclude_none=True)
-    except OLLAMA_ERRORS:
-        # Metadata is optional; an unavailable /show must not prevent /chat.
-        return False
-    details = info.get('details') or {}
-    return (details.get('family') == 'gemma4'
-            and 'thinking' in (info.get('capabilities') or []))
-
-
-def ollama_client(timeout=120, connect_timeout=10, queue_priority=0, **kwargs):
+def inference_client(timeout=120, connect_timeout=10, queue_priority=0, **kwargs):
     """Create a scoped client; callers close it with a with statement."""
     control = execution.ExecutionControl(timeout=timeout, parent=execution.current())
     remaining = control.remaining(timeout)
     request_timeout = httpx.Timeout(remaining, connect=min(connect_timeout, remaining))
-    if BACKEND == "llamacpp":
-        from tools.llamacpp_backend.factory import create_client
-        client = create_client(None, timeout=request_timeout, client_kwargs=kwargs)
-    else:
-        if Client is None:
-            raise ValueError('The optional Ollama backend requires pip install ollama.')
-        client = Client(host=OLLAMA_BASE, timeout=request_timeout, **kwargs)
+    from tools.llamacpp_backend.factory import create_client
+    client = create_client(timeout=request_timeout, client_kwargs=kwargs)
     return MeasuredClient(client, control, queue_priority=queue_priority)
 
 
@@ -70,7 +35,7 @@ class MeasuredClient:
                 except execution.OperationStopped:
                     self.client._client.close()
                     return
-        self.monitor = threading.Thread(target=monitor, daemon=True, name='verna-ollama-deadline')
+        self.monitor = threading.Thread(target=monitor, daemon=True, name='verna-inference-deadline')
         self.monitor.start()
         return self
 
@@ -84,12 +49,13 @@ class MeasuredClient:
         if name not in {'chat', 'embed', 'show', 'generate'}:
             return target
         def request(*args, **kwargs):
-            entry = {'request_id': uuid.uuid4().hex, 'backend': BACKEND,
+            entry = {'request_id': uuid.uuid4().hex, 'backend': 'llamacpp',
                      'method': name, 'model': kwargs.get('model') or (args[0] if args else None),
                      'started': time.time(), 'status': 'running', 'stream': bool(kwargs.get('stream'))}
             configured=getattr(self.client,'config',{})
             if name=='chat' and isinstance(configured,dict):
-                entry['model']=configured.get('profiles',{}).get('production_v5',{}).get('alias',entry['model'])
+                from tools.llamacpp_backend.settings import chat_profile
+                entry['model']=chat_profile(configured).get('alias',entry['model'])
             owner = execution.current()
             entry.update(getattr(owner, 'info', {}))
             entry['request_id'] = getattr(owner, 'request_id', None) or entry['request_id']
@@ -106,7 +72,7 @@ class MeasuredClient:
             started = time.monotonic()
             def observe(response):
                 body = response.model_dump(exclude_none=True)
-                for key in ('done_reason', 'total_duration', 'load_duration', 'prompt_eval_duration', 'eval_duration', 'prompt_eval_count', 'eval_count', 'context_window'):
+                for key in ('done_reason', 'total_duration', 'load_duration', 'prompt_eval_duration', 'eval_duration', 'prompt_eval_count', 'eval_count', 'context_window', 'prompt_cached_tokens', 'prompt_processed_tokens'):
                     if key in body:
                         entry[key] = body[key]
                 msg = body.get('message') or {}
@@ -127,7 +93,7 @@ class MeasuredClient:
                 entry['duration_ms'] = round((time.monotonic() - started) * 1000, 2)
                 if entry.get('eval_duration', 0) > 0 and 'eval_count' in entry:
                     entry['tokens_per_second'] = entry['eval_count'] * 1e9 / entry['eval_duration']
-                ollama_telemetry.record(entry)
+                inference_telemetry.record(entry)
             if kwargs.get('stream'):
                 def iterate():
                     stream = None
@@ -176,11 +142,12 @@ class MeasuredClient:
 
 
 def backend_thinking_options(model):
-    if BACKEND != "llamacpp":
-        return None
     from tools.llamacpp_backend.factory import metadata
-    values = metadata(model)["thinking_values"]
-    labels = {False: {"value": "desligado", "label": "Desligado"}, True: {"value": "ligado", "label": "Ligado (padrão)"}}
-    return [labels[value] for value in values if type(value) is bool]
-
-
+    info = metadata(model)
+    values = info['thinking_values']
+    default = info.get('thinking_default', True)
+    labels = {False: ('desligado', 'Desligado'), True: ('ligado', 'Ligado'),
+              'low': ('baixo', 'Baixo'), 'medium': ('medio', 'Médio'),
+              'high': ('alto', 'Alto'), 'xhigh': ('muito_alto', 'Muito alto'), 'max': ('maximo', 'Máximo')}
+    return [{'value': labels[value][0], 'label': labels[value][1] + (' (padrão)' if value == default else ''),
+             'default': value == default} for value in values if value in labels]

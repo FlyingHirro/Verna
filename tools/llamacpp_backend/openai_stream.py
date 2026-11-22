@@ -1,7 +1,21 @@
 """Strict OpenAI SSE normalization for Verna; no tool dispatch or network calls."""
 import base64,copy,json
+import httpx
 
 class StreamProtocolError(ValueError):pass
+
+def raise_http_error(response):
+    """Include the local server's actual diagnostic instead of only HTTP 400."""
+    if response.is_error:
+        response.read()
+        try:
+            body=response.json()
+            detail=body.get('error',body.get('message',body))
+            if isinstance(detail,dict):detail=detail.get('message',detail)
+        except (ValueError,TypeError,AttributeError):detail=response.text
+        raise httpx.HTTPStatusError(f'llama.cpp HTTP {response.status_code}: {str(detail)[:2400]}',
+                                   request=response.request,response=response)
+    response.raise_for_status()
 
 def timing_metadata(body):
     timings = body.get('timings') or {}
@@ -10,6 +24,13 @@ def timing_metadata(body):
         value = timings.get(source)
         if isinstance(value, (int, float)) and value >= 0:
             result[target] = round(value * 1_000_000)
+    for source, target in [('cache_n', 'prompt_cached_tokens'), ('prompt_n', 'prompt_processed_tokens')]:
+        value = timings.get(source)
+        if type(value) is int and value >= 0:
+            result[target] = value
+    cached = ((body.get('usage') or {}).get('prompt_tokens_details') or {}).get('cached_tokens')
+    if 'prompt_cached_tokens' not in result and type(cached) is int and cached >= 0:
+        result['prompt_cached_tokens'] = cached
     return result
 
 def messages_to_openai(messages):
@@ -123,6 +144,6 @@ def verna_chunks(events,model):
 def normalized_http_stream(response,model):
     """Closing generator/cancellation closes the underlying response promptly."""
     try:
-        response.raise_for_status()
+        raise_http_error(response)
         yield from verna_chunks(sse_json(response.iter_lines()),model)
     finally:response.close()

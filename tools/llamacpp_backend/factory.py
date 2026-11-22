@@ -1,103 +1,284 @@
-"""Lazy backend factory; importing this module starts no process."""
-import atexit,copy,json,os,threading,weakref
+"""Owned local runtimes and transactional settings; imports start no processes."""
+import atexit
+import copy
+import json
+import os
+import threading
+import weakref
 from pathlib import Path
+
 from .managed_client import ManagedClient
-from .runtime_supervisor import RuntimeSupervisor,WindowsRuntimeDriver,EmbeddingRuntimeDriver
-_lock=threading.Lock();_manager=None;_config=None;_clients=weakref.WeakSet()
-_embedding_manager=None
+from .runtime_supervisor import RuntimeSupervisor, WindowsRuntimeDriver, EmbeddingRuntimeDriver
+from . import settings
+
+_lock = threading.RLock()
+_manager = _embedding_manager = _config = None
+_clients = weakref.WeakSet()
+
 
 def transport(config):
-    value=config.get('transport','native')
-    if value != 'native':raise ValueError('Only the native llama.cpp transport is supported')
-    return value
+    if config.get('transport', 'native') != 'native':
+        raise ValueError('Only the native llama.cpp transport is supported')
+    return 'native'
+
+
+def configuration_path():
+    return settings.config_path(Path(__file__).resolve().parents[2])
+
+
 def configuration():
     global _config
     with _lock:
         if _config is None:
-            value=os.environ.get('VERNA_LLAMACPP_CONFIG','').strip()
-            path=Path(value).expanduser() if value else Path(__file__).resolve().parents[2]/'.runtime/llamacpp.json'
-            if not path.is_file():raise ValueError('Configure llama.cpp em .runtime/llamacpp.json ou VERNA_LLAMACPP_CONFIG: '+str(path))
-            config=json.loads(path.read_text(encoding='utf-8'))
-            if not config.get('feature_smoke_verified') or config.get('host')!='127.0.0.1':raise ValueError('Unverified/nonlocal runtime configuration')
-            if config['profiles']['production_v5'].get('adapter'):raise ValueError('Candidate adapters are not enabled in the application provider')
+            path = configuration_path()
+            root = Path(__file__).resolve().parents[2]
+            legacy = root / '.runtime/llamacpp.json'
+            source = path
+            if not path.is_file() and path == root / 'config/llamacpp.json' and legacy.is_file():
+                source = legacy
+            stored = json.loads(source.read_text(encoding='utf-8-sig')) if source.is_file() else {}
+            config = settings.migrate(stored)
             transport(config)
-            p=config['profiles']['production_v5']
-            if p.get('model'):
-                from .model_library import metadata as inspect
-                p.update(inspect(p['model']))
-            _config=config
+            from .model_library import metadata as inspect
+            profile = settings.chat_profile(config)
+            if profile.get('model'):
+                try:
+                    profile.update(inspect(profile['model']))
+                except (OSError,ValueError,UnicodeError) as exc:
+                    # Keep the library/settings usable when a selected file was moved.
+                    config['model_metadata_error'] = str(exc)
+            if source != path:
+                settings.save(path, config)
+            _config = config
         return _config
+
+
+def _new_manager(config):
+    return RuntimeSupervisor(WindowsRuntimeDriver(config, root=config.get('runtime_logs_root')))
+
+
 def supervisor():
     global _manager
-    config=configuration()
     with _lock:
-        if _manager is None:_manager=RuntimeSupervisor(WindowsRuntimeDriver(config,root=config['runtime_logs_root']))
+        if _manager is None:
+            config = configuration()
+            _require_runtime(config)
+            if not settings.chat_profile(config).get('model'):
+                raise ValueError('Escolha e carregue um GGUF em Configurações → Modelo local.')
+            _manager = _new_manager(config)
         return _manager
-def create_client(ollama,timeout,client_kwargs=None):
-    config=configuration()
-    client=ManagedClient(supervisor(),config,ollama,timeout,client_kwargs)
-    _clients.add(client);return client
+
+
+def create_client(timeout, client_kwargs=None):
+    with _lock:
+        client = ManagedClient(supervisor(), configuration(), timeout, client_kwargs)
+        _clients.add(client)
+        return client
+
 
 def embedding_supervisor():
     global _embedding_manager
-    config=configuration()
     with _lock:
+        config = configuration()
+        if not config.get('embedding'):
+            raise ValueError('Nenhum modelo de embeddings configurado.')
         if _embedding_manager is None:
-            _embedding_manager=RuntimeSupervisor(EmbeddingRuntimeDriver(config,
-                root=Path(config['runtime_logs_root'])/'embeddings'))
+            _embedding_manager = RuntimeSupervisor(EmbeddingRuntimeDriver(config,
+                root=Path(config.get('runtime_logs_root', Path(__file__).resolve().parents[2] / '.runtime/llamacpp-runtimes')) / 'embeddings'))
         return _embedding_manager
-def metadata(model):
-    config=configuration();alias=config['profiles']['production_v5']['alias']
-    return {'thinking_values':config['profiles']['production_v5'].get('thinking_values',[False,True]),
-            'context':config.get('default_context',32768),'provider':'llamacpp','model':alias,'transport':transport(config)}
+
+
+def metadata(model=None):
+    config = configuration()
+    profile = settings.chat_profile(config)
+    context = settings.context_window(config)
+    return {'thinking_values': profile.get('thinking_values', [False]),
+            'thinking_default': profile.get('thinking_default', False),
+            'context': context, 'provider': 'llamacpp',
+            'draft_tokens': config.get('default_draft', 0),
+            'model': profile.get('alias', ''), 'model_path': profile.get('model'), 'transport': transport(config),
+            'generation': {**settings.GENERATION_DEFAULTS, **config.get('generation', {})}}
+
+
+def _idle():
+    if any(not client.cancelled.is_set() for client in _clients):
+        raise RuntimeError('Aguarde a geração terminar antes de alterar o modelo ou suas configurações.')
+
+
+def _require_runtime(config):
+    if not config.get('executable') or not config.get('backend'):
+        raise ValueError('Escolha o executável llama-server e o backend de GPU em Configurações → Runtime e aplique os ajustes.')
+
+
+def _commit(candidate):
+    """Validate/load once, then persist. Failure retains the previous configuration."""
+    global _manager, _embedding_manager, _config
+    settings.validate(candidate)
+    _idle()
+    if not settings.chat_profile(candidate).get('model'):
+        _require_runtime(candidate)
+        settings.save(configuration_path(), candidate)
+        _config = candidate
+        return metadata()
+    if _manager is not None:
+        _manager.close()
+        _manager = None
+    manager = _new_manager(candidate)
+    try:
+        with manager.lease(candidate['default_context'], candidate.get('default_draft', 0)):
+            pass
+        settings.remember_model(candidate)
+        candidate.pop('model_metadata_error',None)
+        settings.save(configuration_path(), candidate)
+    except BaseException:
+        manager.close()
+        raise
+    if _embedding_manager is not None:
+        _embedding_manager.close()
+        _embedding_manager = None
+    _manager, _config = manager, candidate
+    return metadata()
+
 
 def select_model(path):
-    """Validate a new runtime before saving; restore the old selection on failure."""
-    global _manager,_config
     from .model_library import profile
-    original=configuration();candidate=copy.deepcopy(original)
-    selected=profile(candidate,path)
-    if selected['model']==original['profiles']['production_v5']['model']:
-        with supervisor().lease(original['default_context'],original.get('default_draft',0)):pass
-        return metadata(None)
-    candidate['models_directory']=str(Path(original.get('models_directory') or Path(original['profiles']['production_v5']['model']).parent).resolve())
-    candidate['profiles']['production_v5']=selected
-    candidate['default_context']=min(int(selected['context']),32768)
-    candidate['default_draft']=0;candidate.pop('draft',None);candidate.pop('draft_sha256',None)
-    companion=Path(path).with_name(Path(path).stem+'-mmproj.gguf')
-    candidate.pop('projector',None);candidate.pop('projector_sha256',None)
-    if companion.is_file():
-        import hashlib
-        candidate['projector']=str(companion)
-        with companion.open('rb') as f:candidate['projector_sha256']=hashlib.file_digest(f,'sha256').hexdigest()
     with _lock:
-        if any(not c.cancelled.is_set() for c in _clients):raise RuntimeError('Aguarde a geração terminar antes de trocar o modelo.')
-        if _manager is not None:_manager.close()
-        manager=RuntimeSupervisor(WindowsRuntimeDriver(candidate,root=candidate['runtime_logs_root']))
-        try:
-            with manager.lease(candidate['default_context'],0):pass
-            config_path=Path(os.environ.get('VERNA_LLAMACPP_CONFIG','').strip() or Path(__file__).resolve().parents[2]/'.runtime/llamacpp.json')
-            temporary=config_path.with_suffix('.tmp')
-            temporary.write_text(json.dumps(candidate,indent=2),encoding='utf-8');temporary.replace(config_path)
-        except BaseException:
-            manager.close();_manager=None
-            raise
-        _manager=manager;_config=candidate
-    return metadata(None)
+        original = configuration()
+        _idle()
+        candidate = settings.migrate(original)
+        if not settings.chat_profile(original).get('model'):
+            _require_runtime(original)
+        selected = profile(candidate, path)
+        previous = settings.chat_profile(original)
+        if previous.get('model') and selected['model'] == str(Path(previous['model']).resolve()) and selected['model_sha256'] == previous.get('model_sha256'):
+            with supervisor().lease(settings.context_window(original), original.get('default_draft', 0)):
+                pass
+            return metadata()
+        settings.remember_model(candidate)
+        candidate['profiles'] = {'chat': selected}
+        restored = settings.restore_model(candidate, selected) if previous.get('model') else False
+        candidate['default_context'] = min(candidate['default_context'], selected['context'])
+        if not restored:
+            model = Path(path)
+            companions = [model.with_name(model.stem + '-mmproj.gguf')]
+            # Prefer exact pairing; never guess between multiple projectors.
+            siblings = list(model.parent.glob('*mmproj*.gguf'))
+            if len(siblings) == 1:
+                companions += siblings
+            companion = next((p for p in companions if p.is_file()), None)
+            if companion and not candidate.get('projector'):
+                candidate['projector'] = str(companion.resolve())
+                candidate['projector_sha256'] = settings.file_hash(companion)
+        return _commit(candidate)
+
+
+def runtime_settings():
+    """Small UI snapshot; no loading or hashing."""
+    with _lock:
+        config = configuration()
+        profile = settings.chat_profile(config)
+        manager = _manager
+        loaded = bool(manager and manager.current and manager.driver.alive(manager.current))
+        context = settings.context_window(config)
+        return {'model': profile.get('alias', ''), 'model_path': profile.get('model'),
+                'model_layers': profile.get('layers'), 'cpu_threads': os.cpu_count() or 1,
+                'context': context, 'max_context': profile.get('context', 1048576),
+                'draft_tokens': config.get('default_draft', 0), 'mtp_layers': profile.get('mtp_layers', 0),
+                'runtime': {**settings.RUNTIME_DEFAULTS, **config.get('runtime', {})},
+                'generation': {**settings.GENERATION_DEFAULTS, **config.get('generation', {})},
+                'projector': config.get('projector', ''), 'draft_model': config.get('draft', ''),
+                'executable': config.get('executable', ''), 'backend': config.get('backend', ''),
+                'embedding_model': config.get('embedding',{}).get('model',''),
+                'embedding_context': config.get('embedding',{}).get('context',2048),
+                'embedding_port': config.get('embedding',{}).get('port',18548),
+                'port': config['port'], 'config_path': str(configuration_path()),
+                'loaded': loaded, 'last_error': (manager.fault if manager else None) or config.get('model_metadata_error')}
+
+
+def update_settings(changes):
+    with _lock:
+        candidate = settings.migrate(configuration())
+        allowed = {'context', 'draft_tokens', 'runtime', 'generation', 'projector', 'draft_model', 'executable', 'backend', 'port',
+                   'embedding_model', 'embedding_context', 'embedding_port', 'expected_model'}
+        if not isinstance(changes, dict) or set(changes) - allowed:
+            raise ValueError('Configuração desconhecida.')
+        if 'expected_model' in changes and changes['expected_model'] != settings.chat_profile(candidate).get('model'):
+            raise ValueError('O modelo mudou. Recarregue as configurações antes de aplicar.')
+        for key, value in changes.items():
+            if key == 'expected_model':
+                continue
+            elif key == 'embedding_model':
+                if not value:
+                    candidate.pop('embedding', None)
+                    continue
+                path = Path(value).expanduser().resolve(strict=True)
+                if str(path) != candidate.get('embedding',{}).get('model'):
+                    from .model_library import metadata as inspect
+                    if inspect(path)['kind'] != 'embedding':
+                        raise ValueError('Escolha um GGUF de embeddings.')
+                    candidate.setdefault('embedding',{}).update(model=str(path), alias=path.stem,
+                        model_sha256=settings.file_hash(path), legacy_aliases=[])
+            elif key in ('embedding_context', 'embedding_port'):
+                continue
+            elif key in ('runtime', 'generation'):
+                defaults = settings.RUNTIME_DEFAULTS if key == 'runtime' else settings.GENERATION_DEFAULTS
+                if not isinstance(value, dict) or set(value) - set(defaults):
+                    raise ValueError('Parâmetro desconhecido em ' + key)
+                candidate[key].update(value)
+            elif key in ('projector', 'draft_model', 'executable', 'backend'):
+                target = 'draft' if key == 'draft_model' else key
+                if value:
+                    path = Path(value).expanduser().resolve(strict=True)
+                    if not path.is_file():
+                        raise ValueError('Escolha um arquivo: ' + str(path))
+                    if target in ('projector', 'draft') and path.suffix.lower() != '.gguf':
+                        raise ValueError('Escolha um arquivo GGUF.')
+                    if str(path) != candidate.get(target):
+                        candidate[target], candidate[target + '_sha256'] = str(path), settings.file_hash(path)
+                elif target in ('projector', 'draft'):
+                    candidate.pop(target, None)
+                    candidate.pop(target + '_sha256', None)
+                else:
+                    raise ValueError('O executável e backend não podem ficar vazios.')
+            else:
+                candidate[{'context':'default_context', 'draft_tokens':'default_draft'}.get(key, key)] = value
+        if candidate.get('embedding'):
+            for key in ('embedding_context', 'embedding_port'):
+                if key in changes:
+                    candidate['embedding'][key.removeprefix('embedding_')] = changes[key]
+        return _commit(candidate)
+
+
+def set_models_directory(directory):
+    with _lock:
+        path = Path(directory).resolve(strict=True)
+        if not path.is_dir():
+            raise ValueError('Escolha uma pasta.')
+        candidate = copy.deepcopy(configuration())
+        candidate['models_directory'] = str(path)
+        settings.save(configuration_path(), candidate)
+        configuration()['models_directory'] = str(path)
+
+
 def unload_model():
-    """Release the owned chat runtime; retain selection for the next request."""
     global _manager
     with _lock:
-        if any(not c.cancelled.is_set() for c in _clients):
-            raise RuntimeError('Aguarde a geração terminar antes de descarregar o modelo.')
+        _idle()
         if _manager is not None:
             _manager.close()
             _manager = None
     return {'unloaded': True}
 
+
 def shutdown():
-    for client in list(_clients):client._client.close()
+    global _manager, _embedding_manager
+    for client in list(_clients):
+        client._client.close()
     with _lock:
-        if _manager is not None:_manager.close()
-        if _embedding_manager is not None:_embedding_manager.close()
+        for manager in (_manager, _embedding_manager):
+            if manager is not None:
+                manager.close()
+        _manager = _embedding_manager = None
+
+
 atexit.register(shutdown)

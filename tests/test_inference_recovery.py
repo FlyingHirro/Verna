@@ -1,12 +1,13 @@
 """Regression tests for thinking-only native responses and JSON parser loss."""
+import contextlib
 import copy
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 from App.verna_core import VernaCore, _pedido_cria_tool, NUM_PREDICT_CREATE_TOOL
-from tools import ollama_support, tool_protocol, execution_control as execution
+from tools import inference_support, tool_protocol, execution_control as execution
 
 
 TOOLS = [{'type': 'function', 'function': {'name': 'read_file', 'parameters': {
@@ -36,7 +37,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.payload, original)
         self.assertEqual([mode for _, mode in seen], [False, False, False])
         self.assertTrue(seen[0][0]['think'])
-        self.assertFalse(seen[1][0]['think'])
+        self.assertTrue(seen[1][0]['think'])
         self.assertTrue(seen[2][0]['think'])
         for payload, _ in seen[1:]:
             self.assertEqual(payload['options']['draft_num_predict'], 0)
@@ -52,20 +53,6 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(self.core._consultar_com_recuperacao(self.payload, 10), CALL)
         self.assertEqual(modes, [False, False, True])
         dispatch.assert_not_called()
-
-    def test_known_parser_error_uses_changed_native_settings(self):
-        with patch.object(self.core, '_consultar_modelo_streaming', side_effect=[
-                ollama_support.ResponseError('prediction aborted, token repeat limit reached', 500), CALL]) as request:
-            self.assertEqual(self.core._consultar_com_recuperacao(self.payload, 10), CALL)
-        self.assertEqual(request.call_count, 2)
-        self.assertFalse(self.core._json_tool_mode)
-
-    def test_unrelated_http_error_is_not_retried(self):
-        with patch.object(self.core, '_consultar_modelo_streaming', side_effect=
-                          ollama_support.ResponseError('model not found', 404)) as request:
-            with self.assertRaises(ollama_support.ResponseError):
-                self.core._consultar_com_recuperacao(self.payload, 10)
-        self.assertEqual(request.call_count, 1)
 
     def test_no_replay_after_valid_call_and_no_unbounded_retries(self):
         with patch.object(self.core, '_consultar_modelo_streaming', return_value=CALL) as request:
@@ -104,18 +91,19 @@ class RecoveryTests(unittest.TestCase):
             self.core._consultar_com_recuperacao(self.payload, 10)
         self.assertEqual(seen, [4096, 8192])
 
-    @patch('tools.model_config.BACKEND','ollama')
     def test_update_requests_use_code_generation_settings(self):
         for prompt in ('Update your Spotify tool, so that you can access my private playlists. If needed, search for the documentation',
                        'Fix the Spotify tool', 'Atualize a ferramenta Spotify', 'corrigir ferramenta',
                        'The tool needs an update'):
             self.assertTrue(_pedido_cria_tool(prompt), prompt)
         self.assertFalse(_pedido_cria_tool('Play a song on Spotify'))
+        metadata = {'thinking_values': [False, 'low', 'medium', 'high'], 'thinking_default': True, 'context': 8192}
         for method in ('enviar_mensagem', 'enviar_mensagem_autonoma'):
             for level, expected in (('ligado', True), ('desligado', False), ('baixo', 'low')):
                 with self.subTest(method=method, level=level):
                     core = VernaCore(None, persistir=False, nivel_thinking=level)
-                    with patch.object(core, '_preparar_toolkit'), \
+                    with patch('tools.llamacpp_backend.factory.metadata', return_value=metadata), \
+                         patch.object(core, '_preparar_toolkit'), \
                          patch.object(core, '_consultar_com_recuperacao', side_effect=execution.OperationStopped('timeout')) as request:
                         getattr(core, method)('Update your Spotify tool')
                     wire = request.call_args.args[0]
@@ -124,7 +112,7 @@ class RecoveryTests(unittest.TestCase):
                     self.assertEqual(wire['options']['num_predict'], NUM_PREDICT_CREATE_TOOL)
 
     def test_thinking_is_forwarded_to_ui_separately_from_answer(self):
-        from ollama import ChatResponse
+        from tools.llamacpp_backend.provider_client import ResponseView as ChatResponse
         thoughts, text = [], []
         core = VernaCore(None, persistir=False, on_pensamento=thoughts.append, on_texto=text.append)
         chunks = [
@@ -148,46 +136,37 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tool_protocol.decode_json_tool_response({'message': {'content': json.dumps(data)}}, TOOLS)
 
-    @patch.object(ollama_support, 'BACKEND', 'ollama')
-    def test_gemma_json_stream_enables_channel_parser(self):
-        requests, records = [], []
-        self.core._json_tool_mode = True
-        def handler(request):
-            requests.append(json.loads(request.content))
-            body = {'model': 'local', 'message': {'role': 'assistant', 'content': json.dumps({
-                'response': '', 'tool_calls': [{'name': 'read_file', 'arguments': {'path': 'spotify.py'}}]})},
-                    'done': True, 'done_reason': 'stop'}
-            return httpx.Response(200, text=json.dumps(body))
-        factory = lambda **kwargs: ollama_support.ollama_client(transport=httpx.MockTransport(handler), **kwargs)
-        self.payload['think'] = False
-        with patch('App.verna_core.json_transport_needs_thinking', return_value=True), \
-             patch('App.verna_core.ollama_client', side_effect=factory), \
-             patch.object(ollama_support.ollama_telemetry, 'record', side_effect=records.append):
-            body = self.core._consultar_modelo_streaming(self.payload, 10)
-        self.assertTrue(requests[0]['think'])
-        self.assertEqual(body['message']['tool_calls'][0]['function']['arguments'], {'path': 'spotify.py'})
-        self.assertTrue(records[0]['think'])
+    def test_json_recovery_preserves_disabled_thinking(self):
+        from tools.llamacpp_backend.provider_client import ResponseView
+        core=VernaCore(None,persistir=False)
+        core._json_tool_mode=True
+        with patch('App.verna_core.inference_client') as factory:
+            client=factory.return_value.__enter__.return_value
+            client.chat.return_value=(chunk for chunk in [ResponseView({'done':True,'done_reason':'stop',
+                'message':{'role':'assistant','content':'{"response":"Done","tool_calls":[]}'}})])
+            result=core._consultar_modelo_streaming({'model':'fixture','messages':[],
+                'tools':TOOLS,'think':False},timeout=5)
+        self.assertFalse(client.chat.call_args.kwargs['think'])
+        self.assertEqual(result['message']['content'],'Done')
 
-    def test_family_detection_uses_metadata_not_alias_name(self):
-        ollama_support.json_transport_needs_thinking.cache_clear()
-        self.addCleanup(ollama_support.json_transport_needs_thinking.cache_clear)
-        with patch.object(ollama_support, 'ollama_client') as factory:
-            info = factory.return_value.__enter__.return_value.show.return_value
-            info.model_dump.return_value = {'details': {'family': 'gemma4'}, 'capabilities': ['thinking']}
-            self.assertTrue(ollama_support.json_transport_needs_thinking('custom-alias'))
-            self.assertTrue(ollama_support.json_transport_needs_thinking('custom-alias'))
-            factory.return_value.__enter__.return_value.show.assert_called_once()
-            info.model_dump.return_value = {'details': {'family': 'llama'}, 'capabilities': []}
-            self.assertFalse(ollama_support.json_transport_needs_thinking('another-alias'))
-
-    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_thinking_only_is_empty_in_telemetry_without_saving_thoughts(self):
         records = []
+        events = [
+            {'choices': [{'delta': {'reasoning_content': 'PRIVATE'}}]},
+            {'choices': [{'delta': {}, 'finish_reason': 'stop'}],
+             'usage': {'prompt_tokens': 1, 'completion_tokens': 0}}]
         def handler(request):
-            return httpx.Response(200, text=json.dumps({'model': 'test', 'message': {
-                'role': 'assistant', 'thinking': 'PRIVATE', 'content': ''}, 'done': True, 'done_reason': 'stop'}))
-        with patch.object(ollama_support.ollama_telemetry, 'record', side_effect=records.append):
-            with ollama_support.ollama_client(transport=httpx.MockTransport(handler)) as client:
+            return httpx.Response(200, text=''.join('data: ' + json.dumps(e) + '\n\n' for e in events) + 'data: [DONE]\n\n')
+        from tools.llamacpp_backend.managed_client import ManagedClient
+        descriptor = {'url': 'http://127.0.0.1:9', 'context': 4096, 'draft_tokens': 0,
+                      'aliases': ['test'], 'server_alias': 'test', 'thinking_default': True}
+        supervisor = Mock()
+        supervisor.lease.side_effect = lambda *args: contextlib.nullcontext(descriptor)
+        def create_client(timeout, client_kwargs):
+            return ManagedClient(supervisor, {'default_context': 4096, 'default_draft': 0}, timeout, client_kwargs)
+        with patch.object(inference_support.inference_telemetry, 'record', side_effect=records.append), \
+             patch('tools.llamacpp_backend.factory.create_client', side_effect=create_client):
+            with inference_support.inference_client(transport=httpx.MockTransport(handler)) as client:
                 list(client.chat(model='test', messages=[], stream=True))
         self.assertEqual(records[0]['status'], 'empty')
         self.assertEqual(records[0]['thinking_chars'], 7)
