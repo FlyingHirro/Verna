@@ -12,6 +12,5 @@
   line-height: 1.5;
   resize: vertical;
 }
-.mcp-card textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mcp-card #mcpServer { margin: .5rem; max-width: 100%; }
 .mcp-card #mcpStatus { overflow-wrap: anywhere; }

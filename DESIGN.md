@@ -30,7 +30,8 @@ colors:
   paper-border-strong: "#292d3730"
   paper-danger: "#ad3549"
   paper-code-bg: "#efefec"
-  # Status hues (not themed; tuned for dark surfaces, see Colors > drift).
+  # Status hues. Themed through `--danger` (per theme) and `--warning` / `--success`
+  # (these hues mixed 50/50 with `text`); the literals below remain only in toasts.
   status-success: "#8fc9ae"
   status-warning: "#dcc28b"
   status-error: "#ed9d9d"
@@ -293,13 +294,11 @@ All define the same 13 tokens in `App/ui/appearance.css`; full values for the si
 **The Lowered Accent Rule.** Filled controls that are important but not the page's main action use `accent-deep` with `text`; only the single main action per area uses full `accent` with `bg` as its text color.
 
 ### Recorded drift (not fixed)
-- **Dead and half-dead token layers.** `style.css :root` (an older indigo palette, accent `#627aca`) is always overridden by `appearance.css`. `redesign.css :root` still sets `--text-muted: #aaa8b3`, `--danger`, `--radius-control: 9px`, `--radius-panel: 14px` and `color-scheme: dark`; the colors are overridden, the radius tokens are each used once. `refinement.css` overrides `text-muted` again for Papel (`#5e6370`) and Sepia (`#685a4a`), so the values in `appearance.css` for those two are not what renders. `--control-radius` is defined and never used.
+- **Dead and half-dead token layers.** `style.css :root` holds fallbacks used only before `appearance.js` applies a theme; they now equal the Grafite palette. `redesign.css :root` still sets `--text-muted: #aaa8b3`, `--danger`, `--radius-control: 9px`, `--radius-panel: 14px` and `color-scheme: dark`; the colors are overridden, the radius tokens are each used once. `refinement.css` overrides `text-muted` again for Papel (`#5e6370`) and Sepia (`#685a4a`), so the values in `appearance.css` for those two are not what renders. `--control-radius` is defined and never used.
 - **About 140 hard-coded colors** sit outside the token set (counted in every stylesheet except `appearance.css`'s theme blocks). The visible ones:
-  - The legacy indigo `rgba(98,122,202,.18)` border on `.btn-solid` shows on the send and approve buttons in every theme, including sepia and forest. The `.thinking-select` hover border uses the same indigo.
-  - The status hues are fixed and dark-tuned: errors appear as `#f5a6a6`, `#ffb4b4`, `#ffb3ae`, `#ffb4aa` and `#ed9d9d`, warnings as `#dcc28b` and `#d9c79a`, success as `#8fc9ae`. On the four light themes they lose contrast. Only the diff colors switch per scheme.
-  - The autonomous-cancel button uses `rgba(220,90,90,…)` and `#e08080`, and the recording state uses `#79343e`, both with `!important`.
+  - Fixed: error text, the execution-event error/cancelled states, delete and remove hovers, the autonomous-cancel button and the recording state now use `--danger` / `--warning` (or `color-mix` of them), so they keep contrast on light themes. `.btn-solid` and the thinking-select hover use `accent` mixes instead of the legacy indigo.
   - Backdrops vary: `#0009`, `#0008`, `rgba(0,0,0,.65)`, `rgba(10,10,12,.6)` and `#080c146b` with a 5px blur.
-  - `.browser-visual` uses `#252832`, and the focus and located-message outlines use `#9daef3` (see Components).
+  - `.browser-visual` uses `#252832`.
 
 ## Typography
 
@@ -348,7 +347,6 @@ The in-app scale sets `html { font-size: 90% to 120% }` as a percentage, so it m
 **The 12px Floor.** Functional text never renders below `--text-xs` at 100% scale. A smaller narrow-window variant is not a fix for a crowded header; hide the label behind its icon instead.
 
 ### Recorded drift (not fixed)
-- **A font choice the UI can't reach.** `appearance.js` accepts a fourth body font, "humanist" (Candara, Calibri, Trebuchet MS), but Settings offers no option for it.
 - **Literal values survive in overridden rules.** The older layers still carry their original rules under the newer ones; they now use ramp tokens, but some are dead (overridden by `appearance.css` or `refinement.css`) and could be deleted.
 
 ## Layout
@@ -453,15 +451,9 @@ A right-hand panel with a 3-up segmented tab bar (`bg` frame, `accent-soft` sele
   - Rail width set three times (240px, then 260px, then 16rem). Brand size three times (`--text-lg`, then 1.65rem, then 1.85rem). Message gap four times (24px, then 40px, then 2.5rem, then 2rem).
 
   To change a component, check every file in the load order. Don't trust the first rule you find.
-- **Four focus-ring definitions:**
-  - `redesign.css`: 2px `#9daef3` (a hard-coded periwinkle), offset 3px.
-  - `appearance.css`: recolors that outline to `accent`.
-  - `refinement.css`: `:is(button, input, select, textarea, summary, a):focus-visible`, 2px `var(--focus-ring)`, offset 3px.
-  - Local rules for `select`, the MCP textarea (offset 2px) and the runtime card (offset 3px).
-
-  The located-message highlight still uses `#9daef3`. `.thinking-select:focus` sets `outline: none` with higher specificity than the global rings, so the thinking-level select shows only a border-color change on focus.
-- **Two global reduced-motion kill switches**: `style.css` sets 1ms and `refinement.css` sets 0.01ms.
-- **The approval dialog's pill buttons** are the only pill-shaped text buttons in the app. They also carry the legacy indigo border noted under Colors.
+- **Focus ring (fixed):** one global rule in `refinement.css`, `:is(button, input, select, textarea, summary, a, [tabindex]):focus-visible`, 2px `var(--focus-ring)` (= `accent`), offset 3px, plus `Highlight` under forced colors. The thinking-level select now shows it too; the located-message outline uses `accent`.
+- **Reduced motion:** one global switch in `style.css` (1ms, single iteration). It still collapses all motion rather than offering authored alternatives.
+- **The approval dialog's pill buttons** are the only pill-shaped text buttons in the app.
 
 ## Do's and Don'ts
 
@@ -478,7 +470,7 @@ A right-hand panel with a 3-up segmented tab bar (`bg` frame, `accent-soft` sele
 
 ### Don't:
 - **Don't** add hex or rgba literals for UI colors, including the legacy indigo `#627aca` / `rgba(98,122,202,…)` and the stray periwinkle `#9daef3`.
-- **Don't** introduce new status colors per component. Until status tokens exist, reuse the fixed hues in the frontmatter and accept that they are dark-tuned.
+- **Don't** introduce new status colors per component. Use `--danger`, `--warning` and `--success`.
 - **Don't** add new px font sizes or radii. They opt out of the text-scale preference and add to the 30-value radius spread.
 - **Don't** create another stylesheet layer that re-declares an existing component. Edit the rule that currently wins.
 - **Don't** put a bubble around assistant messages or a shadow under the conversation or settings content.

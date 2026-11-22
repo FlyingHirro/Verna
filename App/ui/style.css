@@ -1,18 +1,20 @@
 :root {
-  --bg: #181a1b;
-  --panel: #1e2021;
-  --panel-2: #292d2e;
-  --panel-float: rgba(30, 32, 33, 0.84);
+  /* Fallbacks before appearance.js applies a theme: the Grafite (dark) palette. */
+  --bg: #181b20;
+  --panel: #1e2229;
+  --panel-2: #282e38;
+  --panel-float: #20252eef;
 
-  --text: #edeae3;
-  --text-muted: #8a8794;
+  --text: #e9e7e2;
+  --text-muted: #aaaeb9;
 
-  --accent-deep: #282d45;
-  --accent: #627aca;
-  --accent-soft: rgba(98, 122, 202, 0.14);
+  --accent-deep: #343d60;
+  --accent: #acbafa;
+  --accent-soft: #acbafa15;
+  --danger: #ffb4b4;
 
-  --border: #302e38;
-  --border-strong: #3a3e46;
+  --border: #ffffff12;
+  --border-strong: #ffffff25;
 
   --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
@@ -409,8 +411,8 @@ input.conv-item-title {
 }
 
 .conv-item-delete:hover {
-  background: rgba(220, 90, 90, 0.16);
-  color: #e08080;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
 }
 
 .rail-label {
@@ -1170,8 +1172,8 @@ body.ready .composer {
 }
 
 .attach-chip-remove:hover {
-  background: rgba(220, 90, 90, 0.16);
-  color: #e08080;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
 }
 
 /* =========================================================
@@ -1375,7 +1377,7 @@ body.ready .composer {
 
 .btn-solid {
   background: var(--accent-deep);
-  border: 1px solid rgba(98, 122, 202, .18);
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
   color: var(--text);
   font-weight: 600;
 }
@@ -1405,10 +1407,8 @@ body.ready .composer {
   transition: border-color 150ms ease;
 }
 
-.thinking-select:hover,
-.thinking-select:focus {
-  border-color: rgba(98, 122, 202, 0.5);
-  outline: none;
+.thinking-select:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
 /* =========================================================
@@ -1451,8 +1451,8 @@ body.ready .composer {
   height: 38px;
   padding: 0 14px;
 
-  background: rgba(220, 90, 90, 0.14) !important;
-  border: 1px solid rgba(220, 90, 90, 0.35) !important;
+  background: color-mix(in srgb, var(--danger) 14%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent) !important;
   border-radius: 999px;
 
   color: #e08080;
@@ -1462,8 +1462,8 @@ body.ready .composer {
 }
 
 .autonomo-cancel-btn:hover {
-  background: rgba(220, 90, 90, 0.22) !important;
-  border-color: rgba(220, 90, 90, 0.55) !important;
+  background: color-mix(in srgb, var(--danger) 22%, transparent) !important;
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent) !important;
 }
 
 /* Narração de progresso do modo autônomo — visualmente diferente de uma
@@ -1510,7 +1510,7 @@ body.ready .composer {
 .activity-tabs .selected { background: var(--accent-soft); border-color: var(--accent); }
 .activity-panel [hidden] { display: none !important; }
 .activity-hint { color: var(--text-muted); font-size: var(--text-sm); line-height: 1.5; overflow-wrap: anywhere; }
-.activity-error { color: #ffb3ae; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reminder-form { border-bottom: 1px solid var(--border); padding-bottom: 20px; }
 .reminder-form label { display: grid; gap: 6px; font-size: var(--text-sm); margin-bottom: 12px; }
 .reminder-form input, .reminder-form select {

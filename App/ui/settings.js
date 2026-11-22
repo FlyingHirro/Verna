@@ -19,6 +19,15 @@
       title.tabIndex = -1; title.focus({preventScroll:true});
     });
   });
+  // Jumps land each card below the sticky section nav, whatever height it wraps to.
+  // The nav sticks inside the page's top padding, so the offset includes it.
+  const jumps = document.querySelector('.settings-jumps');
+  const jumpOffset = new ResizeObserver(() => {
+    const padding = parseFloat(getComputedStyle(settings).paddingTop) || 0;
+    settings.style.setProperty('--settings-jumps-height', `${jumps.offsetHeight + padding}px`);
+  });
+  jumpOffset.observe(jumps);
+  jumpOffset.observe(settings);
   const sectionObserver = new IntersectionObserver(entries => {
     const visible = entries.filter(entry => entry.isIntersecting).sort((a,b) => a.boundingClientRect.top-b.boundingClientRect.top)[0];
     if (!visible) return;

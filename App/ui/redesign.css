@@ -9,8 +9,6 @@
 }
 button, input, select, textarea { font-family: var(--font-sans); }
 button { min-height: 34px; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible,
-summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid #9daef3; outline-offset: 3px; }
 button:disabled { cursor: default; filter: none; }
 .shell { grid-template-columns: 260px minmax(0, 1fr); }
 .rail { overflow: hidden; gap: 12px; padding: 22px 16px 16px; }
@@ -81,7 +79,6 @@ button:disabled { cursor: default; filter: none; }
 #sendBtn { min-width: 74px; }
 body.busy #sendBtn { display: none; }
 #screenBtn, #voiceBtn { min-width: 46px; background: transparent; }
-#voiceBtn.recording { color: #fff; border-color: #f39797; }
 #voiceBtn[aria-pressed=true], #screenBtn[aria-busy=true] { border-color: var(--accent); }
 .execution-panel { flex: 0 0 auto; max-height: 35vh; overflow: auto; padding: 16px max(24px, calc((100% - var(--conversation-width)) / 2)); background: var(--panel); border-bottom: 1px solid var(--border); font-size: var(--text-sm); }
 .execution-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

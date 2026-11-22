@@ -240,6 +240,8 @@ class FrontendTests(unittest.TestCase):
                   changes:[{id:101,path:'C:/skills/SKILL.md',tool:'file_ops',action:'write',status:'returned',started:1,result:'Arquivo atualizado'}]};
                   vernaContext.open('changes');''')
                 self.page.wait_for_selector('.inspector-file')
+                # Measure after the panel's entrance animation, not during its slide-in.
+                self.page.wait_for_function("document.getAnimations().every(a => a.playState !== 'running' || a.effect.getTiming().iterations === Infinity)")
                 for selector in ('.inspector-file', '.inspector-raw summary'):
                     control = self.page.locator(selector)
                     self.page.mouse.move(0, 0)

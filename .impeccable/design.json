@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-22T13:55:41.627830+00:00",
+  "generatedAt": "2026-11-22T14:36:59.638415+00:00",
   "title": "Design System: Verna",
   "extensions": {
     "colorMeta": {
@@ -909,7 +909,7 @@
   "narrative": {
     "northStar": "The Lamplit Study",
     "northStarInferred": true,
-    "overview": "Verna's desktop UI reads like a private study with one good lamp: dim, warm-neutral surfaces, a single soft accent and an old-style serif that appears only at moments of address (the brand, the welcome greeting, page titles, dialog questions). Everything else is the operating system's own sans at small, even sizes. The stylesheet calls itself \"a quiet editorial layer\", and that is the honest summary: a calm Operate-mode workspace with editorial seasoning, built to stay open all day beside other work rather than to impress on first sight.\n\nDensity is moderate and conversation-first. A fixed rail (projects, conversations, tools, settings, runtime state) sits beside one centered reading column whose width Hiro picks (45, 54 or 68rem). The surface that carries the work (conversation, settings, inspector) stays flat on `bg`; structure comes from tonal steps (`bg`, `panel`, `panel-2`) and hairline translucent borders, not from shadows. Personality lives in the copy and in two small flourishes: the italic accent line of the welcome greeting and a hover sheen that tints controls with a theme-tuned gradient.\n\nThe system is theme-first. Eight palettes share one set of semantic tokens (`bg`, `panel`, `panel-2`, `panel-float`, `text`, `text-muted`, `accent`, `accent-deep`, `accent-soft`, `border`, `border-strong`, `danger`, `code-bg`); the body font, text scale and column width are also preferences. New UI must be written against the tokens, never against one palette.",
+    "overview": "**Creative North Star: \"The Lamplit Study\"** (inferred)\n\nVerna's desktop UI reads like a private study with one good lamp: dim, warm-neutral surfaces, a single soft accent and an old-style serif that appears only at moments of address (the brand, the welcome greeting, page titles, dialog questions). Everything else is the operating system's own sans at small, even sizes. The stylesheet calls itself \"a quiet editorial layer\", and that is the honest summary: a calm Operate-mode workspace with editorial seasoning, built to stay open all day beside other work rather than to impress on first sight.\n\nDensity is moderate and conversation-first. A fixed rail (projects, conversations, tools, settings, runtime state) sits beside one centered reading column whose width Hiro picks (45, 54 or 68rem). The surface that carries the work (conversation, settings, inspector) stays flat on `bg`; structure comes from tonal steps (`bg`, `panel`, `panel-2`) and hairline translucent borders, not from shadows. Personality lives in the copy and in one small flourish: the italic accent line of the welcome greeting. Hover feedback is a flat tint and a hairline ring, so the window stays calm all day.\n\nThe system is theme-first. Eight palettes share one set of semantic tokens (`bg`, `panel`, `panel-2`, `panel-float`, `text`, `text-muted`, `accent`, `accent-deep`, `accent-soft`, `border`, `border-strong`, `danger`, `code-bg`); the body font, text scale and column width are also preferences. New UI must be written against the tokens, never against one palette.",
     "keyCharacteristics": [
       "Eight swappable palettes on one semantic token set; Grafite (dark) and Papel (light) are the defaults behind \"follow the system\".",
       "One accent per theme, used for selection, focus, primary actions and the welcome italic.",
@@ -952,7 +952,7 @@
     ],
     "dos": [
       "**Do** write every surface, text, border and accent against the semantic tokens and check the result in at least Grafite, Papel and one tinted theme (Sepia or Forest). That is the minimum check for the Token-Only Rule.",
-      "**Do** size type and spacing in rem on the 0.25rem rhythm (0.25, 0.5, 0.75, 1, 1.5 or 2rem), so the 90 to 120% text scale and Windows scaling apply.",
+      "**Do** size type from the `--text-*` ramp and spacing in rem on the 0.25rem rhythm (0.25, 0.5, 0.75, 1, 1.5 or 2rem), so the 90 to 120% text scale and Windows scaling apply.",
       "**Do** keep one full-`accent` primary action per area. Use `accent-deep` for the lowered filled action and quiet or outline buttons for the rest.",
       "**Do** put floating things (menus, dialogs, toasts, slide-overs) on `panel` with a `border-strong` hairline and a shadow from the Elevation vocabulary. Working surfaces stay flat.",
       "**Do** use the serif only for address (greeting, page and dialog titles, brand, message headings) at weight 400 or 500 with negative tracking.",
@@ -963,7 +963,7 @@
     ],
     "donts": [
       "**Don't** add hex or rgba literals for UI colors, including the legacy indigo `#627aca` / `rgba(98,122,202,…)` and the stray periwinkle `#9daef3`.",
-      "**Don't** introduce new status colors per component. Until status tokens exist, reuse the fixed hues in the frontmatter and accept that they are dark-tuned.",
+      "**Don't** introduce new status colors per component. Use `--danger`, `--warning` and `--success`.",
       "**Don't** add new px font sizes or radii. They opt out of the text-scale preference and add to the 30-value radius spread.",
       "**Don't** create another stylesheet layer that re-declares an existing component. Edit the rule that currently wins.",
       "**Don't** put a bubble around assistant messages or a shadow under the conversation or settings content.",

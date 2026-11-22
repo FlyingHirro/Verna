@@ -43,9 +43,9 @@ body.ready .rail, body.ready .chat, body.ready .composer { animation: none; }
 #executionEvents { border-left: 1px solid var(--border-strong); padding-left: 14px; }
 .execution-event { position: relative; }
 .execution-event::before { content: ''; position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); left: -18px; top: 15px; }
-.execution-event[data-status=error]::before { background: #f5a6a6; }
-.execution-event[data-status=error] summary { color: #ffb4b4; }
-.execution-event[data-status=cancelled] summary { color: #d9c79a; }
+.execution-event[data-status=error]::before { background: var(--danger); }
+.execution-event[data-status=error] summary { color: var(--danger); }
+.execution-event[data-status=cancelled] summary { color: var(--warning); }
 .execution-event pre { max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .execution-event summary { line-height: 1.6; }
 #operationDetails { min-width: 0; }
