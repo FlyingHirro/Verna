@@ -13,7 +13,7 @@ VernaCore instances are created lazily and cached per conversation_id.
 Run with:  python verna_ui_bridge.py
 Requires:  pip install pywebview
 Must be run from a location where `import tools` resolves (same folder as
-your existing tools/ package and verna_core.py) â€” copy this file and
+your existing tools/ package and verna_core.py) — copy this file and
 verna_core.py next to your tools/ folder before running.
 """
 
@@ -57,7 +57,7 @@ class Api(WorkspaceFeatures):
         self._confirm_pending_id = None
         self._state_lock = threading.RLock()
         self._tool_ui_calls = {}
-        # O core/histÃ³rico de uma conversa nÃ£o aceita duas mensagens em paralelo.
+        # O core/histórico de uma conversa não aceita duas mensagens em paralelo.
         self._envio_lock = threading.Lock()
         self._core_autonomo = None
         self._core_ativo = None
@@ -65,7 +65,7 @@ class Api(WorkspaceFeatures):
         self._cores = {}  # conversation_id -> VernaCore instance
         self.conversation_id_ativa = None
 
-        # NÃ­vel de thinking atual â€” aplicado a toda conversa nova criada a
+        # Nível de thinking atual — aplicado a toda conversa nova criada a
         # partir de agora, e empurrado pra conversa ativa na hora (ver
         # definir_nivel_thinking) sem precisar trocar de conversa pra valer.
         self.nivel_thinking_atual = "ligado"
@@ -399,19 +399,19 @@ class Api(WorkspaceFeatures):
         self.nivel_thinking_atual = nivel
 
         # Aplica na conversa ativa imediatamente, sem precisar trocar de
-        # conversa â€” senÃ£o o dropdown muda mas a prÃ³xima mensagem ainda
-        # sairia com o nÃ­vel antigo atÃ© o core ser recriado.
+        # conversa — senão o dropdown muda mas a próxima mensagem ainda
+        # sairia com o nível antigo até o core ser recriado.
         core = self._cores.get(self.conversation_id_ativa)
         if core:
             core.definir_nivel_thinking(nivel)
 
         return True
 
-    # --- called from JS: modo autÃ´nomo ---------------------------------------
+    # --- called from JS: modo autônomo ---------------------------------------
 
     def enviar_mensagem_autonoma(self, texto, anexos=None, pesquisa_profunda=False, request_id=None):
-        """Mesma ideia de enviar_mensagem, mas delega pro loop autÃ´nomo de
-        VernaCore â€” bloqueia a worker thread do pywebview atÃ© a tarefa
+        """Mesma ideia de enviar_mensagem, mas delega pro loop autônomo de
+        VernaCore — bloqueia a worker thread do pywebview até a tarefa
         terminar, ser cancelada, ou travar/estourar o teto de ciclos."""
         with self._state_lock:
             conversation_id = self.conversation_id_ativa
@@ -422,8 +422,8 @@ class Api(WorkspaceFeatures):
         return self._run_desktop_task(conversation_id, texto, anexos, pesquisa_profunda, True, ui_request_id=request_id)
 
     def cancelar_modo_autonomo(self, conversation_id=None):
-        """Chamado pelo botÃ£o 'Cancelar' enquanto enviar_mensagem_autonoma
-        estÃ¡ bloqueando a outra worker thread â€” sÃ³ seta uma flag que o loop
+        """Chamado pelo botão 'Cancelar' enquanto enviar_mensagem_autonoma
+        está bloqueando a outra worker thread — só seta uma flag que o loop
         confere entre ciclos."""
         if conversation_id is not None:
             from tools import workspace_store
@@ -478,8 +478,8 @@ class Api(WorkspaceFeatures):
                 webview.FileDialog.OPEN, allow_multiple=True
             )
         except AttributeError:
-            # pywebview mais antigo, sem o enum FileDialog ainda â€” cai pro
-            # jeito antigo (mesmo que dÃª o aviso de depreciaÃ§Ã£o no log).
+            # pywebview mais antigo, sem o enum FileDialog ainda — cai pro
+            # jeito antigo (mesmo que dê o aviso de depreciação no log).
             resultado = self._window.create_file_dialog(
                 webview.OPEN_DIALOG, allow_multiple=True
             )
@@ -661,8 +661,8 @@ def main():
         height=720,
         min_size=(760, 560),
         background_color="#16151A",
-        # Sem isso, o pywebview desliga seleÃ§Ã£o de texto nativa na webview
-        # inteira (padrÃ£o Ã© False) â€” nÃ£o tem nada a ver com CSS/HTML.
+        # Sem isso, o pywebview desliga seleção de texto nativa na webview
+        # inteira (padrão é False) — não tem nada a ver com CSS/HTML.
         text_select=True,
     )
     api.set_window(window)
