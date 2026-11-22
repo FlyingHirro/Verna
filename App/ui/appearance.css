@@ -155,7 +155,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline-color: var(--accent); 
 .conv-new-btn { background: var(--accent-deep); color: var(--text); border-color: var(--border-strong); font-size: .8125rem; padding: .7rem .85rem; border-radius: .65rem; text-align: left; }
 .conv-new-btn:hover { background: var(--accent-soft); }
 .conv-item { padding: .7rem .65rem; border-radius: .5rem; }
-.conv-item.active { background: var(--accent-soft); border-color: var(--border-strong); box-shadow: inset 2px 0 var(--accent); }
+.conv-item.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: none; }
 .conv-item-title { font-size: .8125rem; }
 .conv-item-preview { color: var(--text-muted); font-size: .6875rem; }
 #manageProjects, .rail-value, #openToolPanel, .pinned-tools button, .tool-shortcut > button:first-child { font-size: .75rem; }

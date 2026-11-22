@@ -206,7 +206,7 @@ captured in the Grafite and Papel themes at 1440x900 with the test mock bridge.
 
 Verna's desktop UI reads like a private study with one good lamp: dim, warm-neutral surfaces, a single soft accent and an old-style serif that appears only at moments of address (the brand, the welcome greeting, page titles, dialog questions). Everything else is the operating system's own sans at small, even sizes. The stylesheet calls itself "a quiet editorial layer", and that is the honest summary: a calm Operate-mode workspace with editorial seasoning, built to stay open all day beside other work rather than to impress on first sight.
 
-Density is moderate and conversation-first. A fixed rail (projects, conversations, tools, settings, runtime state) sits beside one centered reading column whose width Hiro picks (45, 54 or 68rem). The surface that carries the work (conversation, settings, inspector) stays flat on `bg`; structure comes from tonal steps (`bg`, `panel`, `panel-2`) and hairline translucent borders, not from shadows. Personality lives in the copy and in two small flourishes: the italic accent line of the welcome greeting and a hover sheen that tints controls with a theme-tuned gradient.
+Density is moderate and conversation-first. A fixed rail (projects, conversations, tools, settings, runtime state) sits beside one centered reading column whose width Hiro picks (45, 54 or 68rem). The surface that carries the work (conversation, settings, inspector) stays flat on `bg`; structure comes from tonal steps (`bg`, `panel`, `panel-2`) and hairline translucent borders, not from shadows. Personality lives in the copy and in one small flourish: the italic accent line of the welcome greeting. Hover feedback is a flat tint and a hairline ring, so the window stays calm all day.
 
 The system is theme-first. Eight palettes share one set of semantic tokens (`bg`, `panel`, `panel-2`, `panel-float`, `text`, `text-muted`, `accent`, `accent-deep`, `accent-soft`, `border`, `border-strong`, `danger`, `code-bg`); the body font, text scale and column width are also preferences. New UI must be written against the tokens, never against one palette.
 
@@ -223,7 +223,7 @@ The system is theme-first. Eight palettes share one set of semantic tokens (`bg`
 Low-chroma neutrals tinted toward each theme's hue, with a single desaturated accent that is pale on dark themes and deep on light ones.
 
 ### Primary
-- **Lamplight Periwinkle** (`accent`, inferred name): the one accent. Selected conversation stripe (3px inset), focus outlines, the composer's focus border and 3px `accent-soft` halo, the filled primary actions ("Nova conversa", load model, save runtime, menu submit), active tab underlines, section numbers, links in messages and the italic line of the welcome greeting. In Papel it deepens to **Ink Indigo** (`paper-accent`).
+- **Lamplight Periwinkle** (`accent`, inferred name): the one accent. The selected conversation's outline (55% `accent` mix), focus outlines, the composer's focus border and 3px `accent-soft` halo, the filled primary actions ("Nova conversa", load model, save runtime, menu submit), active tab underlines, section numbers, links in messages and the italic line of the welcome greeting. In Papel it deepens to **Ink Indigo** (`paper-accent`).
 - **Deep Periwinkle** (`accent-deep`): a quiet filled state. The send button, the approval "Confirmar" button, `::selection`, checked select options and workspace form submits. On light themes it becomes a pale tint (`paper-accent-deep`), so it always reads as "accent, lowered".
 - **Accent Wash** (`accent-soft`, roughly 6 to 9% alpha): selected-row and selected-tab fills, hover fills on settings jumps and options, inline code background, status callouts (`#modelStatus`, `#runtimeStatus`), the composer focus halo.
 
@@ -251,7 +251,7 @@ All define the same 13 tokens in `App/ui/appearance.css`; full values for the si
 | aurora · Céu claro | light | `#f1f7fb` | `#246581` |
 | rose · Pétala | light | `#fcf4f5` | `#984466` |
 
-`appearance.js` sets `data-theme` and `data-color-scheme` on `<html>` before first paint. Per-scheme extras key off `data-color-scheme` (light syntax-highlight colors, hover gradient stops, diff colors) or `data-theme` (hover gradient stops per palette).
+`appearance.js` sets `data-theme` and `data-color-scheme` on `<html>` before first paint. Per-scheme extras key off `data-color-scheme` (light syntax-highlight colors, diff colors) or `data-theme`.
 
 ### Named Rules
 **The Token-Only Rule.** New UI uses the 13 semantic tokens and nothing else for surface, text, border and accent. A hex literal in a component is a bug in seven of the eight themes.
@@ -286,7 +286,7 @@ All define the same 13 tokens in `App/ui/appearance.css`; full values for the si
 - **Body** (400, 0.9375rem / 15px, line-height 1.85): conversation text and the composer input (composer line-height 1.65). The column is capped by the chosen conversation width (45, 54 or 68rem).
 - **Body UI** (400, 0.8125rem / 13px, line-height 1.65): most controls, settings descriptions, rail search, menus, inspector text. Secondary captions step down to 0.75rem and 0.6875rem.
 - **Label** (600, 0.6875rem, +0.09em): rail section labels ("Projeto", "Estado"). Sentence case, not uppercase.
-- **Eyebrow** (600, 0.625rem, +0.18em, `text-muted`): kicker above page titles, the welcome greeting and dialog titles. The inspector kicker is the one place that uses `text-transform: uppercase`.
+- **Eyebrow** (600, 0.625rem, +0.18em, `text-muted`): kicker above page titles and the welcome greeting. The inspector kicker is the one place that uses `text-transform: uppercase`.
 
 The in-app scale sets `html { font-size: 90% to 120% }` as a percentage, so it multiplies Windows text scaling instead of replacing it. Everything sized in rem follows it.
 
@@ -315,12 +315,12 @@ The in-app scale sets `html { font-size: 90% to 120% }` as a percentage, so it m
 
 ## Elevation & Depth
 
-The system is flat at rest and tonal in structure: depth comes from stepping `bg`, then `panel`, then `panel-2` and from translucent borders. Shadows are kept for things that genuinely float above the work (composer, menus, dialogs, toasts, slide-over panels) and for hover feedback. Even the resting shadows on the composer and settings cards are nearly invisible (alpha 0.02 to 0.03); they exist only to soften the edge on light themes.
+The system is flat at rest and tonal in structure: depth comes from stepping `bg`, then `panel`, then `panel-2` and from translucent borders. Shadows are kept for things that genuinely float above the work (composer, menus, dialogs, toasts, slide-over panels). There are no colored glows. Even the resting shadows on the composer and settings cards are nearly invisible (alpha 0.02 to 0.03); they exist only to soften the edge on light themes.
 
 ### Shadow Vocabulary
 - **Resting whisper** (`box-shadow: 0 .5rem 2rem #00000008`): the composer. The settings cards use `0 .25rem 1.5rem #00000005`, the sticky settings jump bar `0 .25rem 1rem #00000008`.
 - **Focus halo** (`box-shadow: 0 0 0 3px var(--accent-soft)`): the composer while focused, together with an `accent` border.
-- **Hover lift** (`box-shadow: 0 .35rem .85rem #0003, 0 .1rem .25rem #0002` plus `inset 0 1px 0 #ffffff18`): any button or conversation row under a fine pointer. Light themes use navy-tinted alphas (`#26344a20`, `#26344a14`). Rows and controls inside scrollers swap this for `inset 0 0 0 1px var(--border-strong)` so they never overflow their bounds.
+- **Hover ring** (`box-shadow: inset 0 0 0 1px var(--border-strong)`): any button or conversation row under a fine pointer. It is inset, so nothing grows past its bounds.
 - **Popover** (`0 8px 24px #0006`, `0 .6rem 2rem #0004`, native select picker `0 .5rem 1.5rem #0003`): message menus, the @-mention list and select popups.
 - **Dialog** (`0 18px 50px rgba(0,0,0,.35)`; interactive-question dialogs `0 1.5rem 5rem #0005`): modal cards over a dimmed backdrop.
 - **Slide-over** (`12px 0 30px #0006`, `-12px 0 40px #0006`): the compact rail and the overlaid context panel.
@@ -335,7 +335,7 @@ Gently rounded rectangles throughout, with radius growing with the size of the s
 
 There are two exceptions to the rounded rectangle: the circular send button, and pill buttons in the approval dialog (`999px`). Toggles are pill tracks with circular thumbs. The logo is never placed as an image: it is a CSS mask (`verna-logo.png`) filled with `accent`, so it recolors with every theme.
 
-Borders are always 1px and translucent (`border` or `border-strong`). The exceptions are the 3px inset accent stripe on the selected conversation row and selected command result, the 3px left accent border on toasts and status callouts, and 2px active-tab underlines. Empty states use a dashed `border-strong` outline.
+Borders are always 1px and translucent (`border` or `border-strong`). The exceptions are the `accent`-mixed outlines on the selected conversation row and selected command result (55% and 45%), the `accent` 30% outline on status callouts (`#modelStatus`, `#runtimeStatus`), the hue-mixed outlines on typed toasts, and 2px active-tab underlines. No box carries a one-sided stripe. Empty states use a dashed `border-strong` outline.
 
 ### Recorded drift (not fixed)
 About 30 distinct radius values are in use. The newer rem steps above coexist with px literals from older layers (7, 8, 9, 10, 11, 12, 14, 16 and 20px). The only radius tokens (`--radius-control`, `--radius-panel`) are each used once.
@@ -350,7 +350,7 @@ The components are refined and restrained (inferred): tinted rather than outline
 - **Lowered (filled accent-deep):** `accent-deep` background, `text` color. Used for send (2.75rem circle with a 1.35rem arrow icon), approval "Confirmar" (pill, 600 weight) and workspace form submits.
 - **Outline:** transparent background, `text` color, 1px `border-strong`, 0.5rem radius, 2.5rem tall. Used for the secondary actions in settings footers.
 - **Quiet:** transparent background with no visible border, `text-muted` color. Used for header actions, composer screen and voice buttons, and message actions. On hover they get a `panel-2` fill and `text` color.
-- **Hover / Focus:** under a fine pointer, every button lifts (`scale 1.02`, `translate 0 -1px`, 160ms) and gains the hover shadow. Primary buttons also get `--hover-gradient`, a 115-degree blend of `accent` with two theme-tuned hues and a top sheen. Tinted and selected controls get the quieter `--hover-soft-gradient`. Rows inside scrollers don't scale. Focus is a 2px `accent` outline offset 3px. Disabled buttons sit at 50% opacity.
+- **Hover / Focus:** under a fine pointer, every button gains the hover ring (160ms color, border and shadow transitions; nothing moves or scales). Primary buttons instead shift their `accent` fill one step toward `text` (`--hover-solid-tint`, a flat 12% `text` overlay). Tinted and selected controls deepen their wash with `--hover-tint`, a flat 10% `accent` overlay. Links in messages keep solid `accent` text and thicken their underline. Focus is a 2px `accent` outline offset 3px. Disabled buttons sit at 50% opacity.
 
 ### Segmented navigation
 The Conversa / Configurações switch in the header: a 1px `border` frame with 0.7rem radius and 0.2rem padding. Its buttons are `text-muted` at rest, and the active one (`aria-pressed`) fills with `panel-2` and switches to `text`. Settings jumps and context tabs follow the same pattern; the selected fill there is `accent-soft` with a `border-strong` outline. Runtime tabs use a 2px `accent` underline instead.
@@ -365,7 +365,7 @@ The Conversa / Configurações switch in the header: a 1px `border` frame with 0
 A floating `panel-float` capsule (1.15rem radius, 1px `border-strong`, resting whisper shadow) that holds, in order: the tools "+" button (opens a `panel` menu with attach, research depth, thinking level and an autonomous-mode pill toggle), the autosizing textarea (max 180px), a borderless permission-level select (`text-muted`, `danger` for full access, `accent` for read-only), quiet screen and voice icon buttons, and the round send button. While a generation is running, send is hidden and a red pill cancel button appears. Voice states recolor the mic button: recording is `danger`, hands-free listening uses an `accent` border.
 
 ### Conversation rail
-`panel` background with a hairline right border. From top to bottom: the masked logo with the serif wordmark, a `bg` project box (0.8rem radius), the primary "Nova conversa" button, search, and the conversation list. Each conversation is a 0.65rem row with a sans 500 title and a muted 0.6875rem preview. The active row gets an `accent-soft` fill, a `border-strong` outline and a 3px inset `accent` stripe on the left. The bottom of the rail holds the tools panel, settings (outlined `border`, `accent-soft` when pressed) and runtime status (an animated dot with an idle, thinking or tool state).
+`panel` background with a hairline right border. From top to bottom: the masked logo with the serif wordmark, a `bg` project box (0.8rem radius), the primary "Nova conversa" button, search, and the conversation list. Each conversation is a 0.65rem row with a sans 500 title and a muted 0.6875rem preview. The active row gets an `accent-soft` fill and a full 1px outline of `accent` mixed 55% with transparent. The bottom of the rail holds the tools panel, settings (outlined `border`, `accent-soft` when pressed) and runtime status (a dot with an idle, thinking or tool state; while thinking, three dots fade in a soft 1.4s opacity wave that is paused whenever Verna is idle).
 
 ### Messages
 - **Assistant:** no bubble. Plain text on `bg` at body size with line-height 1.85. Markdown headings in the serif, links in `accent` with a 3px underline offset, inline code on `accent-soft`, code blocks on `code-bg` (8px radius, copy button top-right), blockquotes with a 3px `accent` left rule in `text-muted`.
@@ -377,24 +377,24 @@ A floating `panel-float` capsule (1.15rem radius, 1px `border-strong`, resting w
 ### Cards / Containers
 - **Settings card:** `panel` background, 1px `border`, 1rem radius, 1.5rem padding and the resting whisper shadow. The header carries a mono `accent` section number, a 1.1rem/600 title and a muted description. Rows are divided by `border` hairlines.
 - **Workspace and activity cards:** `panel` or `bg` background, 1px `border`, 10px radius, 14 to 16px padding (older px layer).
-- **Welcome prompt tiles:** three `panel` tiles (0.85rem radius, `border-strong`, at least 8rem tall) with an `accent` glyph, a 500-weight label and a muted hint. On hover the border turns `accent` and the tile gets the soft gradient. They stack to one column at 800px.
+- **Welcome prompt tiles:** three `panel` tiles (0.85rem radius, `border-strong`, at least 8rem tall) with an `accent` glyph, a 500-weight label and a muted hint. On hover the border turns `accent` and the tile gets the `accent-soft` wash. They stack to one column at 800px.
 
 ### Dialogs
 - **Approval (signature of "Hiro stays in control"):** a native modal `<dialog>` whose `.modal` card is `panel` with a `border-strong` outline, 1rem radius, `0 18px 50px` shadow and a `modalPuff` entrance (280ms, slight blur-in). The tool name is set in mono `accent`, the arguments in a mono `bg` well, and the three actions are pills at the right: Cancelar (ghost), allow-for-this-conversation (ghost) and Confirmar (`accent-deep`, 600). The backdrop is `rgba(10,10,12,.6)`.
-- **Interactive question (toolkit menu):** a `panel` dialog up to 34rem wide with 1.5rem padding and a blurred `#080c146b` backdrop. It has an eyebrow, a serif 1.5rem question, numbered option rows (`panel-2`, 0.75rem radius, mono `accent` numbers, `accent` border on hover or focus) and an optional free-text area with an `accent` submit.
-- **Command palette (Ctrl+K):** a `panel` dialog up to 640px wide with 16px radius. Results are 7px-radius rows; the selected one gets an `accent-soft` fill and a 2px inset `accent` stripe.
+- **Interactive question (toolkit menu):** a `panel` dialog up to 34rem wide with 1.5rem padding and a blurred `#080c146b` backdrop. Its header is the serif 1.5rem question beside the close button, followed by numbered option rows (`panel-2`, 0.75rem radius, mono `accent` numbers, `accent` border on hover or focus) and an optional free-text area with an `accent` submit.
+- **Command palette (Ctrl+K):** a `panel` dialog up to 640px wide with 16px radius. Results are 7px-radius rows; the selected one gets an `accent-soft` fill and a 1px `accent` outline (45% mix).
 - **Workspace panels:** `bg` dialogs up to 820px wide with 16px radius over a `#0009` backdrop.
 
 ### Toasts
-Stacked top-right, up to 360px wide: `panel-2` cards with a `border-strong` outline, a 3px left border (`accent`, or the fixed success, warning and error hues), 10px radius and the toast shadow. A count shows when the same message repeats.
+Stacked top-right, up to 360px wide: `panel-2` cards with a 1px outline (`border-strong` for info; for success, warning and error the fixed hue mixed 70% with `text`, at 55% alpha), a label (Informação, Concluído, Aviso, Erro) led by a small dot in the same hue, 10px radius and the toast shadow. A count shows when the same message repeats.
 
 ### Context inspector
 A right-hand panel with a 3-up segmented tab bar (`bg` frame, `accent-soft` selected). Panes cover the plan (objective card on `panel-2`, an `accent` progress bar, step list with status glyphs), changed files (mono paths, a diff on `bg` with `diff-added` and `diff-removed`, undo controls) and browser tabs. The execution timeline uses `accent` dots on a `border-strong` spine, and errors turn the dot red.
 
 ### Motion
 - **Easing:** `--ease-out: cubic-bezier(.22, 1, .36, 1)` (used about 30 times). `--ease-soft` is used once, for the boot fade.
-- **Durations:** 120 to 180ms for state transitions (color, border, shadow, the hover lift at 160ms). Arrivals take 150 to 200ms (`verna-arrive`: 7px rise and fade for new messages, menus, chips and toasts; `verna-panel` for dialogs; `verna-context` for the inspector sliding in from 12px). The boot sequence runs 420 to 680ms (logo wipe, scale-in, name rise).
-- **Reduced motion:** honored everywhere. Animations and transitions collapse, and the hover lift is removed.
+- **Durations:** 120 to 180ms for state transitions (color, border, shadow, the hover ring at 160ms). Arrivals take 150 to 200ms (`verna-arrive`: 7px rise and fade for new messages, menus, chips and toasts; `verna-panel` for dialogs; `verna-context` for the inspector sliding in from 12px). The boot sequence runs 420 to 680ms (logo wipe, scale-in, name rise).
+- **Reduced motion:** honored everywhere. Animations and transitions collapse.
 
 ### Recorded drift in components (not fixed)
 - **Components restyled across many files.** The same selector is re-declared, with later files winning:

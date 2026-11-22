@@ -18,18 +18,15 @@ function showInteractiveMenu(payload) {
   dialog.setAttribute('aria-describedby', 'toolkitMenuHint');
   const header = document.createElement('header');
   header.className = 'menu-header';
-  const eyebrow = document.createElement('p');
-  eyebrow.className = 'eyebrow';
-  eyebrow.textContent = 'Uma pergunta para continuar';
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'menu-close btn-ghost';
   close.setAttribute('aria-label', 'Fechar pergunta');
   close.textContent = '×';
-  header.append(eyebrow, close);
   const title = document.createElement('h2');
   title.id = 'toolkitMenuQuestion';
   title.textContent = payload.question;
+  header.append(title, close);
   const body = document.createElement('div');
   body.className = 'menu-body';
   const options = document.createElement('div');
@@ -133,7 +130,7 @@ function showInteractiveMenu(payload) {
   cancel.addEventListener('click', () => submit(null));
   close.addEventListener('click', () => submit(null));
   footer.append(hint, cancel);
-  dialog.append(header, title, body, status, footer);
+  dialog.append(header, body, status, footer);
   dialog.addEventListener('cancel', event => { event.preventDefault(); submit(null); });
   dialog.addEventListener('keydown', event => {
     if (event.key === 'Tab') {

@@ -13,7 +13,7 @@
 .conv-new-btn { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; min-height: 2.65rem; }
 .conv-new-btn:hover { background: var(--accent); filter: brightness(1.08); }
 .conv-item { border-radius: .65rem; padding: .8rem .75rem; margin-bottom: .25rem; }
-.conv-item.active { background: var(--accent-soft); border-color: var(--border-strong); box-shadow: inset 3px 0 var(--accent); }
+.conv-item.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: none; }
 .chat-header { border-bottom: 1px solid var(--border); }
 .header-caption { font-size: .75rem; }
 .chat-scroll { gap: 2rem; }
@@ -37,7 +37,7 @@
 .settings-footer { flex-wrap: wrap; justify-content: flex-start; gap: .6rem; }
 .settings-footer button, .runtime-file button { min-height: 2.5rem; font-size: .8125rem; }
 #applyModel { margin-left: auto; background: var(--accent); color: var(--bg); border-color: var(--accent); }
-#modelStatus:not(:empty), #runtimeStatus:not(:empty) { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: .75rem 1rem; border-radius: .35rem; line-height: 1.65; }
+#modelStatus:not(:empty), #runtimeStatus:not(:empty) { border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); background: var(--accent-soft); padding: .75rem 1rem; border-radius: .35rem; line-height: 1.65; }
 .runtime-card { padding: 1.25rem; }
 .runtime-label label, .runtime-select-row select { font-size: .8125rem; }
 .runtime-hardware, .runtime-limit, .runtime-card .runtime-hint, .runtime-auto-toggle, .runtime-gpu-options, #runtimeGpuSummary { font-size: .75rem; }
@@ -55,7 +55,7 @@
 .welcome-description { max-width: 36rem; margin-inline: auto; }
 .chat-welcome { flex-shrink: 0; }
 .welcome-prompts button { border-radius: .85rem; min-height: 8rem; background: var(--panel); }
-.welcome-prompts button:hover { border-color: var(--accent); transform: translateY(-2px); }
+.welcome-prompts button:hover { border-color: var(--accent); }
 .welcome-prompts strong { font-size: .875rem; }
 .welcome-prompts small { font-size: .8125rem; line-height: 1.65; }
 .welcome-footnote { font-size: .75rem; }

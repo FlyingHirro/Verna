@@ -23,7 +23,7 @@ button:disabled { cursor: default; filter: none; }
 .conv-search { padding: 10px 12px; font-size: 13px; }
 .rail .conv-list { min-height: 50px; padding: 2px 0; }
 .conv-item { padding: 11px 10px; border: 1px solid transparent; }
-.conv-item.active { border-color: #627aca55; background: #627aca20; box-shadow: inset 3px 0 var(--accent); }
+.conv-item.active { border-color: #627aca55; background: #627aca20; }
 .conv-item-title { font-size: 13px; font-weight: 500; }
 .conv-item-preview { opacity: 1; font-size: 11px; margin-top: 4px; color: #93919e; }
 .conv-item-delete { min-height: 30px; width: 28px; }
