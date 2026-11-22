@@ -28,7 +28,7 @@ def folder_for(conversation_id):
 
 def _contains(parent, child):
     parent, child = _key(parent), _key(child)
-    return child == parent or child.startswith(parent.rstrip('\/') + os.sep)
+    return child == parent or child.startswith(parent.rstrip(os.sep + '/') + os.sep)
 
 
 def enclosing_project(folder):
