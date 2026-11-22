@@ -105,11 +105,13 @@ class VerificationState:
         return {p for p in self.baseline.keys() | current.keys()
                 if self.baseline.get(p) != current.get(p)}
 
-    def completion_error(self):
+    def completion_error(self, current=None, snapshots=None):
         # Share one fresh snapshot per directory for this attempt only. A later
         # completion attempt must still reread the code, including same-size edits.
-        snapshots = {}
-        current = self.current(snapshots)
+        if snapshots is None:
+            snapshots = {}
+        if current is None:
+            current = self.current(snapshots)
         changed = self.changed(current)
         for path in changed - current.keys():
             evidence=self.artifact_receipts.get(path) or {}

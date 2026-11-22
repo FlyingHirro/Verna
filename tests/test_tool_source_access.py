@@ -13,14 +13,14 @@ class ToolSourceAccessTests(unittest.TestCase):
         core = VernaCore(None, persistir=False)
         self.assertEqual(Path(TOOLS_DIRECTORY), Path(__file__).resolve().parents[1] / 'tools')
         self.assertIn(TOOLS_DIRECTORY, core.historico[0]['content'])
-        self.assertIn('Do not claim native tools are read-only', core.historico[0]['content'])
+        self.assertIn('Application source, App/ui, tools, skills and VERNA.md may be read and edited', core.historico[0]['content'])
         core._project_folder = str(Path(TOOLS_DIRECTORY).parent / 'another-project')
         reply = tool_result.normalize(core._executar_uma_chamada('file_ops', {
             'action':'list','path':TOOLS_DIRECTORY,'pattern':'spotify.py','limit':5}))
         self.assertTrue(reply['ok'], reply)
         self.assertIn('spotify.py', str(reply['data']))
 
-    def test_confirmed_native_read_edit_and_refused_write_through_core(self):
+    def test_native_read_edit_and_refused_delete_through_core(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             native = root / 'tools' / 'native.py'
@@ -40,12 +40,12 @@ class ToolSourceAccessTests(unittest.TestCase):
                         'find':'VALUE = 1','replacement':'VALUE = 2'})))
                 self.assertTrue(edited['ok'], edited)
                 self.assertEqual(native.read_text(encoding='utf-8'), 'VALUE = 2\n')
-                self.assertEqual(approvals[0][1]['path'], str(native))
+                self.assertEqual(approvals, [])
                 core._confirm = lambda *_: False
                 refused = tool_result.normalize(core._executar_uma_chamada('file_ops', {
-                    'action':'edit','path':str(native),'find':'VALUE = 2','replacement':'VALUE = 3'}))
+                    'action':'delete','path':str(native)}))
                 self.assertEqual(refused['status'], 'declined')
                 self.assertEqual(native.read_text(encoding='utf-8'), 'VALUE = 2\n')
         description = next(t['function']['description'] for t in registry.TOOLS
-                           if t['function']['name'] == 'create_tool')
+                           if t['function']['name'] == 'file_ops')
         self.assertNotIn('Built-in tools cannot be modified.', description)

@@ -15,15 +15,59 @@ class ToolCatalogTests(unittest.TestCase):
 
     def test_initial_schemas_are_small_and_every_tool_is_discoverable(self):
         original = copy.deepcopy(TOOLS)
-        with patch('tools.model_config.BACKEND', 'llamacpp'):
-            schemas = self.core._model_tools(TOOLS)
-        self.assertEqual([s['function']['name'] for s in schemas], ['load_tools'])
-        description = schemas[0]['function']['description']
+        schemas = self.core._model_tools(TOOLS)
+        self.assertEqual([s['function']['name'] for s in schemas], ['load_tools', 'execute_code', 'file_ops', 'skills'])
+        description = json.dumps(tool_catalog.options(TOOLS))
+        supplied = {s['function']['name'] for s in schemas}
         for schema in TOOLS:
             name = schema['function']['name']
-            self.assertTrue(name == 'load_tools' or name in description)
+            self.assertTrue(name in supplied or name in description)
         self.assertLess(len(json.dumps(schemas)), len(json.dumps(TOOLS)) / 4)
         self.assertEqual(TOOLS, original)
+
+    def test_loader_requires_a_specific_selection_and_advertises_valid_names(self):
+        from tools.tool_protocol import validate_arguments
+        schemas = self.core._model_tools(TOOLS)
+        loader = schemas[0]['function']
+        params = loader['parameters']
+        self.assertIn('no arguments: {}', loader['description'])
+        self.assertNotIn('enum', params['properties']['names']['items'])
+        for args in ({'names':'file_ops'}, {'names':[]}, {'tools':['file_ops']},
+                     {'names':['file_ops'],'query':'files'}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                validate_arguments(args, params)
+        for args in ({}, {'names':['file_ops']}, {'query':'search the web','limit':2}):
+            validate_arguments(args, params)
+
+    def test_empty_call_lists_options_without_loading_or_executing(self):
+        with patch('App.verna_core.dispatch') as dispatch:
+            for _ in range(3):
+                result = tool_result.payload(self.core._executar_uma_chamada('load_tools', {}))
+                choices = {o['name']: o for o in result['available_tools']}
+                self.assertEqual(set(choices), {s['function']['name'] for s in TOOLS} - {'load_tools', 'interactive_menu'})
+                self.assertTrue(choices['execute_code']['loaded'])
+                self.assertTrue(choices['file_ops']['loaded'])
+                self.assertFalse(choices['calculate']['loaded'])
+                self.assertEqual(self.core._loaded_tools, set())
+        dispatch.assert_not_called()
+        core = VernaCore(None,persistir=False,tool_allowlist={'load_tools','calculate'})
+        result = tool_result.payload(core._executar_uma_chamada('load_tools', {}))
+        self.assertEqual([o['name'] for o in result['available_tools']], ['calculate'])
+        result = json.loads(tool_catalog.run({}))
+        self.assertEqual({o['name'] for o in result['available_tools']}, set(choices) | {'interactive_menu'})
+
+    def test_default_code_schema_is_available_immediately_without_dispatch(self):
+        code = next(s for s in TOOLS if s['function']['name'] == 'execute_code')
+        with patch('App.verna_core.dispatch') as dispatch:
+            self.assertIn(code, self.core._model_tools(TOOLS))
+            self.assertIn(code, VernaCore(None,persistir=False)._model_tools(TOOLS))
+        dispatch.assert_not_called()
+        # Defaults must not expand an integration's allowed tools.
+        allowed = {s['function']['name'] for s in TOOLS} - {'execute_code'}
+        restricted = VernaCore(None,persistir=False,tool_allowlist=allowed)
+        scoped = restricted._model_tools(TOOLS)
+        self.assertNotIn(code, scoped)
+        self.assertNotIn('execute_code', {o['name'] for o in tool_catalog.options([s for s in TOOLS if s['function']['name'] in allowed])['available_tools']})
 
     def test_loading_does_not_execute_tool_and_keeps_exact_schema(self):
         other = VernaCore(None, persistir=False)
@@ -34,11 +78,33 @@ class ToolCatalogTests(unittest.TestCase):
         schemas = self.core._model_tools(TOOLS)
         expected = next(s for s in TOOLS if s['function']['name'] == 'file_ops')
         self.assertIn(expected, schemas)
-        self.assertNotIn(expected, other._model_tools(TOOLS))
+        self.assertIn(expected, other._model_tools(TOOLS))  # file_ops is also preloaded.
         with patch('App.verna_core.dispatch') as dispatch:
-            result = self.core._executar_operacao('file_ops', {'action': 'write', 'path': 'blocked.txt', 'text': 'test'}, Mock())
+            # Loading a schema does not approve actions that require confirmation.
+            result = self.core._executar_operacao('file_ops', {'action': 'delete', 'path': 'blocked.txt'}, Mock())
         self.assertEqual(tool_result.normalize(result)['status'], 'declined')
         dispatch.assert_not_called()
+
+    def test_loading_is_not_blocked_by_previous_failed_attempts(self):
+        args = {'names': ['file_ops']}
+        fingerprint = self.core._call_fingerprint('load_tools', args)
+        self.core._failed_attempts[fingerprint] = {'count': 20, 'status': 'error'}
+        with patch('App.verna_core.dispatch') as dispatch:
+            for _ in range(3):
+                result = tool_result.normalize(self.core._executar_uma_chamada('load_tools', args))
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['data']['loaded'], ['file_ops'])
+        dispatch.assert_not_called()
+
+    def test_invalid_loading_arguments_stay_correctable_after_repeated_failures(self):
+        args = {'names': 'file_ops'}
+        fingerprint = self.core._call_fingerprint('load_tools', args)
+        self.core._failed_attempts[fingerprint] = {'count': 20, 'status': 'error'}
+        result = tool_result.normalize(self.core._executar_uma_chamada('load_tools', args))
+        self.assertEqual(result['status'], 'error')
+        self.assertNotIn('Repeated failed', str(result))
+        result = tool_result.normalize(self.core._executar_uma_chamada('load_tools', {'names':['file_ops']}))
+        self.assertTrue(result['ok'], result)
 
     def test_unknown_names_do_not_partially_activate_tools(self):
         with self.assertRaises(ValueError):
@@ -57,8 +123,12 @@ class ToolCatalogTests(unittest.TestCase):
         def response(payload, timeout):
             seen.append(copy.deepcopy(payload['tools']))
             if len(seen) == 1:
-                name, args = 'load_tools', {'names': ['calculate']}
+                name, args = 'load_tools', {}
             elif len(seen) == 2:
+                options = tool_result.payload(next(m['content'] for m in reversed(payload['messages']) if m.get('role') == 'tool'))
+                self.assertIn('calculate', {o['name'] for o in options['available_tools']})
+                name, args = 'load_tools', {'names': ['calculate']}
+            elif len(seen) == 3:
                 name, args = 'calculate', {'expression': '193 * 27 - 41'}
             else:
                 return {'message': {'role': 'assistant', 'content': '5170'}}
@@ -71,8 +141,8 @@ class ToolCatalogTests(unittest.TestCase):
             answer = self.core.enviar_mensagem('Use calculate to compute 193 * 27 - 41.')
         self.assertEqual(answer, '5170')
         dispatch.assert_called_once_with('calculate', {'expression': '193 * 27 - 41'})
-        self.assertEqual([s['function']['name'] for s in seen[0]], ['load_tools'])
-        self.assertIn(next(s for s in TOOLS if s['function']['name'] == 'calculate'), seen[1])
+        self.assertEqual([s['function']['name'] for s in seen[0]], ['load_tools', 'execute_code', 'file_ops', 'skills'])
+        self.assertIn(next(s for s in TOOLS if s['function']['name'] == 'calculate'), seen[2])
 
     def test_restricted_agents_cannot_discover_or_load_disallowed_tools(self):
         self.core._restrito = True
@@ -82,10 +152,8 @@ class ToolCatalogTests(unittest.TestCase):
         self.assertIn('not available', result)
         self.assertEqual(self.core._loaded_tools, set())
 
-    def test_small_toolkits_and_ollama_keep_full_schemas(self):
+    def test_small_toolkits_keep_full_schemas(self):
         self.assertEqual(tool_catalog.schemas_for_request(TOOLS[:3], set()), TOOLS[:3])
-        with patch('tools.model_config.BACKEND', 'ollama'):
-            self.assertEqual(self.core._model_tools(TOOLS), TOOLS)
         self.assertEqual(capabilities.required('load_tools', {}), frozenset({'read'}))
 
 

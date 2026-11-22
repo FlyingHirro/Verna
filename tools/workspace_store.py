@@ -68,7 +68,23 @@ def listing(kind):
 
 def delete(kind, record_id):
     with connect() as conn:
+        if kind == 'task':
+            _discard_undo(conn, 'task_id', str(record_id))
         conn.execute('DELETE FROM records WHERE kind=? AND id=?', (kind, str(record_id)))
+
+
+def _discard_undo(conn, column, value):
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_undo'").fetchone():
+        conn.execute('PRAGMA secure_delete=ON')
+        if column == 'task_id':
+            conn.execute('DELETE FROM file_undo WHERE task_id=?', (value,))
+        else:
+            conn.execute('DELETE FROM file_undo WHERE conversation_id=?', (value,))
+
+
+def discard_conversation_undo(conversation_id):
+    with connect() as conn:
+        _discard_undo(conn, 'conversation_id', int(conversation_id))
 
 
 def update(kind, record_id, values, expected=None):
@@ -99,10 +115,6 @@ def assign(conversation_id, project_id):
     with connect() as conn:
         conn.execute('INSERT INTO project_chats VALUES(?,?) ON CONFLICT(conversation_id) DO UPDATE SET project_id=excluded.project_id',
                      (int(conversation_id), project_id or None))
-
-
-def same_project(left, right):
-    return project_for(left) == project_for(right)
 
 
 def project_members(conversation_id):
@@ -141,18 +153,50 @@ def interrupt_stale():
             save('task', {**task, 'status': 'interrupted'}, task['id'])
 
 
+REFERENCE_TEXT_CHARS = 4000
+REFERENCE_TOTAL_CHARS = 12000
+REFERENCE_TEXT_SUFFIXES = {'.txt', '.md', '.json', '.yaml', '.yml', '.csv',
+                           '.py', '.js', '.ts', '.html', '.css', '.toml', '.ini', '.rst'}
+
+
+def project_reference_path(name, folder=''):
+    """Resolve saved and manually entered references against their project."""
+    path = Path(name).expanduser()
+    if not path.is_absolute() and folder:
+        path = Path(folder).expanduser() / path
+    return path.resolve()
+
+
 def project_context(conversation_id):
     project = get('project', project_for(conversation_id))
     if not project:
         return ''
     context = {'name': project['name'], 'folder': project.get('folder', ''),
                'instructions': project.get('instructions', '')[:10000], 'references': []}
-    budget = 12000
+    budget = REFERENCE_TOTAL_CHARS
     for name in project.get('files', [])[:30]:
-        path = Path(name)
-        entry = {'path': str(path)}
-        if path.is_file() and path.suffix.lower() in {'.txt', '.md', '.json', '.yaml', '.yml', '.csv'} and path.stat().st_size <= min(4000, budget):
-            entry['text'] = path.read_text(encoding='utf-8', errors='replace')
-            budget -= len(entry['text'])
+        entry = {'path': str(name)}
+        try:
+            path = project_reference_path(name, context['folder'])
+            entry['path'] = str(path)
+            entry['size_bytes'] = path.stat().st_size
+            if not path.is_file():
+                entry['status'] = 'not_a_file'
+            elif path.suffix.lower() not in REFERENCE_TEXT_SUFFIXES:
+                entry.update(status='metadata_only', reason='Use a suitable file tool to inspect this format.')
+            elif not budget:
+                entry.update(status='budget_exhausted', truncated=True, next_offset=0,
+                             next_call={'tool': 'file_ops', 'arguments': {
+                                 'action': 'read', 'path': str(path), 'offset': 0}})
+            else:
+                from tools.text_reader import read_text_page
+                page = read_text_page(path, {'max_chars': min(REFERENCE_TEXT_CHARS, budget)})
+                entry.update(page, status='excerpt' if page['truncated'] else 'complete')
+                budget -= len(page['text'])
+                if page['truncated']:
+                    entry['next_call'] = {'tool': 'file_ops', 'arguments': {
+                        'action': 'read', 'path': str(path), 'offset': page['next_offset']}}
+        except (OSError, ValueError, TypeError) as exc:
+            entry.update(status='unavailable', error=str(exc))
         context['references'].append(entry)
     return json.dumps(context, ensure_ascii=False)

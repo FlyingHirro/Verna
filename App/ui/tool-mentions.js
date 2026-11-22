@@ -1,9 +1,9 @@
-/* Tool mentions stay in the ordinary draft/history as @tool_name tokens. */
+/* Tools and workflows stay in the ordinary draft/history as @name tokens. */
 (() => {
   const input = document.getElementById('input');
   const popup = document.createElement('div');
   popup.id = 'toolMentions'; popup.className = 'tool-mentions'; popup.hidden = true;
-  popup.setAttribute('role', 'listbox'); popup.setAttribute('aria-label', 'Ferramentas e anexos');
+  popup.setAttribute('role', 'listbox'); popup.setAttribute('aria-label', 'Skills, ferramentas e anexos');
   document.querySelector('.composer-wrap').append(popup);
   input.setAttribute('aria-controls', popup.id); input.setAttribute('aria-autocomplete', 'list');
   let catalog = null, loading = null, items = [], active = 0, sequence = 0;
@@ -31,7 +31,7 @@
     const current = token();
     if (!current) return close();
     if (item.attach && document.getElementById('attachBtn').disabled) return;
-    input.setRangeText(item.attach ? '' : '@' + item.name + ' ', current.start, current.end, 'end');
+    input.setRangeText(item.attach ? '' : '@' + (item.token || item.name) + ' ', current.start, current.end, 'end');
     close(); input.dispatchEvent(new Event('input', {bubbles:true})); input.focus();
     if (item.attach) document.getElementById('attachBtn').click();
   }
@@ -43,7 +43,7 @@
     popup.replaceChildren();
     let group = '';
     for (const [index, item] of items.entries()) {
-      const label = item.attach ? 'Adicionar' : 'Ferramentas';
+      const label = item.attach ? 'Adicionar' : item.skill ? 'Skills' : 'Ferramentas';
       if (label !== group) {
         const heading = document.createElement('div'); heading.className = 'mention-heading'; heading.textContent = group = label;
         popup.append(heading);
@@ -61,7 +61,7 @@
     }
     if (!items.length || error) {
       const notice = document.createElement('div'); notice.className = 'mention-heading';
-      notice.textContent = error ? 'Não foi possível carregar as ferramentas. Digite novamente para tentar.' : catalog === null ? 'Carregando ferramentas…' : 'Nenhuma ferramenta encontrada';
+      notice.textContent = error ? 'Não foi possível carregar todas as skills e ferramentas. Digite novamente para tentar.' : catalog === null ? 'Carregando skills e ferramentas…' : 'Nenhuma skill ou ferramenta encontrada';
       popup.append(notice);
     }
     popup.hidden = false; input.setAttribute('aria-expanded', 'true');
@@ -75,10 +75,16 @@
     render(current);
     if ((catalog !== null && wasOpen) || !window.pywebview?.api?.listar_ferramentas) return;
     try {
-      loading ||= window.pywebview.api.listar_ferramentas();
-      const result = await loading;
-      catalog = result.filter(t => typeof t.name === 'string' && typeof t.description === 'string');
-      if (ticket === sequence && token()) render(token());
+      loading ||= Promise.allSettled([window.pywebview.api.listar_ferramentas(),
+        window.pywebview.api.listar_skills?.() ?? {skills:[], errors:[]}]);
+      const [tools, workflows] = await loading;
+      const valid = list => (Array.isArray(list) ? list : []).filter(t => typeof t.name === 'string' && typeof t.description === 'string');
+      const toolList = valid(tools.status === 'fulfilled' ? tools.value : []);
+      const skillData = workflows.status === 'fulfilled' ? workflows.value : {skills:[]};
+      const skillList = valid(skillData.skills);
+      catalog = [...skillList.map(s => ({...s, skill:true,
+        token:toolList.some(t => t.name === s.name) ? 'skill:' + s.name : s.name})), ...toolList];
+      if (ticket === sequence && token()) render(token(), tools.status === 'rejected' || workflows.status === 'rejected' || skillData.errors?.length);
     } catch { if (ticket === sequence && token()) render(token(), true); }
     finally { loading = null; }
   }

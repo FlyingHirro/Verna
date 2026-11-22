@@ -5,7 +5,7 @@ from pathlib import Path
 from App.verna_core import EXTENSOES_IMAGEM, EXTENSOES_VIDEO, EXTENSOES_SEM_LEITURA_AUTOMATICA
 
 
-def describe(api, path, cid, name=None):
+def describe(api, path, cid, name=None, register=True):
     path=Path(path).expanduser().resolve()
     if not path.is_file(): raise ValueError('Arquivo não está mais disponível')
     size=path.stat().st_size;ext=path.suffix.lower();reason='';thumbnail=None;text_preview=None
@@ -33,10 +33,10 @@ def describe(api, path, cid, name=None):
                 kind='text'
                 text_preview=sample.decode('utf-8-sig',errors='replace')
                 if size>len(sample): text_preview+='\n…'
-    item=api._register_artifact(path,cid,None)
-    if name and item['name']!=name:
+    item=api._register_artifact(path,cid,None) if register else {}
+    if item and name and item['name']!=name:
         from tools import workspace_store as store
         item=store.update('artifact',item['id'],{'name':name})
     return {'path':str(path),'name':name or path.name,'size':size,'extension':ext or 'texto',
-            'supported':not reason,'reason':reason,'thumbnail':thumbnail,'artifact_id':item['id'],
+            'supported':not reason,'reason':reason,'thumbnail':thumbnail,'artifact_id':item.get('id'),
             'kind':kind,'text_preview':text_preview}

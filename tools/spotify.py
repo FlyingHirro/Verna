@@ -130,7 +130,7 @@ def _client():
     from spotipy.oauth2 import SpotifyPKCE
     from spotipy.cache_handler import CacheFileHandler
     if not os.environ.get("SPOTIPY_CLIENT_ID") or not os.environ.get("SPOTIPY_REDIRECT_URI"):
-        raise ValueError("Configure SPOTIPY_CLIENT_ID and SPOTIPY_REDIRECT_URI. For Spotify desktop apps use the exact callback http://127.0.0.1:8888/callback. See TOOLKIT.md.")
+        raise ValueError("Configure SPOTIPY_CLIENT_ID and SPOTIPY_REDIRECT_URI. For Spotify desktop apps use the exact callback http://127.0.0.1:8888/callback. See VERNA.md.")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     auth = SpotifyPKCE(client_id=os.environ["SPOTIPY_CLIENT_ID"],
                        redirect_uri=os.environ["SPOTIPY_REDIRECT_URI"],

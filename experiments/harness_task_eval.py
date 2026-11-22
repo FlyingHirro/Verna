@@ -134,6 +134,23 @@ def fixture_confirmation(project, name, args):
     return False
 
 
+def fixture_allows_dispatch(project, name, args):
+    if name == 'run_tests':
+        pattern = args.get('pattern', 'test*.py')
+        return (fixture_confirmation(project, name, args)
+                and isinstance(pattern, str) and '/' not in pattern and '\\' not in pattern
+                and ':' not in pattern and pattern not in {'.', '..'})
+    if name == 'file_ops':
+        if args.get('action') in {'read', 'list', 'glob', 'grep', 'csv'}:
+            pattern = args.get('pattern', '*')
+            return (_inside(project, args.get('path')) and isinstance(pattern, str)
+                    and not Path(pattern).anchor and '..' not in Path(pattern).parts)
+        return fixture_confirmation(project, name, args)
+    if name in {'verify_artifact', 'read_file', 'list_files'}:
+        return _inside(project, args.get('path', '.'))
+    return True
+
+
 def trusted_verification(core):
     """Capture runtime-owned receipts after the core consumed their one-shot IDs."""
     state = getattr(core, '_verification', None)
@@ -465,7 +482,7 @@ def grade(task, project, turns, evidence):
 
 
 def run_case(task, repeat, timeout, suite_control):
-    from App.verna_core import VernaCore
+    from App.verna_core import VernaCore, dispatch
     from tools import execution_control as execution, tool_result
     started = time.monotonic()
     turns = []
@@ -491,7 +508,22 @@ def run_case(task, repeat, timeout, suite_control):
                                          'update_plan', 'task_checkpoint', 'read_file', 'list_files', 'calculate',
                                          'concluir_tarefa_autonoma'})
         core._project_folder = str(project)
+        def guarded_dispatch(name, args):
+            if not fixture_allows_dispatch(project, name, args):
+                return tool_result.dumps('Benchmark tools are limited to the temporary project and its saved tests.', 'blocked')
+            return dispatch(name, args)
         original_request = core._consultar_com_recuperacao
+        original_stream = core._runtime_harness.stream
+        def record_stream(client_factory, payload, timeout, cancellation, request_id, protocol):
+            if requests and protocol in {'native', 'json'}:
+                from tools.llamacpp_backend.factory import metadata
+                info = metadata()
+                options = {**info['generation'], 'num_ctx': info['context'],
+                           'draft_num_predict': info['draft_tokens'], **payload.get('options', {})}
+                requests[-1].setdefault('attempts', []).append({'protocol': protocol,
+                    'options': options, 'think': payload.get('think')})
+            return original_stream(client_factory, payload, timeout, cancellation, request_id, protocol)
+        core._runtime_harness.stream = record_stream
         def record_request(payload, **kwargs):
             entry = {'options': copy.deepcopy(payload.get('options')), 'think': payload.get('think'),
                      'tool_names': [tool['function']['name'] for tool in payload.get('tools', [])],
@@ -508,7 +540,7 @@ def run_case(task, repeat, timeout, suite_control):
             return result
         core._consultar_com_recuperacao = record_request
         case_control = execution.ExecutionControl(timeout=timeout, parent=suite_control)
-        with execution.scope(case_control):
+        with execution.scope(case_control), patch('App.verna_core.dispatch', guarded_dispatch):
             for index, prompt in enumerate(task.prompts):
                 events.clear(); requests.clear()
                 turn = {'prompt': prompt}
@@ -565,12 +597,12 @@ def main():
         parser.error('repeats must be 1..10, timeout 30..900, suite-timeout 60..7200')
     from tools import execution_control as execution, action_log
     from tools.llamacpp_backend import factory
-    from App.verna_core import MAX_TOOL_ROUNDS, NUM_PREDICT_PADRAO
+    from tools.llamacpp_backend.settings import chat_profile
+    from App.verna_core import MAX_TOOL_ROUNDS
     report_path = args.report.resolve()
     report_path.parent.mkdir(parents=True, exist_ok=True)
     selected = [task for task in TASKS if not args.tasks or task.name in args.tasks]
-    settings = {'repeats': args.repeats, 'thinking': False, 'temperature': .8,
-                'autonomous_temperature': .7, 'num_predict': NUM_PREDICT_PADRAO,
+    settings = {'repeats': args.repeats, 'requested_thinking_level': 'desligado',
                 'tool_round_limit': MAX_TOOL_ROUNDS, 'task_timeout_seconds': args.timeout,
                 'suite_timeout_seconds': args.suite_timeout, 'selected_tasks': [task.name for task in selected]}
     report = {'kind': 'real_local_model', 'simulated_inference': False, 'suite': SUITE_VERSION,
@@ -589,7 +621,9 @@ def main():
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
     try:
         config = factory.configuration()
-        profile = config['profiles']['production_v5']
+        profile = chat_profile(config)
+        if not profile.get('model'):
+            raise ValueError('Carregue um GGUF antes de iniciar o benchmark.')
         report['model'] = {**factory.metadata(None), 'model_sha256': profile.get('model_sha256'),
                            'model_path': profile.get('model'), 'provider': 'llamacpp'}
         suite_control = execution.ExecutionControl(timeout=args.suite_timeout)

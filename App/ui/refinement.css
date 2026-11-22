@@ -1,0 +1,77 @@
+/* Shared hierarchy, readable controls and quiet surfaces across the workspace. */
+:root { --control-radius: .65rem; --focus-ring: var(--accent); }
+:root[data-theme="light"] { --text-muted: #5e6370; }
+:root[data-theme="sepia"] { --text-muted: #685a4a; }
+.skip-link { position: fixed; z-index: 1000; left: 1rem; top: -6rem; background: var(--accent); color: var(--bg); border-radius: .5rem; padding: .8rem 1rem; font-size: .875rem; }
+.skip-link:focus { top: 1rem; }
+.rail { background: var(--panel); padding-top: 1.25rem; }
+.brand { padding: .25rem .5rem 1.25rem; }
+.brand-name { font-size: 1.85rem; }
+.project-controls { padding: .75rem; background: var(--bg); border: 1px solid var(--border); border-radius: .8rem; }
+.project-controls .project-label { letter-spacing: .04em; }
+#manageProjects { color: var(--text-muted); }
+.conv-new-btn { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; min-height: 2.65rem; }
+.conv-new-btn:hover { background: var(--accent); filter: brightness(1.08); }
+.conv-item { border-radius: .65rem; padding: .8rem .75rem; margin-bottom: .25rem; }
+.conv-item.active { background: var(--accent-soft); border-color: var(--border-strong); box-shadow: inset 3px 0 var(--accent); }
+.chat-header { border-bottom: 1px solid var(--border); }
+.header-caption { font-size: .75rem; }
+.chat-scroll { gap: 2rem; }
+.msg-user .bubble { background: var(--panel-2); border-color: var(--border); }
+.bubble { line-height: 1.85; }
+.composer-wrap { padding-bottom: 1.25rem; }
+#composer { border-radius: 1.15rem; border-color: var(--border-strong); box-shadow: 0 .5rem 2rem #00000008; transition: border-color 150ms, box-shadow 150ms; }
+#composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 .5rem 2rem #00000008; }
+#input { font-size: .9375rem; line-height: 1.65; }
+.settings-content { max-width: 58rem; }
+.settings-page h1 { font-size: clamp(2rem,3.5vw,2.65rem); }
+.page-intro { max-width: 44rem; font-size: .875rem; margin-bottom: 1.4rem; }
+.settings-jumps { position: sticky; top: -1px; z-index: 8; display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 0 1.5rem; padding: .75rem; border: 1px solid var(--border-strong); border-radius: .85rem; background: var(--bg); box-shadow: 0 .25rem 1rem #00000008; }
+.settings-jumps button { background: transparent; border: 1px solid transparent; border-radius: .55rem; color: var(--text-muted); font: inherit; font-size: .8125rem; padding: .55rem .85rem; cursor: pointer; }
+.settings-jumps button:hover, .settings-jumps button[aria-current="location"] { background: var(--accent-soft); border-color: var(--border-strong); color: var(--text); }
+.settings-card { scroll-margin-top: 6rem; border-radius: 1rem; border-color: var(--border); box-shadow: 0 .25rem 1.5rem #00000005; padding: 1.5rem; }
+.settings-card h2 { font-size: 1.1rem; }
+.settings-card > header { padding-bottom: 1.25rem; }
+.settings-card header p, .setting-row p, .workspace-hint { font-size: .8125rem; line-height: 1.65; }
+.setting-row label { font-size: .875rem; }
+.settings-footer { flex-wrap: wrap; justify-content: flex-start; gap: .6rem; }
+.settings-footer button, .runtime-file button { min-height: 2.5rem; font-size: .8125rem; }
+#applyModel { margin-left: auto; background: var(--accent); color: var(--bg); border-color: var(--accent); }
+#modelStatus:not(:empty), #runtimeStatus:not(:empty) { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: .75rem 1rem; border-radius: .35rem; line-height: 1.65; }
+.runtime-card { padding: 1.25rem; }
+.runtime-label label, .runtime-select-row select { font-size: .8125rem; }
+.runtime-hardware, .runtime-limit, .runtime-card .runtime-hint, .runtime-auto-toggle, .runtime-gpu-options, #runtimeGpuSummary { font-size: .75rem; }
+.runtime-help { width: 1.5rem; height: 1.5rem; min-width: 1.5rem; min-height: 1.5rem; font-size: .75rem; }
+.runtime-control-value > input[type="number"] { height: 2.1rem; font-size: .8125rem; }
+.runtime-range { min-height: 1.75rem; }
+.runtime-range-ends { font-size: .6875rem; }
+.runtime-footer { background: var(--panel); padding: 1rem 0 .25rem; }
+.runtime-footer .settings-note { font-size: .75rem; }
+.runtime-footer #saveRuntime { margin-left: auto; }
+.runtime-footer #discardRuntime { color: var(--text-muted); }
+.runtime-card[data-dirty="true"] .runtime-footer { border-top-color: var(--accent); }
+.mention-option { min-height: 2.8rem; }
+.mention-option > span:last-child { font-size: .8125rem; }
+.welcome-description { max-width: 36rem; margin-inline: auto; }
+.chat-welcome { flex-shrink: 0; }
+.welcome-prompts button { border-radius: .85rem; min-height: 8rem; background: var(--panel); }
+.welcome-prompts button:hover { border-color: var(--accent); transform: translateY(-2px); }
+.welcome-prompts strong { font-size: .875rem; }
+.welcome-prompts small { font-size: .8125rem; line-height: 1.65; }
+.welcome-footnote { font-size: .75rem; }
+.modal { border: 1px solid var(--border-strong); border-radius: 1rem; }
+.modal-actions button { min-height: 2.75rem; padding-inline: 1.1rem; }
+:is(button,input,select,textarea,summary,a):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+@media(max-width:760px) {
+  .settings-jumps { gap: .2rem; padding: .4rem; }
+  .settings-jumps button { flex: 1; padding: .5rem .35rem; font-size: .75rem; }
+  .settings-card { padding: 1.1rem; }
+  #applyModel { margin-left: 0; }
+  .runtime-card { padding: 1rem; }
+  .runtime-footer { bottom: -.5rem; }
+  .runtime-footer .settings-note { flex-basis: 100%; }
+  .runtime-control-value { gap: .4rem; }
+}
+@media(prefers-reduced-motion:reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+@media(min-width:761px) and (max-height:850px) { .welcome-emblem { display: none; } .chat-welcome h1 { font-size: 3.25rem; } .chat-welcome .eyebrow { margin-bottom: .75rem; } .welcome-description { margin-block: 1rem 1.5rem; } .welcome-prompts button { min-height: 7rem; } }
+@media(forced-colors:active) { .runtime-range { appearance: auto; } .runtime-range::-webkit-slider-thumb { appearance: auto; } :focus-visible { outline-color: Highlight; } }

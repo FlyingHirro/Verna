@@ -121,7 +121,7 @@ class FileReadRecoveryTests(unittest.TestCase):
             {'role': 'assistant', 'content': '', 'tool_calls': [
                 {'function': {'name': 'read_file', 'arguments': {'path': str(self.path)}}}]},
             {'role': 'tool', 'tool_name': 'read_file', 'content': original}])
-        core.max_historico_chars = len(json.dumps(core.historico[0], ensure_ascii=False)) + 2500
+        core.max_historico_tokens = len(json.dumps(core.historico[0], ensure_ascii=False)) // 4 + 625
         core._podar_historico()
         tool_messages = [m for m in core.historico if m['role'] == 'tool']
         self.assertEqual(len(tool_messages), 1)

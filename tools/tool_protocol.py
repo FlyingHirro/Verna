@@ -36,7 +36,7 @@ def partial_json_response(text):
 
 
 def grammar_schema(schema):
-    """Distribute object siblings into anyOf branches for Ollama's grammar converter.
+    """Distribute object siblings into anyOf branches for the native grammar converter.
 
     Its converter selects anyOf before processing sibling properties/required.
     Leaving those siblings in place silently loses mandatory arguments.

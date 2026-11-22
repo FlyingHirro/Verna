@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-from ollama import ChatResponse
+from tools.llamacpp_backend.provider_client import ResponseView as ChatResponse
 from App.verna_core import VernaCore
 from tools import execution_control as execution, tool_result
 

@@ -53,7 +53,9 @@ class ContextContinuityTests(unittest.TestCase):
         with patch.object(resumed, '_preparar_toolkit'), patch.object(resumed, '_consultar_com_recuperacao', side_effect=model), \
              patch('App.verna_core.dispatch') as dispatch:
             result = resumed.enviar_mensagem('Continue, preserve the sentinel exactly.')
-        self.assertTrue(result.startswith('Tarefa incompleta:'), result)
+        self.assertEqual(result, 'Still blocked')
+        self.assertTrue(resumed._turn_outcome['response_delivered'])
+        self.assertEqual(resumed._checkpoint_store.load(seen[0]['task_id'])['status'], 'paused')
         self.assertEqual(seen[0]['task_id'], first._task_state['task_id'])
         self.assertIn('Keep sentinel.txt unchanged.', seen[0]['constraints'])
         self.assertIn('preserve the sentinel', seen[0]['user_updates'][-1])
@@ -65,7 +67,7 @@ class ContextContinuityTests(unittest.TestCase):
         with patch.object(core, '_preparar_toolkit'), patch.object(core, '_consultar_com_recuperacao', return_value=answer('Hello')):
             self.assertEqual(core.enviar_mensagem('Hello'), 'Hello')
         self.assertIsNone(core._plan)
-        self.assertEqual(core._checkpoint_store.load()['task_id'], saved_id)
+        self.assertEqual(core._checkpoint_store.load(resumable=True)['task_id'], saved_id)
         self.assertEqual(core._checkpoint_store.load()['status'], 'paused')
 
     def test_read_only_side_task_keeps_saved_work_and_can_resume_after_inspection(self):
@@ -76,7 +78,7 @@ class ContextContinuityTests(unittest.TestCase):
         args = {'action': 'read', 'path': str(path)}
         core._run_recorded_tool('file_ops', args, lambda: core._executar_uma_chamada('file_ops', args))
         core._save_task_checkpoint('completed', snapshot=True)
-        self.assertEqual(core._checkpoint_store.load()['task_id'], saved_id)
+        self.assertEqual(core._checkpoint_store.load(resumable=True)['task_id'], saved_id)
         resumed = core._executar_uma_chamada('task_checkpoint', {'action': 'resume', 'task_id': saved_id})
         self.assertTrue(tool_result.payload(resumed)['resumed'])
 
@@ -91,8 +93,9 @@ class ContextContinuityTests(unittest.TestCase):
         with patch.object(resumed, '_preparar_toolkit'), \
              patch.object(resumed, '_consultar_com_recuperacao', return_value=answer('Claimed done')):
             result = resumed.enviar_mensagem('Continue the code fix')
-        self.assertTrue(result.startswith('Tarefa incompleta:'), result)
-        self.assertIn('run_tests', result)
+        self.assertEqual(result, 'Claimed done')
+        self.assertEqual(resumed._turn_outcome['verification'], 'unverified')
+        self.assertIn('run_tests', resumed._verification.completion_error())
         self.assertEqual(path.read_text(), 'VALUE=2')
 
     def test_resume_rechecks_verified_artifact_bytes_without_replaying_write(self):
@@ -135,7 +138,7 @@ class ContextContinuityTests(unittest.TestCase):
 
     def test_compaction_preserves_structured_handoff_and_valid_tool_groups(self):
         core = self.core(); core._begin_task_turn('Inspect the actual files')
-        core.max_historico_chars = 25000
+        core.max_historico_tokens = 6250
         core._mensagem_tarefa = {'role': 'user', 'content': 'Current constraint: keep source files intact.'}
         core.historico.extend([{'role': 'user', 'content': 'Earlier decision: use blue. ' * 300},
                                {'role': 'assistant', 'content': 'Claimed result ' * 1000}, core._mensagem_tarefa])
@@ -145,6 +148,37 @@ class ContextContinuityTests(unittest.TestCase):
         self.assertEqual(summaries[0]['role'], 'user')
         self.assertIn(core._mensagem_tarefa, core.historico)
         self.assertIn('extractive', core._context_summary)
+
+    def test_live_context_budget_counts_active_schemas_and_can_exceed_old_history_limit(self):
+        for context in (4096, 98304):
+            with self.subTest(context=context):
+                core = VernaCore(None, persistir=False)
+                core.historico = [{'role': 'system', 'content': 'Minimal test prompt.'},
+                                  {'role': 'assistant', 'content': 'Older content ' * 20000}]
+                core._mensagem_tarefa = {'role': 'user', 'content': 'Current request'}
+                core.historico.append(core._mensagem_tarefa)
+                with patch.object(core, '_opcoes_thinking', return_value=(False, context)):
+                    payload = core._model_payload(4096)
+                self.assertIs(payload['messages'][-1], core._mensagem_tarefa)
+                self.assertTrue(payload['tools'])
+                budget = context - core._template_margin(context) - min(context // 4, 4096)
+                self.assertLessEqual(core._prompt_tokens(payload['messages'], payload['tools']), budget)
+                if context == 98304:
+                    self.assertGreater(core._tamanho_historico(), 62816)
+                else:
+                    self.assertFalse(any(message['role'] == 'assistant' for message in payload['messages']))
+
+    def test_too_small_window_preserves_current_request_and_stops_before_stream(self):
+        core = VernaCore(None, persistir=False)
+        core._mensagem_tarefa = {'role': 'user', 'content': 'Current request'}
+        core.historico.append(core._mensagem_tarefa)
+        with patch.object(core, '_opcoes_thinking', return_value=(False, 512)), \
+             patch.object(core._runtime_harness, 'stream') as stream:
+            payload = core._model_payload(4096)
+            with self.assertRaisesRegex(ValueError, '512 tokens'):
+                core._consultar_modelo_streaming(payload, timeout=5)
+            stream.assert_not_called()
+        self.assertIs(core.historico[-1], core._mensagem_tarefa)
 
     def test_summary_request_cannot_dispatch_tools_or_promote_data(self):
         core = self.core()

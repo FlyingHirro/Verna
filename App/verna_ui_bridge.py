@@ -71,6 +71,41 @@ class Api(WorkspaceFeatures):
         self.nivel_thinking_atual = "ligado"
         self._reminder_scheduler = ReminderScheduler(self._deliver_reminder)
         self._runtime_services = RuntimeServices(PASTA_PROJETO_VERNA)
+        from App.mobile_server import MobileServer
+        self._mobile = MobileServer(self)
+
+    def controle_celular(self, action='status'):
+        """Desktop-only pairing controls; never exposed as remote RPC."""
+        if action == 'start':
+            return self._mobile.start()
+        if action == 'start_tailscale':
+            return self._mobile.start_tailscale()
+        if action == 'stop':
+            return self._mobile.stop()
+        if action == 'rotate':
+            return self._mobile.rotate()
+        if action != 'status':
+            raise ValueError('Ação inválida.')
+        return self._mobile.status()
+
+    def configurar_mcp(self, action='get', config=None, server=None):
+        """Desktop settings only. Models cannot edit the MCP server configuration."""
+        from tools import mcp_client
+        if action == 'get':
+            import importlib.util
+            return {'config': json.dumps(mcp_client.load_config(), ensure_ascii=False, indent=2),
+                    'installed': importlib.util.find_spec('mcp') is not None}
+        if action == 'save':
+            return mcp_client.save_config(config)
+        if action == 'test':
+            result = mcp_client.request(server, 'list_tools', {})
+            return {'tools': [tool['name'] for tool in result['tools']]}
+        raise ValueError('Ação MCP inválida.')
+
+    def _mobile_event(self, kind, data):
+        mobile = getattr(self, '_mobile', None)
+        if mobile and (mobile.server or kind in ('confirm', 'menu', 'confirm_closed', 'menu_closed')):
+            mobile.publish(kind, data)
 
     def set_window(self, window):
         self._window = window
@@ -81,6 +116,10 @@ class Api(WorkspaceFeatures):
         self._reminder_scheduler.start()
 
     def stop_services(self):
+        from tools.mcp_client import close_all
+        close_all()
+        if getattr(self, '_mobile', None):
+            self._mobile.stop()
         try:
             self._stop_workspace()
         finally:
@@ -101,23 +140,51 @@ class Api(WorkspaceFeatures):
     def status_inferencia(self):
         """Read-only snapshot; unsupported metrics are deliberately absent."""
         from App.verna_core import MODELO
-        from tools.model_config import BACKEND
-        from tools.ollama_telemetry import recent
+        from tools.inference_telemetry import recent
         from tools.inference_metrics import memory_snapshot
-        runtime = {}
-        if BACKEND == 'llamacpp':
-            from tools.llamacpp_backend.factory import metadata
-            from tools.inference_metrics import runtime_snapshot
-            runtime = runtime_snapshot()
-            MODELO=metadata(None)['model']
-        return {"model": MODELO, "backend": BACKEND,
-                "engine": self._runtime_services.status().get(BACKEND, {}).get("state", "pending"),
-                'requests': [r for r in recent(100) if r.get('method')=='chat' and r.get('backend')==BACKEND][:10],
+        from tools.llamacpp_backend.factory import metadata
+        from tools.inference_metrics import runtime_snapshot
+        runtime = runtime_snapshot()
+        MODELO = metadata(None)['model']
+        return {"model": MODELO, "backend": 'llamacpp',
+                "engine": self._runtime_services.status().get('llamacpp', {}).get("state", "pending"),
+                'requests': [r for r in recent(100) if r.get('method') == 'chat' and r.get('backend') == 'llamacpp'][:10],
                 'runtime': runtime, 'memory': memory_snapshot()}
 
     def listar_ferramentas(self):
         from tools.registry import TOOLS
         return [{'name':t['function']['name'], 'description':t['function'].get('description','')} for t in TOOLS]
+
+    def listar_skills(self):
+        from tools.skills import catalog
+        return catalog()
+
+    def obter_configuracao_modelo(self):
+        from tools.llamacpp_backend.factory import runtime_settings
+        return runtime_settings()
+
+    def salvar_configuracao_modelo(self, changes):
+        if not self._envio_lock.acquire(blocking=False):
+            return {'ok':False, 'error':'Aguarde a geração terminar.'}
+        try:
+            from tools.llamacpp_backend.factory import update_settings
+            result = update_settings(changes)
+            for core in self._cores.values():
+                core._json_tool_mode = core._native_safe_mode = False
+                core._observacao_tokens = None
+            return {'ok':True, **result}
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {'ok':False, 'error':str(exc)}
+        finally:
+            self._envio_lock.release()
+
+    def escolher_arquivo_modelo(self, kind):
+        filters = {'projector':('Projetor de visão (*.gguf)',), 'draft_model':('Modelo draft (*.gguf)',),
+                   'executable':('llama-server (*.exe)',), 'backend':('Backend GPU (*.dll)',), 'embedding_model':('Modelo de embeddings (*.gguf)',)}
+        if kind not in filters:
+            raise ValueError('Tipo de arquivo inválido.')
+        selected = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=filters[kind])
+        return str(Path(selected[0]).resolve()) if selected else None
 
     def listar_modelos(self):
         from tools.llamacpp_backend.factory import configuration
@@ -130,9 +197,9 @@ class Api(WorkspaceFeatures):
         try:
             from tools.llamacpp_backend.factory import select_model
             result=select_model(path)
-            from tools.ollama_support import json_transport_needs_thinking
-            json_transport_needs_thinking.cache_clear()
-            for core in self._cores.values():core._json_tool_mode=False;core._native_safe_mode=False
+            for core in self._cores.values():
+                core._json_tool_mode = core._native_safe_mode = False
+                core._observacao_tokens = None
             return {'ok':True,**result,'thinking':opcoes_nivel_thinking()}
         except (OSError,ValueError,RuntimeError) as exc:
             return {'ok':False,'error':str(exc)}
@@ -153,23 +220,17 @@ class Api(WorkspaceFeatures):
         from tools.llamacpp_backend.factory import configuration
         from tools.llamacpp_backend.model_library import catalog
         import os
-        os.startfile(catalog(configuration())['directory'])
+        directory = catalog(configuration())['directory']
+        if not directory:
+            raise ValueError('Escolha a pasta de modelos primeiro.')
+        os.startfile(directory)
         return True
 
     def escolher_pasta_modelos(self):
-        from tools.llamacpp_backend.factory import configuration
+        from tools.llamacpp_backend.factory import set_models_directory
         selected=self._window.create_file_dialog(webview.FOLDER_DIALOG)
         if not selected:return None
-        config=configuration()
-        directory=Path(selected[0]).resolve(strict=True)
-        if not directory.is_dir():raise ValueError('Escolha uma pasta.')
-        import os
-        target=Path(os.environ.get('VERNA_LLAMACPP_CONFIG','').strip() or Path(PASTA_PROJETO_VERNA)/'.runtime/llamacpp.json')
-        # Store discovery separately; changing this folder never changes the loaded model.
-        saved=json.loads(target.read_text(encoding='utf-8'))
-        saved['models_directory']=str(directory)
-        temporary=target.with_suffix('.tmp');temporary.write_text(json.dumps(saved,indent=2),encoding='utf-8');temporary.replace(target)
-        config['models_directory']=str(directory)
+        set_models_directory(selected[0])
         return self.listar_modelos()
 
     def _deliver_reminder(self, item):
@@ -222,7 +283,7 @@ class Api(WorkspaceFeatures):
                 interact=self._interact,
                 nivel_thinking=self.nivel_thinking_atual,
                 on_progresso_autonomo=lambda text: self._bound_progress(conversation_id, text),
-                on_pensamento=lambda text: self._on_pensamento(text) if conversation_id == self.conversation_id_ativa else None,
+                on_pensamento=lambda text: self._thought_for_conversation(conversation_id, text),
                 on_texto=self._on_texto,
             )
             self._cores[conversation_id] = core
@@ -302,6 +363,7 @@ class Api(WorkspaceFeatures):
                for t in workspace_store.listing('task')):
             raise ValueError('Cancele ou aguarde as tarefas desta conversa antes de excluí-la.')
         conversation_store.excluir_conversa(conversation_id)
+        workspace_store.discard_conversation_undo(conversation_id)
         self._cores.pop(conversation_id, None)
 
         conversas = self.listar_conversas()
@@ -322,6 +384,10 @@ class Api(WorkspaceFeatures):
     # --- called from JS: thinking level --------------------------------------
 
     def obter_nivel_thinking(self):
+        options = opcoes_nivel_thinking()
+        if options and self.nivel_thinking_atual not in {option['value'] for option in options}:
+            default = next((option for option in options if option.get('default')), options[0])
+            self.definir_nivel_thinking(default['value'])
         return self.nivel_thinking_atual
 
     def obter_opcoes_nivel_thinking(self):
@@ -388,7 +454,13 @@ class Api(WorkspaceFeatures):
         payload = json.dumps({"texto": texto})
         self._window.evaluate_js(f"window.vernaUI.onPensamento({payload})")
 
+    def _thought_for_conversation(self, conversation_id, text):
+        self._mobile_event('thought', {'conversation_id': conversation_id, 'text': text})
+        if conversation_id == self.conversation_id_ativa:
+            self._on_pensamento(text)
+
     def _on_texto(self, event):
+        self._mobile_event('text', event)
         if self._window and event['conversation_id'] == self.conversation_id_ativa:
             self._window.evaluate_js('window.vernaUI.onTexto(' + json.dumps(event) + ')')
 
@@ -420,7 +492,7 @@ class Api(WorkspaceFeatures):
 
     def enviar_mensagem(self, texto, anexos=None, pesquisa_profunda=False, request_id=None):
         """Runs on pywebview's per-call worker thread, so it's safe for this
-        to block on Ollama and, indirectly, on a confirmation modal."""
+        to block on the model and, indirectly, on a confirmation modal."""
         with self._state_lock:
             conversation_id = self.conversation_id_ativa
             if conversation_id is None:
@@ -445,6 +517,7 @@ class Api(WorkspaceFeatures):
             self._confirm_result = bool(aceito)
             self._confirm_pending_id = None
             self._confirm_event.set()
+            self._mobile_event('confirm_closed', confirm_id)
             return True
 
     # --- called from VernaCore (worker thread) -> pushed into JS ----------
@@ -492,24 +565,22 @@ class Api(WorkspaceFeatures):
     def responder_menu(self, menu_id, value=None):
         with self._confirm_lock:
             pending = self._menu_pending
-            if not pending or pending["id"] != menu_id:
+            if not pending or pending["id"] != menu_id or pending['event'].is_set():
                 return False
-            if value is not None and (not isinstance(value, str) or len(value) > 10000):
+            if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > 10000):
                 return False
             if value is not None and not pending["allow_custom"] and value not in pending["options"]:
                 return False
             pending["value"] = value
             pending["event"].set()
+            self._mobile_event('menu_closed', menu_id)
             return True
 
     def _interact(self, args, task_id=None, conversation_id=None):
         import uuid
-        options = args.get("options")
-        if not isinstance(options, list) or not 1 <= len(options) <= 12 or any(not isinstance(x, str) or not x.strip() for x in options):
-            raise ValueError("options must contain 1..12 nonempty strings")
-        question = str(args.get("question", "")).strip()
-        if not question or len(question) > 2000 or any(len(x) > 1000 for x in options):
-            raise ValueError("Invalid question or options too long")
+        from tools.interaction import validate
+        args = validate(args)
+        options, question = args['options'], args['question']
         if not self._window:
             return {"cancelled": True, "reason": "No active UI"}
         with self._dialog_lock:
@@ -522,12 +593,14 @@ class Api(WorkspaceFeatures):
             try:
                 payload = {"id": pending["id"], "question": question, "options": options, "allow_custom": pending["allow_custom"],
                            "conversation_id": conversation_id, "task_id": task_id}
+                self._mobile_event('menu', payload)
                 self._window.evaluate_js("window.vernaUI.onMenuNeeded(" + json.dumps(payload) + ")")
                 answered = execution.wait(pending["event"], 300)
                 return {"cancelled": pending["value"] is None, "answer": pending["value"], "timed_out": not answered}
             finally:
                 with self._confirm_lock:
                     self._menu_pending = None
+                self._mobile_event('menu_closed', pending['id'])
                 self._window.evaluate_js("window.vernaUI.onMenuExpired(" + json.dumps(pending["id"]) + ")")
 
     def _confirm(self, nome, args):
@@ -552,6 +625,7 @@ class Api(WorkspaceFeatures):
         payload = json.dumps({"id": confirm_id, "nome": nome, "args": args or {},
                               "conversation_id": task.get('conversation_id') if task else None,
                               "task_id": task_id})
+        self._mobile_event('confirm', json.loads(payload))
         self._window.evaluate_js(f"window.vernaUI.onConfirmNeeded({payload})")
         try:
             answered = execution.wait(self._confirm_event, 300)
@@ -560,8 +634,10 @@ class Api(WorkspaceFeatures):
                 self._confirm_pending_id = None
                 self._confirm_result = False
             self._window.evaluate_js(f"window.vernaUI.onConfirmExpired({confirm_id})")
+            self._mobile_event('confirm_closed', confirm_id)
             raise
         if not answered:
+            self._mobile_event('confirm_closed', confirm_id)
             with self._confirm_lock:
                 if self._confirm_pending_id == confirm_id:
                     self._confirm_pending_id = None

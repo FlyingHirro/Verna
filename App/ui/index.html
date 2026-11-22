@@ -13,9 +13,16 @@
   <link rel="stylesheet" href="interaction.css" />
   <link rel="stylesheet" href="motion.css" />
   <link rel="stylesheet" href="appearance.css" />
+  <link rel="stylesheet" href="runtime-settings.css" />
+  <link rel="stylesheet" href="mcp-settings.css" />
+  <link rel="stylesheet" href="refinement.css" />
+  <link rel="stylesheet" href="toolkit-menu.css" />
+  <link rel="stylesheet" href="hover.css" />
+  <link rel="stylesheet" href="context-activity.css" />
   <script src="appearance.js"></script>
 </head>
 <body class="booting">
+  <a class="skip-link" href="#input">Pular para a mensagem</a>
 
   <!-- Startup animation -->
   <div class="boot-screen" id="bootScreen" aria-hidden="true">
@@ -132,8 +139,8 @@
               </div>
               <div class="tools-menu-divider"></div>
               <label class="tools-menu-section" for="thinkingSelect">
-                <span class="tools-menu-heading">Thinking</span>
-                <select class="thinking-select" id="thinkingSelect" title="Thinking do modelo">
+                <span class="tools-menu-heading">Pensamento</span>
+                <select class="thinking-select" id="thinkingSelect" title="Pensamento do modelo">
                   <option value="ligado" selected>Ligado (padrão)</option>
                   <option value="desligado">Desligado</option>
                 </select>
@@ -141,7 +148,7 @@
               <div class="tools-menu-divider"></div>
               <label class="loop-mode-option" id="autonomoSwitchWrap" title="Continua trabalhando até concluir ou você cancelar">
                 <span class="loop-mode-copy">
-                  <span class="research-option-title">Modo looping</span>
+                  <span class="research-option-title">Modo autônomo</span>
                   <span class="research-option-description">Continua trabalhando até terminar</span>
                 </span>
                 <input type="checkbox" id="autonomoSwitch" />
@@ -168,7 +175,15 @@
         <div class="settings-content">
           <p class="eyebrow">SEU ESPAÇO, DO SEU JEITO</p>
           <h1 id="settingsTitle" tabindex="-1">Configurações</h1>
-          <p class="page-intro">Um ambiente mais confortável para as suas ideias. As alterações são aplicadas na hora.</p>
+          <p class="page-intro">Seu modelo, sua aparência, seu jeito de trabalhar. A aparência muda na hora; os ajustes do modelo são aplicados ao salvar.</p>
+          <nav class="settings-jumps" aria-label="Seções das configurações">
+            <button type="button" data-settings-target="modelsTitle">Modelo local</button>
+            <button type="button" data-settings-target="runtimeTitle">Inferência</button>
+            <button type="button" data-settings-target="mobileTitle">Celular Android</button>
+            <button type="button" data-settings-target="mcpTitle">MCP</button>
+            <button type="button" data-settings-target="appearanceTitle">Aparência</button>
+            <button type="button" data-settings-target="workspaceSettingsTitle">Workspace</button>
+          </nav>
           <section class="settings-card" aria-labelledby="modelsTitle">
             <header><div><h2 id="modelsTitle">Modelo local</h2><p>Coloque um GGUF na pasta de modelos e selecione abaixo.</p></div></header>
             <p id="modelsDirectory" class="workspace-hint"></p>
@@ -177,9 +192,135 @@
             <footer class="settings-footer"><button type="button" id="openModelsDirectory">Abrir pasta</button><button type="button" id="chooseModelsDirectory">Escolher pasta</button><button type="button" id="refreshModels">Atualizar lista</button><button type="button" id="applyModel">Carregar modelo</button><button type="button" id="unloadModel">Descarregar modelo</button></footer>
             <p id="modelStatus" role="status"></p>
           </section>
+          <section class="settings-card runtime-card" aria-labelledby="runtimeTitle">
+            <header><div><h2 id="runtimeTitle">Inferência do modelo</h2><p id="runtimeModel">Carregando configurações…</p></div><span id="runtimeLoadState" class="runtime-state">Local</span></header>
+            <div id="runtimeHardware" class="runtime-hardware"></div>
+            <div class="runtime-tabs" role="tablist" aria-label="Ajustes de inferência">
+              <button type="button" id="runtimeLoadTab" role="tab" aria-controls="runtimeLoadPanel" aria-selected="true" data-runtime-tab="load">Carregamento</button>
+              <button type="button" id="runtimeGenerationTab" role="tab" aria-controls="runtimeGenerationPanel" aria-selected="false" tabindex="-1" data-runtime-tab="generation">Geração</button>
+              <button type="button" id="runtimeFilesTab" role="tab" aria-controls="runtimeFilesPanel" aria-selected="false" tabindex="-1" data-runtime-tab="files">Arquivos e servidor</button>
+            </div>
+            <form id="runtimeForm">
+              <fieldset id="runtimeFields" disabled>
+                <div id="runtimeLoadPanel" role="tabpanel" aria-labelledby="runtimeLoadTab" data-runtime-panel="load">
+                <div class="runtime-control" data-slider="linear" data-special="gpu">
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeGpu">Offload para GPU</label><button type="button" class="runtime-help" aria-label="Sobre Offload para GPU" aria-controls="runtimeGpuHint" aria-expanded="false" title="Escolha quantas camadas vão para a GPU. O máximo inclui a camada de saída. Mais camadas usam mais VRAM.">?</button></div><div class="runtime-control-value"><input id="runtimeGpu" type="number" min="0" max="1000" step="1" required /></div></div>
+                  <p id="runtimeGpuHint" class="runtime-hint" hidden>Escolha quantas camadas vão para a GPU. O máximo inclui a camada de saída. Mais camadas usam mais VRAM.</p>
+                </div>
+                  <div class="runtime-gpu-options"><label class="runtime-auto-toggle"><input id="runtimeGpuAuto" type="checkbox" /> Automático</label><button type="button" id="runtimeGpuAll" class="runtime-text-button">Usar máximo</button><span id="runtimeGpuSummary"></span></div>
+                <div class="runtime-control" data-slider="log" data-snap="256">
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeContext">Contexto (tokens)</label><button type="button" class="runtime-help" aria-label="Sobre Contexto (tokens)" aria-controls="runtimeContextHint" aria-expanded="false" title="Histórico, ferramentas, pensamento e resposta compartilham este espaço. Contextos maiores usam mais memória.">?</button></div><div class="runtime-control-value"><input id="runtimeContext" type="number" min="512" max="1048576" step="1" required /></div></div>
+                  <p id="runtimeContextHint" class="runtime-hint" hidden>Histórico, ferramentas, pensamento e resposta compartilham este espaço. Contextos maiores usam mais memória.</p>
+                </div>
+                  <p id="runtimeContextLimit" class="runtime-limit"></p>
+                <div class="runtime-control" data-slider="linear" data-auto-value="0">
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeThreads">Threads da CPU</label><button type="button" class="runtime-help" aria-label="Sobre Threads da CPU" aria-controls="runtimeThreadsHint" aria-expanded="false" title="O automático usa o padrão do llama.cpp. O slider acompanha as threads disponíveis nesta CPU.">?</button></div><div class="runtime-control-value"><input id="runtimeThreads" type="number" min="0" max="1024" step="1" required /></div></div>
+                  <p id="runtimeThreadsHint" class="runtime-hint" hidden>O automático usa o padrão do llama.cpp. O slider acompanha as threads disponíveis nesta CPU.</p>
+                </div>
+                <div class="runtime-control" data-slider="powers" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeBatch">Batch de processamento</label><button type="button" class="runtime-help" aria-label="Sobre Batch de processamento" aria-controls="runtimeBatchHint" aria-expanded="false" title="Quantidade de tokens processados em um lote. Valores maiores podem acelerar a leitura do contexto e usar mais memória.">?</button></div><div class="runtime-control-value"><input id="runtimeBatch" type="number" min="32" max="8192" step="1" required /></div></div>
+                  <p id="runtimeBatchHint" class="runtime-hint" hidden>Quantidade de tokens processados em um lote. Valores maiores podem acelerar a leitura do contexto e usar mais memória.</p>
+                </div>
+                <div class="runtime-control" data-slider="powers" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeUbatch">Microbatch</label><button type="button" class="runtime-help" aria-label="Sobre Microbatch" aria-controls="runtimeUbatchHint" aria-expanded="false" title="Tamanho físico de cada lote na GPU. Deve ser menor ou igual ao batch de processamento.">?</button></div><div class="runtime-control-value"><input id="runtimeUbatch" type="number" min="32" max="8192" step="1" required /></div></div>
+                  <p id="runtimeUbatchHint" class="runtime-hint" hidden>Tamanho físico de cada lote na GPU. Deve ser menor ou igual ao batch de processamento.</p>
+                </div>
+                <div class="setting-row runtime-select-row"><div class="runtime-label"><label for="runtimeFlash">Flash Attention</label><button type="button" class="runtime-help" aria-label="Sobre Flash Attention" aria-controls="runtimeFlashHint" aria-expanded="false" title="Pode reduzir o uso de memória e acelerar a atenção. Automática deixa o runtime decidir.">?</button><p id="runtimeFlashHint" class="runtime-hint" hidden>Pode reduzir o uso de memória e acelerar a atenção. Automática deixa o runtime decidir.</p></div><select id="runtimeFlash"><option value="auto">Automática</option><option value="on">Ligada</option><option value="off">Desligada</option></select></div>
+                  <div class="runtime-cache-grid">
+                <div class="setting-row runtime-select-row"><div class="runtime-label"><label for="runtimeCacheK">Cache KV · K</label><button type="button" class="runtime-help" aria-label="Sobre Cache KV · K" aria-controls="runtimeCacheKHint" aria-expanded="false" title="Formatos quantizados economizam memória; a compatibilidade depende do modelo e do backend.">?</button><p id="runtimeCacheKHint" class="runtime-hint" hidden>Formatos quantizados economizam memória; a compatibilidade depende do modelo e do backend.</p></div><select id="runtimeCacheK"><option>f16</option><option>q8_0</option><option>q4_0</option><option>q4_1</option><option>q5_0</option><option>q5_1</option><option>iq4_nl</option><option>bf16</option><option>f32</option></select></div>
+                <div class="setting-row runtime-select-row"><div class="runtime-label"><label for="runtimeCacheV">Cache KV · V</label><button type="button" class="runtime-help" aria-label="Sobre Cache KV · V" aria-controls="runtimeCacheVHint" aria-expanded="false" title="Formatos quantizados economizam memória; a compatibilidade depende do modelo e do backend.">?</button><p id="runtimeCacheVHint" class="runtime-hint" hidden>Formatos quantizados economizam memória; a compatibilidade depende do modelo e do backend.</p></div><select id="runtimeCacheV"><option>f16</option><option>q8_0</option><option>q4_0</option><option>q4_1</option><option>q5_0</option><option>q5_1</option><option>iq4_nl</option><option>bf16</option><option>f32</option></select></div>
+                  </div>
+                </div>
+                <div id="runtimeGenerationPanel" role="tabpanel" aria-labelledby="runtimeGenerationTab" data-runtime-panel="generation" hidden>
+                <div class="runtime-control" data-slider="linear" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeTemperature">Temperatura</label><button type="button" class="runtime-help" aria-label="Sobre Temperatura" aria-controls="runtimeTemperatureHint" aria-expanded="false" title="Valores menores deixam a geração mais previsível; valores maiores aumentam a variedade.">?</button></div><div class="runtime-control-value"><input id="runtimeTemperature" type="number" min="0" max="2" step="0.01" required /></div></div>
+                  <p id="runtimeTemperatureHint" class="runtime-hint" hidden>Valores menores deixam a geração mais previsível; valores maiores aumentam a variedade.</p>
+                </div>
+                <div class="runtime-control" data-slider="log" data-snap="64">
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeOutput">Limite de saída (tokens)</label><button type="button" class="runtime-help" aria-label="Sobre Limite de saída (tokens)" aria-controls="runtimeOutputHint" aria-expanded="false" title="Pensamento e resposta final compartilham este orçamento.">?</button></div><div class="runtime-control-value"><input id="runtimeOutput" type="number" min="64" max="131072" step="1" required /></div></div>
+                  <p id="runtimeOutputHint" class="runtime-hint" hidden>Pensamento e resposta final compartilham este orçamento.</p>
+                </div>
+                <div class="runtime-control" data-slider="log" data-snap="64" data-auto-value="-1">
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeThinkingBudget">Limite de pensamento (tokens)</label><button type="button" class="runtime-help" aria-label="Sobre Limite de pensamento (tokens)" aria-controls="runtimeThinkingBudgetHint" aria-expanded="false" title="O automático reserva até 1024 tokens ou um quarto da saída para a resposta final.">?</button></div><div class="runtime-control-value"><input id="runtimeThinkingBudget" type="number" min="-1" max="131072" step="1" required /></div></div>
+                  <p id="runtimeThinkingBudgetHint" class="runtime-hint" hidden>O automático reserva até 1024 tokens ou um quarto da saída para a resposta final.</p>
+                </div>
+                <div class="runtime-control" data-slider="linear" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeDraft">Tokens de draft</label><button type="button" class="runtime-help" aria-label="Sobre Tokens de draft" aria-controls="runtimeDraftSliderHint" aria-expanded="false" title="0 desativa. O modelo principal verifica os tokens sugeridos antes de aceitá-los.">?</button></div><div class="runtime-control-value"><input id="runtimeDraft" type="number" min="0" max="16" step="1" required /></div></div>
+                  <p id="runtimeDraftSliderHint" class="runtime-hint" hidden>0 desativa. O modelo principal verifica os tokens sugeridos antes de aceitá-los.</p>
+                </div>
+                <div class="setting-row runtime-select-row"><div class="runtime-label"><label for="runtimeDraftMode">Método de draft</label><button type="button" class="runtime-help" aria-label="Sobre Método de draft" aria-controls="runtimeDraftModeHint" aria-expanded="false" title="Automático detecta MTP integrado ao GGUF ou usa o arquivo draft configurado.">?</button><p id="runtimeDraftModeHint" class="runtime-hint" hidden>Automático detecta MTP integrado ao GGUF ou usa o arquivo draft configurado.</p></div><select id="runtimeDraftMode"><option value="auto">Automático</option><option value="mtp">MTP / assistente MTP</option><option value="draft">Modelo draft separado</option></select></div>
+                  <p id="runtimeDraftHint" class="runtime-limit"></p>
+                <div class="runtime-control" data-slider="linear" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeTopK">Top K</label><button type="button" class="runtime-help" aria-label="Sobre Top K" aria-controls="runtimeTopKHint" aria-expanded="false" title="Limita a escolha aos K tokens mais prováveis. 0 desativa este filtro.">?</button></div><div class="runtime-control-value"><input id="runtimeTopK" type="number" min="0" max="1000" step="1" required /></div></div>
+                  <p id="runtimeTopKHint" class="runtime-hint" hidden>Limita a escolha aos K tokens mais prováveis. 0 desativa este filtro.</p>
+                </div>
+                <div class="runtime-control" data-slider="linear" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeTopP">Top P</label><button type="button" class="runtime-help" aria-label="Sobre Top P" aria-controls="runtimeTopPHint" aria-expanded="false" title="Seleciona um conjunto de tokens com esta probabilidade acumulada. 1 desativa este filtro.">?</button></div><div class="runtime-control-value"><input id="runtimeTopP" type="number" min="0" max="1" step="0.01" required /></div></div>
+                  <p id="runtimeTopPHint" class="runtime-hint" hidden>Seleciona um conjunto de tokens com esta probabilidade acumulada. 1 desativa este filtro.</p>
+                </div>
+                <div class="runtime-control" data-slider="linear" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeMinP">Min P</label><button type="button" class="runtime-help" aria-label="Sobre Min P" aria-controls="runtimeMinPHint" aria-expanded="false" title="Descarta tokens pouco prováveis em relação ao mais provável. 0 desativa este filtro.">?</button></div><div class="runtime-control-value"><input id="runtimeMinP" type="number" min="0" max="1" step="0.01" required /></div></div>
+                  <p id="runtimeMinPHint" class="runtime-hint" hidden>Descarta tokens pouco prováveis em relação ao mais provável. 0 desativa este filtro.</p>
+                </div>
+                <div class="runtime-control" data-slider="linear" >
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeRepeat">Penalidade de repetição</label><button type="button" class="runtime-help" aria-label="Sobre Penalidade de repetição" aria-controls="runtimeRepeatHint" aria-expanded="false" title="1 não penaliza; valores maiores reduzem a repetição.">?</button></div><div class="runtime-control-value"><input id="runtimeRepeat" type="number" min="0" max="2" step="0.01" required /></div></div>
+                  <p id="runtimeRepeatHint" class="runtime-hint" hidden>1 não penaliza; valores maiores reduzem a repetição.</p>
+                </div>
+                <div class="runtime-control" data-slider="log" data-snap="64">
+                  <div class="runtime-control-head"><div class="runtime-label"><label for="runtimeRepeatWindow">Janela de repetição (tokens)</label><button type="button" class="runtime-help" aria-label="Sobre Janela de repetição (tokens)" aria-controls="runtimeRepeatWindowHint" aria-expanded="false" title="Quantos tokens anteriores são considerados pela penalidade de repetição.">?</button></div><div class="runtime-control-value"><input id="runtimeRepeatWindow" type="number" min="0" max="1048576" step="1" required /></div></div>
+                  <p id="runtimeRepeatWindowHint" class="runtime-hint" hidden>Quantos tokens anteriores são considerados pela penalidade de repetição.</p>
+                </div>
+                </div>
+                <div id="runtimeFilesPanel" role="tabpanel" aria-labelledby="runtimeFilesTab" data-runtime-panel="files" hidden>
+                  <p class="settings-note">Deixe o draft separado vazio para usar MTP integrado ao GGUF. O projetor habilita imagens em modelos compatíveis.</p>
+                  <div class="runtime-file"><label for="runtimeDraftFile">Modelo draft / assistente MTP</label><input id="runtimeDraftFile" type="text" placeholder="Nenhum arquivo separado" /><button type="button" data-runtime-file="draft_model">Escolher draft</button></div>
+                  <div class="runtime-file"><label for="runtimeProjector">Projetor de visão</label><input id="runtimeProjector" type="text" placeholder="Sem projetor" /><button type="button" data-runtime-file="projector">Escolher projetor</button></div>
+                  <div class="runtime-file"><label for="runtimeExecutable">Executável llama-server</label><input id="runtimeExecutable" type="text" required /><button type="button" data-runtime-file="executable">Escolher executável</button></div>
+                  <div class="runtime-file"><label for="runtimeBackend">Backend de GPU</label><input id="runtimeBackend" type="text" required /><button type="button" data-runtime-file="backend">Escolher backend</button></div>
+                  <div class="setting-row"><label for="runtimePort">Porta local do chat</label><input id="runtimePort" type="number" min="1024" max="65535" required /></div>
+                  <p class="settings-note">Os embeddings da memória usam um servidor separado na CPU. Ao trocar o encoder, peça à Verna para reindexar as memórias; a busca por palavras continua disponível.</p>
+                  <div class="runtime-file"><label for="runtimeEmbedding">Modelo de embeddings</label><input id="runtimeEmbedding" type="text" placeholder="Sem embeddings" /><button type="button" data-runtime-file="embedding_model">Escolher embeddings</button></div>
+                  <div class="setting-row"><label for="runtimeEmbeddingContext">Contexto dos embeddings</label><input id="runtimeEmbeddingContext" type="number" min="512" max="32768" required /></div>
+                  <div class="setting-row"><label for="runtimeEmbeddingPort">Porta local dos embeddings</label><input id="runtimeEmbeddingPort" type="number" min="1024" max="65535" required /></div>
+                </div>
+                <footer class="settings-footer runtime-footer"><p id="runtimeSaveHint" class="settings-note">Ajustes salvos por modelo. Aplicar recarrega e verifica o modelo.</p><button type="button" id="reloadRuntime">Recarregar</button><button type="submit" id="saveRuntime">Aplicar e salvar</button></footer>
+              </fieldset>
+            </form>
+            <p id="runtimeStatus" role="status" aria-live="polite"></p>
+          </section>
+          <section class="settings-card mcp-card" aria-labelledby="mcpTitle">
+            <header><div><h2 id="mcpTitle">Servidores MCP</h2><p>Conecte ferramentas de outros aplicativos à Verna.</p></div></header>
+            <p>Cadastre um comando local (stdio) ou uma URL (Streamable HTTP). Salvar não inicia servidores. A Verna pede confirmação antes de conectar ou executar ferramentas pelo chat.</p>
+            <label for="mcpConfig">Configuração dos servidores (JSON)</label>
+            <textarea id="mcpConfig" rows="12" spellcheck="false" autocomplete="off" aria-describedby="mcpHint"></textarea>
+            <p id="mcpHint" class="settings-note">Use mcpServers com command e args, ou url e headers. Tokens podem usar ${NOME_DA_VARIAVEL}. O arquivo é salvo localmente em config/mcp.json.</p>
+            <div class="settings-footer"><button type="button" id="mcpExample">Inserir exemplo</button><button type="button" id="mcpReload">Recarregar</button><button type="button" id="mcpSave">Salvar servidores</button></div>
+            <label for="mcpServer">Servidor para testar (usa a configuração salva)</label><select id="mcpServer"></select>
+            <button type="button" id="mcpTest">Conectar e listar ferramentas</button>
+            <p id="mcpStatus" role="status" aria-live="polite"></p>
+          </section>
+          <section class="settings-card" aria-labelledby="mobileTitle">
+            <header><div><h2 id="mobileTitle">Celular Android</h2><p>Controle esta Verna pelo celular. Os modelos e as ferramentas continuam no computador.</p></div></header>
+            <p>Para acessar de fora de casa, conecte o PC e o celular à mesma rede Tailscale. Mantenha a Verna aberta no PC.</p>
+            <p id="mobileStatus" role="status">Acesso pelo celular desativado.</p>
+            <p id="mobileTailscaleStatus"></p>
+            <div id="mobilePairing" hidden>
+              <label>Endereço do computador<select id="mobileAddress" aria-label="Endereço do computador"></select></label>
+              <label>Chave de acesso<input id="mobileToken" type="password" readonly autocomplete="off" aria-label="Chave de acesso do celular" /></label>
+              <button type="button" id="mobileReveal">Mostrar chave</button>
+              <p>Informe o endereço e a chave no Verna Remote. Guarde a chave e mantenha a porta restrita à rede privada.</p>
+            </div>
+            <div class="activity-buttons">
+              <button type="button" id="mobileEnableTailscale">Ativar via Tailscale</button>
+              <button type="button" id="mobileEnable">Ativar na rede local</button>
+              <button type="button" id="mobileRefresh">Atualizar endereços</button>
+              <button type="button" id="mobileDisable" hidden>Desativar</button>
+              <button type="button" id="mobileRotate" hidden>Revogar chave e gerar outra</button>
+            </div>
+          </section>
           <section class="settings-card" aria-labelledby="appearanceTitle">
             <header><span class="section-number" aria-hidden="true">01</span><div><h2 id="appearanceTitle">Aparência</h2><p>Encontre o equilíbrio entre foco e personalidade.</p></div></header>
-            <div class="setting-row"><div><label for="themePreference">Tema</label><p>Acompanhe o sistema ou escolha uma paleta.</p></div><select id="themePreference"><option value="system">Acompanhar sistema</option><option value="dark">Escuro · Grafite</option><option value="light">Claro · Papel</option><option value="sepia">Sépia · Areia</option></select></div>
+            <div class="setting-row"><div><label for="themePreference">Tema</label><p>Acompanhe o sistema ou escolha uma paleta.</p></div><select id="themePreference"><option value="system">Acompanhar sistema</option><option value="dark">Escuro · Grafite</option><option value="light">Claro · Papel</option><option value="sepia">Sépia · Areia</option><option value="ocean">Oceano · Azul profundo</option><option value="forest">Floresta · Verde musgo</option><option value="amethyst">Ametista · Violeta</option><option value="aurora">Aurora · Céu claro</option><option value="rose">Rosa · Pétala</option></select></div>
             <div class="setting-row"><div><label for="fontPreference">Fonte padrão</label><p>Textos da interface e das conversas. Código mantém sua própria fonte.</p></div><select id="fontPreference"><option value="system">Sistema · Sem serifa</option><option value="humanist">Humanista · Calibri / Candara</option><option value="serif">Literária · Georgia</option><option value="mono">Técnica · Consolas</option></select></div>
             <div class="setting-row"><div><label for="scalePreference">Escala da interface</label><p>Ajusta textos, controles e o espaçamento principal.</p></div><select id="scalePreference"><option value="90">Compacta · 90%</option><option value="100">Padrão · 100%</option><option value="110">Confortável · 110%</option><option value="120">Ampliada · 120%</option></select></div>
             <div class="setting-row"><div><label for="widthPreference">Largura da conversa</label><p>Linhas mais curtas para leitura ou mais espaço para trabalhar.</p></div><select id="widthPreference"><option value="focused">Focada</option><option value="balanced">Equilibrada</option><option value="wide">Ampla</option></select></div>
@@ -250,10 +391,16 @@
     <div id="contextResize" role="separator" tabindex="0" aria-label="Largura do painel contextual" aria-orientation="vertical" aria-valuemin="320" aria-valuemax="680" aria-valuenow="420"></div>
     <nav id="contextTabs" aria-label="Conteúdo contextual">
       <button type="button" data-context="file">Arquivo</button>
+      <button type="button" data-context="plan">Plano</button>
+      <button type="button" data-context="changes">Alterações</button>
+      <button type="button" data-context="browser">Navegador</button>
       <button type="button" data-context="activity">Atividade</button>
       <button type="button" data-context="inference">Inferência</button>
     </nav>
     <div id="previewContent"></div>
+    <section id="contextPlan" hidden></section>
+    <section id="contextChanges" hidden></section>
+    <section id="contextBrowser" hidden></section>
     <div id="contextActivity" hidden></div>
     <div id="contextInference" hidden></div>
   </aside>
@@ -282,6 +429,7 @@
   <script src="workspace.js"></script>
   <script src="redesign.js"></script>
   <script src="workbench.js"></script>
+  <script src="context-activity.js"></script>
   <script src="productivity.js"></script>
   <script src="layouts.js"></script>
   <script src="message-interaction.js"></script>
@@ -290,6 +438,9 @@
   <script src="activity-inbox.js"></script>
   <script src="ui-diagnostics.js"></script>
   <script src="settings.js"></script>
+  <script src="mcp-settings.js"></script>
+  <script src="runtime-settings.js"></script>
   <script src="tool-mentions.js"></script>
+  <script src="mobile.js"></script>
 </body>
 </html>

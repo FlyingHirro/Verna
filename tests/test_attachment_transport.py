@@ -41,7 +41,7 @@ class AttachmentTransportTests(unittest.TestCase):
             messages_to_openai([{'role':'tool','content':'unmatched'}])
 
     def test_vision_read_requests_description_without_spending_budget_on_thinking(self):
-        with patch('tools.vision_support.ollama_client') as factory:
+        with patch('tools.vision_support.inference_client') as factory:
             client=factory.return_value.__enter__.return_value
             client.chat.return_value=ResponseView({'message':{'content':'A red square.'}})
             self.assertEqual(describe(['aW1hZ2U='],'Describe it'),'A red square.')

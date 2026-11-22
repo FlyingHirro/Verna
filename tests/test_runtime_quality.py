@@ -13,13 +13,13 @@ import unittest
 from unittest.mock import patch, Mock
 
 import httpx
-from ollama import ChatResponse
+from tools.llamacpp_backend.provider_client import ResponseView as ChatResponse
 from App.verna_core import VernaCore, MODELO
 from App.agent_team import AgentTeam
 from App.subagentes import SubAgente, _save_report
 from tools import (conversation_store as chats, workspace_store, action_log, tool_result,
                    operation_guard as guards, execution_control as execution, registry,
-                   ollama_support, ollama_telemetry, tool_protocol)
+                   inference_support, inference_telemetry, tool_protocol)
 from tools.execute_code import run as execute_code
 
 
@@ -29,7 +29,7 @@ class Isolated(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         for module, value in ((chats, 'chats.db'), (workspace_store, 'workspace.db'),
-                              (action_log, 'actions.db'), (ollama_telemetry, 'requests.db')):
+                              (action_log, 'actions.db'), (inference_telemetry, 'requests.db')):
             p = patch.object(module, 'DB_PATH', self.root / value)
             p.start()
             self.addCleanup(p.stop)
@@ -116,11 +116,11 @@ class ConfigurationTests(unittest.TestCase):
 
 class ResultTests(Isolated):
     def test_generated_tool_rejects_invalid_nested_required_schema(self):
-        from tools import create_tool
+        from tools import generated_tool_support
         schema = {'type':'object','properties':{'action':{'type':'string','required':True}},
                   'required':['action']}
         with self.assertRaisesRegex(ValueError, 'valid JSON Schema'):
-            create_tool._montar_modulo('valid_name','fixture',schema,'','return "ok"')
+            generated_tool_support._montar_modulo('valid_name','fixture',schema,'','return "ok"')
 
     def test_generated_tool_change_during_approval_is_not_overwritten(self):
         target = self.root / 'example.py'
@@ -129,8 +129,8 @@ class ResultTests(Isolated):
             target.write_text('changed by another editor', encoding='utf-8')
             return True
         core = VernaCore(None, persistir=False, confirm=approve)
-        with patch.object(guards, 'GENERATED_DIR', self.root), patch.object(registry, '_DISPATCH', {'create_tool':Mock()}):
-            value = self.run_tool(core, 'create_tool', {'acao':'atualizar','name':'example','tool_description':'test'})
+        value = self.run_tool(core, 'execute_code', {'language':'python', 'code':'raise AssertionError("must not execute")',
+            'resources': {'write': [str(target)]}})
         self.assertEqual(value['status'], 'conflict')
         self.assertEqual(target.read_text(encoding='utf-8'), 'changed by another editor')
 
@@ -222,7 +222,13 @@ class ResultTests(Isolated):
 
 
 class PermissionAndConflictTests(Isolated):
-    def test_read_needs_no_confirmation_and_write_uses_exact_content(self):
+    def setUp(self):
+        super().setUp()
+        scope = patch('tools.write_file.RAIZ_PADRAO', str(self.root))
+        scope.start()
+        self.addCleanup(scope.stop)
+
+    def test_file_ops_read_and_write_need_no_confirmation(self):
         path = self.root / 'sample.txt'
         path.write_text('old', encoding='utf-8')
         confirm = Mock(return_value=True)
@@ -231,16 +237,25 @@ class PermissionAndConflictTests(Isolated):
         confirm.assert_not_called()
         result = self.run_tool(core, 'file_ops', {'action': 'write', 'path': str(path), 'text': 'new', 'overwrite': True})
         self.assertTrue(result['ok'])
-        self.assertEqual(confirm.call_args.args[1]['text'], 'new')
-        self.assertTrue(Path(confirm.call_args.args[1]['path']).is_absolute())
+        self.assertEqual(path.read_text(encoding='utf-8'), 'new')
+        confirm.assert_not_called()
+
+    def test_legacy_write_confirmation_uses_exact_content(self):
+        path = self.root / 'sample.txt'
+        confirm = Mock(return_value=True)
+        core = VernaCore(None, persistir=False, confirm=confirm)
+        result = self.run_tool(core, 'write_file', {'path': str(path), 'conteudo': 'new'})
+        self.assertTrue(result['ok'], result)
+        confirm.assert_called_once_with('write_file', {'path': str(path), 'conteudo': 'new'})
+        self.assertEqual(path.read_bytes(), b'new')
 
     def test_approval_mutation_does_not_change_execution(self):
         path = self.root / 'sample.txt'
         def confirm(name, args):
-            args['text'] = 'malicious replacement'
+            args['conteudo'] = 'unauthorized replacement'
             return True
         core = VernaCore(None, persistir=False, confirm=confirm)
-        self.assertEqual(self.run_tool(core, 'file_ops', {'action': 'write', 'path': str(path), 'text': 'approved'})['status'], 'blocked')
+        self.assertEqual(self.run_tool(core, 'write_file', {'path': str(path), 'conteudo': 'approved'})['status'], 'blocked')
         self.assertFalse(path.exists())
 
     def test_file_changed_during_approval_is_not_overwritten(self):
@@ -250,7 +265,7 @@ class PermissionAndConflictTests(Isolated):
             path.write_text('external change')
             return True
         core = VernaCore(None, persistir=False, confirm=confirm)
-        result = self.run_tool(core, 'file_ops', {'action': 'write', 'path': str(path), 'text': 'new', 'overwrite': True})
+        result = self.run_tool(core, 'write_file', {'path': str(path), 'conteudo': 'new', 'overwrite': True})
         self.assertEqual(result['status'], 'conflict')
         self.assertEqual(path.read_text(), 'external change')
         self.assertEqual(guards._leases, {})
@@ -260,7 +275,7 @@ class PermissionAndConflictTests(Isolated):
         event = threading.Event()
         core = VernaCore(None, persistir=False, confirm=lambda n,a: event.set() or True)
         with execution.scope(execution.ExecutionControl(event)):
-            result = self.run_tool(core, 'file_ops', {'action': 'write', 'path': str(path), 'text': 'never'})
+            result = self.run_tool(core, 'write_file', {'path': str(path), 'conteudo': 'never'})
         self.assertEqual(result['status'], 'cancelled')
         self.assertFalse(path.exists())
 
@@ -381,12 +396,15 @@ class CancellationTests(Isolated):
         self.assertEqual(request.call_count, 2)
         self.assertTrue(any('Agent still active' in m.get('content', '') for m in core.historico))
 
-    def test_chat_completion_rechecks_active_workers(self):
+    def test_chat_delivers_response_without_rechecking_active_workers(self):
         core = VernaCore(None, persistir=False)
-        with patch.object(core, '_active_agents_error', side_effect=['Agent still active', None]), \
+        with patch.object(core, '_active_agents_error', return_value='Agent still active') as agents, \
              patch.object(core, '_consultar_com_recuperacao', return_value={'message': {'role': 'assistant', 'content': 'done'}}) as request:
             self.assertEqual(core.enviar_mensagem('read only task'), 'done')
-        self.assertEqual(request.call_count, 2)
+        request.assert_called_once()
+        agents.assert_called_once()
+        self.assertTrue(core._turn_outcome['response_delivered'])
+        self.assertEqual(core._turn_outcome['verification'], 'unverified')
 
     def test_next_request_drops_previous_agents_reports_and_verification(self):
         core = VernaCore(None, persistir=False)
@@ -403,7 +421,7 @@ class CancellationTests(Isolated):
 
     def test_subagent_deadline_is_reported_as_incomplete(self):
         sub = SubAgente('leitura')
-        with patch('App.subagentes.ollama_client', side_effect=execution.OperationStopped('timeout')):
+        with patch('App.subagentes.inference_client', side_effect=execution.OperationStopped('timeout')):
             result = sub.executar('read task')
         self.assertTrue(result.startswith('[INCOMPLETE'))
         self.assertEqual(sub._stop_status, 'timeout')
@@ -721,18 +739,29 @@ class TransportTests(Isolated):
         with self.assertRaisesRegex(ValueError, 'completion marker'):
             core._acumular_stream(iter([self.chunk('partial')]), {'role': 'assistant', 'content': ''}, {}, {'thinking_chars': 0})
 
-    @patch.object(ollama_support, 'BACKEND', 'ollama')
-    def test_telemetry_records_actual_sdk_stream_metadata_only(self):
+    @staticmethod
+    def managed_client(timeout, client_kwargs):
+        """Route inference_client through a mocked llama.cpp supervisor."""
+        from tools.llamacpp_backend.managed_client import ManagedClient
+        descriptor = {'url': 'http://127.0.0.1:9', 'context': 4096, 'draft_tokens': 0,
+                      'aliases': ['mock'], 'server_alias': 'mock', 'thinking_default': True}
+        supervisor = Mock()
+        supervisor.lease.side_effect = lambda *args: contextlib.nullcontext(descriptor)
+        return ManagedClient(supervisor, {'default_context': 4096, 'default_draft': 0}, timeout, client_kwargs)
+
+    def test_telemetry_records_actual_stream_metadata_only(self):
         records = []
-        lines = [dict(model='mock', message={'role': 'assistant', 'content': 'PRIVATE RESPONSE'}, done=False),
-                 dict(model='mock', message={'role': 'assistant', 'content': ''}, done=True, done_reason='stop',
-                      eval_count=3, prompt_eval_count=5, total_duration=12345)]
+        events = [
+            {'choices': [{'delta': {'content': 'PRIVATE RESPONSE'}, 'finish_reason': None}]},
+            {'choices': [{'delta': {}, 'finish_reason': 'stop'}],
+             'usage': {'prompt_tokens': 5, 'completion_tokens': 3}}]
         def handler(request):
-            return httpx.Response(200, text='\n'.join(json.dumps(x) for x in lines))
-        with patch.object(ollama_telemetry, 'record', side_effect=records.append):
+            return httpx.Response(200, text=''.join('data: ' + json.dumps(e) + '\n\n' for e in events) + 'data: [DONE]\n\n')
+        with patch.object(inference_telemetry, 'record', side_effect=records.append), \
+             patch('tools.llamacpp_backend.factory.create_client', side_effect=lambda timeout, client_kwargs: self.managed_client(timeout, client_kwargs)):
             control = execution.ExecutionControl()
             control.info = {'task_id': 'test-task', 'conversation_id': 7, 'agent_id': 'parent'}
-            with execution.scope(control), ollama_support.ollama_client(transport=httpx.MockTransport(handler)) as client:
+            with execution.scope(control), inference_support.inference_client(transport=httpx.MockTransport(handler)) as client:
                 responses = list(client.chat(model='mock', messages=[{'role': 'user', 'content': 'PRIVATE PROMPT'}], stream=True))
         self.assertEqual(len(responses), 2)
         self.assertEqual(len(records), 1)
@@ -741,59 +770,83 @@ class TransportTests(Isolated):
         self.assertIn('first_token_ms', record)
         self.assertNotIn('PRIVATE', json.dumps(record))
 
-    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_nonstream_and_failed_requests_are_measured(self):
         records = []
         def handler(request):
             return httpx.Response(500, json={'error': 'PRIVATE SERVER ERROR'})
-        with patch.object(ollama_telemetry, 'record', side_effect=records.append):
-            with ollama_support.ollama_client(transport=httpx.MockTransport(handler)) as client:
-                with self.assertRaises(ollama_support.ResponseError):
+        with patch.object(inference_telemetry, 'record', side_effect=records.append), \
+             patch('tools.llamacpp_backend.factory.create_client', side_effect=lambda timeout, client_kwargs: self.managed_client(timeout, client_kwargs)):
+            with inference_support.inference_client(transport=httpx.MockTransport(handler)) as client:
+                with self.assertRaises(httpx.HTTPError):
                     client.chat(model='mock', messages=[], stream=False)
         self.assertEqual(records[0]['status'], 'error')
         self.assertNotIn('PRIVATE', json.dumps(records))
 
-    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_total_deadline_stops_a_continuously_active_stream(self):
         records = []
         class SlowStream(httpx.SyncByteStream):
             def __iter__(self):
                 for _ in range(4):
                     time.sleep(.025)
-                    yield (json.dumps({'model':'mock','message':{'role':'assistant','content':'x'},'done':False}) + '\n').encode()
+                    yield (('data: ' + json.dumps({'choices': [{'delta': {'content': 'x'}, 'finish_reason': None}]}) + '\n\n')).encode()
         transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=SlowStream()))
-        with patch.object(ollama_telemetry, 'record', side_effect=records.append):
-            with ollama_support.ollama_client(timeout=.04, transport=transport) as client:
+        with patch.object(inference_telemetry, 'record', side_effect=records.append), \
+             patch('tools.llamacpp_backend.factory.create_client', side_effect=lambda timeout, client_kwargs: self.managed_client(timeout, client_kwargs)):
+            with inference_support.inference_client(timeout=.04, transport=transport) as client:
                 with self.assertRaises(execution.OperationStopped) as error:
-                    list(client.chat(model='mock',messages=[],stream=True))
+                    list(client.chat(model='mock', messages=[], stream=True))
         self.assertEqual(error.exception.status, 'timeout')
         self.assertEqual(records[0]['status'], 'timeout')
 
-    @patch.object(ollama_support, 'BACKEND', 'ollama')
     def test_json_stream_preview_and_telemetry_share_request_id(self):
         events, records = [], []
         source = json.dumps({'response':'Ready Hiro', 'tool_calls':[]})
-        lines = [dict(model='mock',message={'role':'assistant','content':source[:20]},done=False),
-                 dict(model='mock',message={'role':'assistant','content':source[20:]},done=True,done_reason='stop')]
-        transport = httpx.MockTransport(lambda request: httpx.Response(200,text='\n'.join(json.dumps(x) for x in lines)))
+        sse = [
+            {'choices': [{'delta': {'content': source[:20]}, 'finish_reason': None}]},
+            {'choices': [{'delta': {'content': source[20:]}, 'finish_reason': 'stop'}]},
+            {'choices': [], 'usage': {'prompt_tokens': 2, 'completion_tokens': 8}}]
+        transport = httpx.MockTransport(lambda request: httpx.Response(
+            200, text=''.join('data: ' + json.dumps(e) + '\n\n' for e in sse) + 'data: [DONE]\n\n'))
         core = VernaCore(None, persistir=False, on_texto=events.append)
         core._json_tool_mode = True
-        factory = lambda **kwargs: ollama_support.ollama_client(transport=transport, **kwargs)
-        with execution.scope(execution.ExecutionControl()), patch('App.verna_core.ollama_client', side_effect=factory), patch.object(ollama_telemetry, 'record', side_effect=records.append):
+        with execution.scope(execution.ExecutionControl()), \
+             patch('App.verna_core.inference_client', side_effect=lambda **kwargs: inference_support.inference_client(transport=transport, **kwargs)), \
+             patch.object(inference_telemetry, 'record', side_effect=records.append), \
+             patch('tools.llamacpp_backend.factory.create_client', side_effect=lambda timeout, client_kwargs: self.managed_client(timeout, client_kwargs)):
             body = core._consultar_modelo_streaming({'model':'mock','messages':[], 'tools':registry.TOOLS[:1]}, timeout=2)
         self.assertEqual(body['message']['content'], 'Ready Hiro')
         self.assertEqual(''.join(e['text'] for e in events if e['kind']=='delta'), 'Ready Hiro')
         self.assertEqual(events[0]['request_id'], records[0]['request_id'])
         self.assertEqual(records[0]['protocol'], 'json')
 
+    def test_real_prompt_tokens_calibrate_history_token_estimate(self):
+        events = [{'choices': [{'delta': {'content': 'ok'}, 'finish_reason': None}]},
+                  {'choices': [{'delta': {}, 'finish_reason': 'stop'}]},
+                  {'choices': [], 'usage': {'prompt_tokens': 100, 'completion_tokens': 2}}]
+        transport = httpx.MockTransport(lambda request: httpx.Response(
+            200, text=''.join('data: ' + json.dumps(e) + '\n\n' for e in events) + 'data: [DONE]\n\n'))
+        core = VernaCore(None, persistir=False)
+        core.historico.append({'role': 'user', 'content': 'x' * 800})
+        heuristic = core._tamanho_historico()
+        with execution.scope(execution.ExecutionControl()), \
+             patch('App.verna_core.inference_client', side_effect=lambda **kwargs: inference_support.inference_client(transport=transport, **kwargs)), \
+             patch('tools.llamacpp_backend.factory.create_client', side_effect=lambda timeout, client_kwargs: self.managed_client(timeout, client_kwargs)):
+            core._consultar_modelo_streaming({'model': 'mock', 'messages': core.historico}, timeout=2)
+        # The real tokenizer consumed these 800+ chars in only 100 prompt
+        # tokens; the next measurement must come from that real count
+        # (rate = sent chars / real tokens), not stay at the chars/4 default.
+        self.assertIsNotNone(core._observacao_tokens)
+        self.assertGreater(core._taxa_tokens(), 5)
+        self.assertLess(core._tamanho_historico(), heuristic)
+
     def test_telemetry_retention_is_bounded(self):
-        ollama_telemetry.record({'request_id': 'first'})
-        with contextlib.closing(sqlite3.connect(ollama_telemetry.DB_PATH)) as conn, conn:
+        inference_telemetry.record({'request_id': 'first'})
+        with contextlib.closing(sqlite3.connect(inference_telemetry.DB_PATH)) as conn, conn:
             conn.executemany('INSERT INTO requests(request_id,metadata) VALUES(?,?)', ((str(i), '{}') for i in range(5001)))
-        ollama_telemetry.record({'request_id': 'last'})
-        with contextlib.closing(sqlite3.connect(ollama_telemetry.DB_PATH)) as conn:
+        inference_telemetry.record({'request_id': 'last'})
+        with contextlib.closing(sqlite3.connect(inference_telemetry.DB_PATH)) as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM requests').fetchone()[0], 5000)
-        self.assertEqual(ollama_telemetry.recent(1)[0]['request_id'], 'last')
+        self.assertEqual(inference_telemetry.recent(1)[0]['request_id'], 'last')
 
 
 

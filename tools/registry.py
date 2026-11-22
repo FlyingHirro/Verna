@@ -2,11 +2,11 @@
 Tool registry for Verna.
 
 Every tool lives in its own file inside tools/ and exposes:
-    SCHEMA : dict   -- Ollama/OpenAI-style function schema
+    SCHEMA : dict   -- OpenAI-compatible function schema
     run(args: dict) -> str
 
 This module auto-discovers built-in and generated tool files, builds the
-TOOLS list to hand to Ollama, and routes calls to the right run().
+TOOLS list to hand to the runtime, and routes calls to the right run().
 
 Built-in tools live directly in tools/. User-approved generated tools live in
 tools/generated/ and are always registered as confirmation-required.
@@ -14,18 +14,23 @@ tools/generated/ and are always registered as confirmation-required.
 
 import importlib
 import importlib.util
+import hashlib
 import os
 import pkgutil
 import traceback
 import types
+import threading
 
 import tools
 from tools.tool_result import dumps
 from tools.execution_control import check, OperationStopped
 
-TOOLS = []          # list of schemas sent to Ollama
+TOOLS = []          # list of schemas sent to the runtime
 _DISPATCH = {}       # name -> run() function
 _TOOLS_REQUEREM_CONFIRMACAO = set()
+GENERATED_DIR = os.path.join(os.path.dirname(__file__), 'generated')
+_GENERATED_SOURCES = {}  # absolute path -> (source digest, registered name)
+_GENERATED_LOCK = threading.RLock()
 RETIRED_TOOLS = {'read_file': 'read', 'list_files': 'list', 'file_search': 'glob'}
 
 
@@ -49,58 +54,62 @@ def _registrar(schema, run_fn, module_name, requer_confirmacao=False):
 def requer_confirmacao(name, args=None):
     """Whether a registered tool must ask the user before every execution."""
     args = args or {}
+    if name == 'mcp':
+        return args.get('action') in {'list_tools', 'call_tool'}
     if name == 'process_session':
         return args.get('action') in {'write', 'terminate', 'resize'}
-    if name in {"execute_code", "run_tests", "desktop_open", "open_app", "run_command", "write_file", "download_file", "download_via_click", "create_tool"}:
+    if name in {"execute_code", "desktop_open", "open_app", "run_command", "download_file", "download_via_click"}:
         return True
     if name == "file_ops":
-        return args.get("action") in {"write", "append", "edit", "move", "rename", "delete", "mkdir"}
-    if name == "browser":
-        return bool(args.get('dialog_accept')) or args.get("action") in {"click", "click_at", "type", "fill", "press", "hover", "select", "check", "evaluate"}
+        return args.get("action") == 'delete'
     if name == 'reminders':
         return args.get('acao') != 'listar'
     if name in {'routines', 'memory'}:
         return args.get('action') not in {'get', 'list', 'search'}
-    if name in {'save_note', 'delete_note'}:
-        return True
-    if name == 'clipboard':
-        return args.get('acao') != 'ler'
     return name in _TOOLS_REQUEREM_CONFIRMACAO
 
 
 def _importar_tool_gerada(caminho: str):
-    """Load a generated tool file and return (schema, run_fn). Compiles the
+    """Load a generated tool and return (schema, run_fn, source_digest). Compiles the
     source directly (no .pyc cache), so an edited file is never loaded stale."""
-    pasta_geradas = os.path.realpath(os.path.join(os.path.dirname(__file__), "generated"))
+    pasta_geradas = os.path.realpath(GENERATED_DIR)
     if os.path.realpath(os.path.dirname(caminho)) != pasta_geradas:
         raise ValueError("generated tools must live in tools/generated/")
 
     nome_modulo = "verna_generated_" + os.path.splitext(os.path.basename(caminho))[0]
     modulo = types.ModuleType(nome_modulo)
     modulo.__file__ = caminho
-    with open(caminho, "r", encoding="utf-8") as arquivo:
-        fonte = arquivo.read()
+    with open(caminho, 'rb') as arquivo:
+        raw = arquivo.read()
+    fonte = raw.decode('utf-8')
     exec(compile(fonte, caminho, "exec"), modulo.__dict__)
 
     schema = getattr(modulo, "SCHEMA", None)
     run_fn = getattr(modulo, "run", None)
     if not isinstance(schema, dict) or not callable(run_fn):
         raise ValueError("generated tool must define SCHEMA and callable run(args)")
-    return schema, run_fn
+    return schema, run_fn, hashlib.sha256(raw).hexdigest()
 
 
 def carregar_tool_gerada(caminho: str):
     """Import and register one persisted, user-approved generated tool."""
-    schema, run_fn = _importar_tool_gerada(caminho)
+    schema, run_fn, digest = _importar_tool_gerada(caminho)
+    name = schema['function']['name']
+    if name in _DISPATCH:
+        raise ValueError(f"tool name '{name}' conflicts with an existing tool")
     _registrar(schema, run_fn, os.path.basename(caminho), requer_confirmacao=True)
+    _GENERATED_SOURCES[os.path.abspath(caminho)] = (digest, name)
 
 
 def recarregar_tool_gerada(caminho: str):
     """Re-import a generated tool and REPLACE its schema/run in the live
-    registry (used by create_tool acao='atualizar'). TOOLS is modified in
+    registry (used by the create-tool skill). TOOLS is modified in
     place, so every list that references it sees the new schema."""
-    schema, run_fn = _importar_tool_gerada(caminho)
+    schema, run_fn, digest = _importar_tool_gerada(caminho)
     nome = schema["function"]["name"]
+    previous = _GENERATED_SOURCES.get(os.path.abspath(caminho))
+    if previous is None or previous[1] != nome:
+        raise ValueError('Updates must preserve the registered generated tool name.')
 
     for i, existente in enumerate(TOOLS):
         if existente.get("function", {}).get("name") == nome:
@@ -111,12 +120,44 @@ def recarregar_tool_gerada(caminho: str):
 
     _DISPATCH[nome] = run_fn
     _TOOLS_REQUEREM_CONFIRMACAO.add(nome)
+    _GENERATED_SOURCES[os.path.abspath(caminho)] = (digest, nome)
+
+
+def refresh_generated_tools():
+    """Pick up skill-script changes in this process without restarting Verna."""
+    changes = {'loaded': [], 'removed': [], 'errors': []}
+    with _GENERATED_LOCK:
+        paths = {os.path.abspath(os.path.join(GENERATED_DIR, name))
+                 for name in os.listdir(GENERATED_DIR)
+                 if name.endswith('.py') and not name.startswith('_')} if os.path.isdir(GENERATED_DIR) else set()
+        for path in sorted(set(_GENERATED_SOURCES) - paths):
+            _, name = _GENERATED_SOURCES.pop(path)
+            TOOLS[:] = [s for s in TOOLS if s['function']['name'] != name]
+            _DISPATCH.pop(name, None)
+            _TOOLS_REQUEREM_CONFIRMACAO.discard(name)
+            changes['removed'].append(name)
+        for path in sorted(paths):
+            try:
+                with open(path, 'rb') as source:
+                    digest = hashlib.sha256(source.read()).hexdigest()
+                previous = _GENERATED_SOURCES.get(path)
+                if previous and previous[0] == digest:
+                    continue
+                if previous:
+                    recarregar_tool_gerada(path)
+                else:
+                    carregar_tool_gerada(path)
+                changes['loaded'].append(_GENERATED_SOURCES[path][1])
+            except Exception as exc:
+                changes['errors'].append({'path': path, 'error': str(exc)})
+    return changes
 
 
 def _discover():
     TOOLS.clear()
     _DISPATCH.clear()
     _TOOLS_REQUEREM_CONFIRMACAO.clear()
+    _GENERATED_SOURCES.clear()
 
     for _, module_name, _ in pkgutil.iter_modules(tools.__path__):
         if module_name in ("registry",):
@@ -159,7 +200,7 @@ def _discover():
 
         # Not a tool file (e.g. a shared helper module) — skip silently.
 
-    pasta_geradas = os.path.join(os.path.dirname(__file__), "generated")
+    pasta_geradas = GENERATED_DIR
     if os.path.isdir(pasta_geradas):
         for nome_arquivo in sorted(os.listdir(pasta_geradas)):
             if not nome_arquivo.endswith(".py") or nome_arquivo.startswith("_"):
@@ -208,6 +249,9 @@ def dispatch(name: str, args: dict) -> str:
     """Run a tool by name and always return a string (never raise)."""
     fn = _DISPATCH.get(name)
     if fn is None:
+        if name == 'create_tool':
+            return dumps({'error': 'Tool create_tool was replaced by the create-tool skill.',
+                          'next_step': "Read skills(action='read', name='create-tool') and follow its workflow."}, 'error')
         if name in RETIRED_TOOLS:
             return dumps({'error': f"Tool '{name}' was removed; use file_ops.",
                           'replacement': {'name': 'file_ops', 'action': RETIRED_TOOLS[name]},

@@ -10,9 +10,12 @@ from tools.file_editing import MAX_EDIT_BYTES, digest, edit_text, write_text, re
 from tools.repository_search import search
 from tools import write_file
 
-SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Edits require confirmation. Manage generated tools with create_tool. No overwrite unless overwrite=true.", {
+SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion requires confirmation. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
     "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv"]),
-    "path": prop(), "destination": prop(), "text": prop(description="Write/append text; atomic operations are limited to 10 MB."), "find": prop(description="Edit only: exact source text to replace. For searching use action=grep with regex instead."), "replacement": prop(),
+    "path": prop(), "destination": prop(),
+    "lf_lines": prop("array", items=prop(), description="Write/append one LF after each array item. For a file ending in a newline, supply its lines here instead of text. Do not include newline escapes in the items."),
+    "text": prop(description=r"Write/append the decoded JSON string as text (up to 10 MB). In JSON arguments, \n adds a real LF byte (0A); \\n writes the two characters backslash and n. Include a final line break when requested."),
+    "find": prop(description="Edit only: exact source text to replace. For searching use action=grep with regex instead."), "replacement": prop(),
     "expected_count": prop("integer", minimum=1, description="For edit: required literal match count; default 1. For a batch this is the default per entry; an entry's expected_count overrides it."),
     "edits": prop("array", description="For edit: 1..100 sequential literal edits committed together only if every match count passes. Use instead of top-level find/replacement.", minItems=1, maxItems=100,
                   items={"type": "object", "properties": {"find": prop(minLength=1), "replacement": prop(),
@@ -37,7 +40,8 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
 # Keep root properties for native renderers; the alternatives also let JSON
 # constrained decoding enforce the arguments required by each operation.
 SCHEMA['function']['parameters']['anyOf'] = [
-    {'properties': {'action': {'enum': ['write', 'append']}}, 'required': ['text']},
+    {'properties': {'action': {'enum': ['write', 'append']}},
+     'oneOf': [{'required': ['text']}, {'required': ['lf_lines']}]},
     {'properties': {'action': {'enum': ['edit']}}, 'anyOf': [{'required': ['find', 'replacement']}, {'required': ['edits']}]},
     {'properties': {'action': {'enum': ['move', 'rename']}}, 'required': ['destination']},
     {'properties': {'action': {'enum': ['grep']}}, 'required': ['regex']},
@@ -60,8 +64,8 @@ def run(args):
         if action in {"move", "rename"}:
             managed = managed or write_file._dentro_de_tools_geradas(path_arg(args, "destination"))
         if managed:
-            return ("Blocked: tools/generated is managed by create_tool. Direct mutations "
-                    "bypass validation and leave the live registry stale. Use create_tool "
+            return ("Blocked: tools/generated is managed by the create-tool skill. Direct mutations "
+                    "bypass validation and leave the live registry stale. Load the create-tool skill and use its script "
                     "with acao='criar' or acao='atualizar' for generated tools.")
     encoding = args.get("encoding", "utf-8-sig")
     limit = max(1, min(10000, int(args.get("limit", 100))))

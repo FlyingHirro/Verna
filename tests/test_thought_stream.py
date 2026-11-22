@@ -5,6 +5,27 @@ from tools.llamacpp_backend.provider_client import ResponseView
 
 
 class ThoughtStreamTests(unittest.TestCase):
+    def test_native_reasoning_markers_are_removed_at_every_chunk_boundary(self):
+        text = '<|channel>thought\nFirst. <|channel>thought\nSecond.<channel|>'
+        for split in range(len(text) + 1):
+            parser = ThoughtStream(reasoning_only=True)
+            a, t = parser.feed(text[:split])
+            b, u = parser.feed(text[split:], final=True)
+            self.assertEqual(a + b, '')
+            self.assertEqual(t + u, '\nFirst. \nSecond.')
+
+    def test_core_cleans_native_reasoning_before_callbacks_and_storage(self):
+        thoughts = []
+        core = VernaCore(None, persistir=False, on_pensamento=thoughts.append)
+        chunks = [ResponseView({'message': {'thinking': c}})
+                  for c in '<|channel>thought\nChecking.<|channel>thought\nDone.<channel|>']
+        chunks.append(ResponseView({'message': {'content': '391'}, 'done': True, 'done_reason': 'stop'}))
+        result = core._acumular_stream(iter(chunks), {'role': 'assistant', 'content': ''}, {}, {'thinking_chars': 0})
+        self.assertEqual(''.join(thoughts), '\nChecking.\nDone.')
+        self.assertEqual(result['message']['thinking'], ''.join(thoughts))
+        self.assertEqual(result['thinking_chars'], len(''.join(thoughts)))
+        self.assertEqual(result['message']['content'], '391')
+
     def test_all_chunk_boundaries_and_character_chunks(self):
         for start,end in [('<thought>','</thought>'),('<think>','</think>'),('<|channel>thought','<channel|>')]:
             text='Before '+start+'private reasoning'+end+'After'

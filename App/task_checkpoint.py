@@ -15,7 +15,7 @@ from tools import conversation_store
 
 VERSION = 1
 MAX_STATE_CHARS = 64_000
-STATUSES = {'active', 'paused', 'completed', 'abandoned'}
+STATUSES = {'active', 'paused', 'completed', 'abandoned', 'superseded'}
 
 
 class CheckpointError(ValueError):
@@ -173,31 +173,63 @@ class TaskCheckpoint:
         self.project = project_key(project)
         self.agent = agent
         self.persist = bool(persist and type(conversation_id) is int and conversation_id > 0)
-        self._memory = None
+        self._memory = {}
 
     @staticmethod
     def _table(connection):
+        columns = connection.execute('PRAGMA table_info(task_checkpoints)').fetchall()
+        if columns and not any(column[1] == 'task_id' for column in columns):
+            connection.commit()
+            connection.execute('BEGIN IMMEDIATE')
+            columns = connection.execute('PRAGMA table_info(task_checkpoints)').fetchall()
+            if not any(column[1] == 'task_id' for column in columns):
+                connection.execute('ALTER TABLE task_checkpoints RENAME TO legacy_task_checkpoints')
+                TaskCheckpoint._create_table(connection)
+                connection.execute('''INSERT INTO task_checkpoints
+                    SELECT conversation_id,agent,project,
+                           coalesce(CASE WHEN json_valid(payload) THEN json_extract(payload,'$.task_id') END,''),
+                           payload,revision,updated_at,1 FROM legacy_task_checkpoints''')
+                connection.execute('DROP TABLE legacy_task_checkpoints')
+            connection.commit()
+        else:
+            TaskCheckpoint._create_table(connection)
+
+    @staticmethod
+    def _create_table(connection):
         connection.execute('''CREATE TABLE IF NOT EXISTS task_checkpoints (
             conversation_id INTEGER NOT NULL, agent TEXT NOT NULL, project TEXT NOT NULL,
-            payload TEXT NOT NULL, revision INTEGER NOT NULL, updated_at REAL NOT NULL,
-            PRIMARY KEY(conversation_id,agent),
+            task_id TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, updated_at REAL NOT NULL,
+            legacy INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(conversation_id,agent,project,task_id),
             FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE)''')
 
     def _exists(self, connection):
         return connection.execute('SELECT 1 FROM conversations WHERE id=?',
                                   (self.conversation_id,)).fetchone() is not None
 
-    def load(self):
+    def load(self, task_id=None, *, resumable=False, legacy=False):
         if not self.persist:
-            return copy.deepcopy(self._memory)
+            if legacy:
+                return None
+            candidates = [state for state in self._memory.values()
+                          if (task_id is None or state['task_id'] == task_id)
+                          and (not resumable or state['status'] in {'active', 'paused'})]
+            return copy.deepcopy(max(candidates, key=lambda state: state['updated_at'], default=None))
         with conversation_store._conectar() as connection:
             if not self._exists(connection):
                 return None
             self._table(connection)
-            row = connection.execute('SELECT project,payload FROM task_checkpoints '
-                                     'WHERE conversation_id=? AND agent=?',
-                                     (self.conversation_id, self.agent)).fetchone()
-        if row is None or row[0] != self.project:
+            parameters = (self.conversation_id, self.agent, self.project)
+            query = 'SELECT task_id,payload FROM task_checkpoints WHERE conversation_id=? AND agent=? AND project=?'
+            if task_id is not None:
+                query += ' AND task_id=?'
+                parameters += (task_id,)
+            if legacy:
+                query += ' AND legacy=1'
+            if resumable:
+                query += " AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.status') IN ('active','paused') ELSE 1 END"
+            row = connection.execute(query + ' ORDER BY updated_at DESC LIMIT 1', parameters).fetchone()
+        if row is None:
             return None
         if len(row[1]) > MAX_STATE_CHARS:
             raise CheckpointError('Stored checkpoint exceeds size limit.')
@@ -205,18 +237,27 @@ class TaskCheckpoint:
             state = json.loads(row[1])
         except (TypeError, ValueError) as exc:
             raise CheckpointError('Stored checkpoint contains invalid JSON.') from exc
-        return validate_state(state)
-
-    def save(self, state, expected_revision=None):
         state = validate_state(state)
-        previous = self._memory
+        if row[0] != state['task_id']:
+            raise CheckpointError('Stored checkpoint task identity does not match.')
+        return state
+
+    def save(self, state, expected_revision=None, *, supersede=None):
+        state = validate_state(state)
         if not self.persist:
+            previous = self._memory.get(state['task_id'])
             revision = previous.get('revision', 0) if previous else 0
             if expected_revision is not None and expected_revision != revision:
                 raise CheckpointConflict('Checkpoint changed; load the current state before updating.')
             state.update(revision=revision + 1, updated_at=time.time())
             state = validate_state(state)
-            self._memory = state
+            if supersede and supersede[0] != state['task_id']:
+                source_id, source_revision = supersede
+                original = self._memory.get(source_id)
+                if not original or original['revision'] != source_revision or original['status'] not in {'active', 'paused'}:
+                    raise CheckpointConflict('The checkpoint changed before it could be resumed.')
+                self._memory[source_id] = {**original, 'status': 'superseded', 'revision': source_revision + 1}
+            self._memory[state['task_id']] = state
             return copy.deepcopy(state)
         with conversation_store._conectar() as connection:
             if not self._exists(connection):
@@ -229,28 +270,46 @@ class TaskCheckpoint:
             connection.execute('BEGIN IMMEDIATE')
             if not self._exists(connection):
                 return None
-            row = connection.execute('SELECT revision,project FROM task_checkpoints '
-                                     'WHERE conversation_id=? AND agent=?',
-                                     (self.conversation_id, self.agent)).fetchone()
-            revision = row[0] if row and row[1] == self.project else 0
+            scope = (self.conversation_id, self.agent, self.project, state['task_id'])
+            row = connection.execute('SELECT revision FROM task_checkpoints '
+                                     'WHERE conversation_id=? AND agent=? AND project=? AND task_id=?',
+                                     scope).fetchone()
+            revision = row[0] if row else 0
             if expected_revision is not None and expected_revision != revision:
                 raise CheckpointConflict('Checkpoint changed; load the current state before updating.')
+            if supersede and supersede[0] != state['task_id']:
+                source_id, source_revision = supersede
+                source = connection.execute('''SELECT payload,revision FROM task_checkpoints
+                    WHERE conversation_id=? AND agent=? AND project=? AND task_id=?''',
+                    (*scope[:3], source_id)).fetchone()
+                if not source or source[1] != source_revision:
+                    raise CheckpointConflict('The checkpoint changed before it could be resumed.')
+                original = validate_state(json.loads(source[0]))
+                if original['status'] not in {'active', 'paused'}:
+                    raise CheckpointConflict('The checkpoint is no longer resumable.')
+                original.update(status='superseded', revision=source_revision + 1)
+                connection.execute('''UPDATE task_checkpoints SET payload=?,revision=?
+                    WHERE conversation_id=? AND agent=? AND project=? AND task_id=?''',
+                    (json.dumps(original, ensure_ascii=False), original['revision'], *scope[:3], source_id))
             state.update(revision=revision + 1, updated_at=time.time())
             state = validate_state(state)
             payload = json.dumps(state, ensure_ascii=False, allow_nan=False)
             connection.execute('''INSERT INTO task_checkpoints
-                (conversation_id,agent,project,payload,revision,updated_at) VALUES (?,?,?,?,?,?)
-                ON CONFLICT(conversation_id,agent) DO UPDATE SET project=excluded.project,
+                (conversation_id,agent,project,task_id,payload,revision,updated_at) VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(conversation_id,agent,project,task_id) DO UPDATE SET
                 payload=excluded.payload,revision=excluded.revision,updated_at=excluded.updated_at''',
-                (self.conversation_id, self.agent, self.project, payload, state['revision'], state['updated_at']))
+                (*scope, payload, state['revision'], state['updated_at']))
         return copy.deepcopy(state)
 
-    def clear(self):
-        self._memory = None
+    def clear(self, task_id=None):
+        saved = self.load(task_id)
+        if not saved:
+            return
+        self._memory.pop(saved['task_id'], None)
         if self.persist:
             with conversation_store._conectar() as connection:
                 if not self._exists(connection):
                     return
                 self._table(connection)
-                connection.execute('DELETE FROM task_checkpoints WHERE conversation_id=? AND agent=? AND project=?',
-                                   (self.conversation_id, self.agent, self.project))
+                connection.execute('DELETE FROM task_checkpoints WHERE conversation_id=? AND agent=? AND project=? AND task_id=?',
+                                   (self.conversation_id, self.agent, self.project, saved['task_id']))

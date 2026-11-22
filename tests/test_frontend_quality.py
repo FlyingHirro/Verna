@@ -12,10 +12,21 @@ ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = r'''
 window.__calls = [];
 window.__attachmentMeta = {};
+window.__contextActivity = {task:null,plan:null,changes:[],browsers:[],next_before:null};
+window.__tasks = [];
+window.__runtime = {model:'Qwen',model_path:'C:/models/qwen.gguf',model_layers:65,cpu_threads:16,context:32768,max_context:262144,draft_tokens:2,mtp_layers:1,loaded:false,
+  runtime:{gpu_layers:'auto',threads:0,batch_size:1024,ubatch_size:1024,flash_attention:'auto',cache_type_k:'f16',cache_type_v:'f16',draft_mode:'auto'},
+  generation:{num_predict:4096,thinking_budget:-1,temperature:.7,top_k:40,top_p:.9,min_p:0,repeat_penalty:1.12,repeat_last_n:128},
+  draft_model:'',projector:'',executable:'C:/runtime/llama-server.exe',backend:'C:/runtime/ggml-vulkan.dll',port:18547,
+  embedding_model:'C:/models/encoder.gguf',embedding_context:2048,embedding_port:18548};
 window.__messages = Array.from({length:250},(_,i)=>({id:i+1,role:i%2?'assistant':'user',content:`Historical message ${i}`}));
 const chats = [{id:1,titulo:'Quality fixture',preview:'Example',atualizado_em:1,project_id:null}];
 const state = {conversation_id:1,projects:[],project_id:null,tasks:[],routines:[],artifacts:[],summary:null};
 window.pywebview = {api:{
+  listar_skills:async()=>({skills:[{name:'research',description:'Pesquisar e verificar fontes'},{name:'review-code',description:'Revisar código com foco em falhas'}],errors:[]}),
+  obter_configuracao_modelo:async()=>structuredClone(__runtime),
+  salvar_configuracao_modelo:async changes=>{__calls.push({action:'runtime_save',changes});__runtime={...__runtime,...changes};return {ok:true};},
+  escolher_arquivo_modelo:async kind=>{__calls.push({action:'runtime_file',kind});return 'C:/models/helper.gguf';},
   listar_ferramentas:async()=>[{name:'spotify',description:'Buscar e controlar músicas'},{name:'file_ops',description:'Ler e editar arquivos'},{name:'web_search',description:'Pesquisar na web'}],
   escolher_arquivos:async()=>{__calls.push({action:'attach_picker'});return [];},
   iniciar: async()=>({conversas:chats,ativa_id:1,mensagens:__messages.slice(130),history_page:{offset:130,total:250}}),
@@ -36,7 +47,14 @@ window.pywebview = {api:{
       data={path:'C:/fixture/'+args.name,name:args.name,kind:'image',supported:true,extension:'.png',thumbnail:'data:image/png;base64,'+args.base64};
       __attachmentMeta[data.path]=data;
     }
-    if(action==='state')data=state;
+    if(action==='state')data={...state,tasks:__tasks};
+    if(action==='context_activity')data=structuredClone(__contextActivity);
+    if(action==='task_restore_files'){
+      data={task_id:args.id,files:args.files.map(path=>({path,status:'restored'}))};
+      const task=__contextActivity.undo_tasks.find(item=>item.id===args.id);
+      task.files=task.files.filter(path=>!args.files.includes(path));
+      task.restored+=args.files.length;
+    }
     if(action==='conversation_messages'){
       const offset=args.offset??Math.max(0,__messages.length-120),limit=args.limit??120;
       data={conversation_id:args.conversation_id??1,messages:__messages.slice(offset,offset+limit),offset,total:__messages.length};
@@ -62,7 +80,7 @@ window.pywebview = {api:{
   },
   cancelar_modo_autonomo:async()=>{window.__finish?.('Tarefa cancelada.');return true;},
   responder_confirmacao:async(id,accepted)=>{__calls.push({action:'confirmation',id,accepted});return true;},
-  responder_menu:async()=>true,
+  responder_menu:async(id,value)=>{__calls.push({action:'menu',id,value});return true;},
   listar_acoes:async()=>[],listar_lembretes:async()=>({items:[],timezone:'America/Cuiaba'})
 }};
 '''
@@ -113,6 +131,274 @@ class FrontendTests(unittest.TestCase):
         self.page.wait_for_function('!!window.__finish')
         self.page.evaluate("vernaUI.onTexto({kind:'reset',request_id:'current',conversation_id:1,ui_request_id:activeTextGeneration})")
 
+    def test_verification_detail_appears_as_text_in_plan_and_tasks(self):
+        detail = '<out.txt>: o arquivo deve terminar com uma quebra de linha.'
+        self.page.evaluate('''detail => {
+          const task = {id:'deliverable',conversation_id:1,objective:'Atualizar arquivo',status:'incomplete',
+            response_delivered:true,verification:'unverified',verification_detail:detail};
+          window.__tasks = [task];
+          __contextActivity.task = task;
+          vernaContext.open('plan');
+        }''', detail)
+        plan = self.page.locator('#contextPlan')
+        plan.get_by_text('Resposta entregue · Ação não verificada', exact=True).wait_for()
+        plan.get_by_text(detail, exact=True).wait_for()
+        self.page.evaluate("vernaWorkspace.open('tasks')")
+        tasks = self.page.locator('#workspacePanel')
+        tasks.get_by_text('Incompleta · Atualizar arquivo', exact=True).click()
+        tasks.get_by_text('Resposta entregue · Ação não verificada', exact=True).wait_for()
+        tasks.get_by_text(detail, exact=True).wait_for()
+        self.assertEqual(self.errors, [])
+
+    def test_file_restore_requires_selection_and_explicit_confirmation(self):
+        self.page.evaluate(r'''__contextActivity.undo_tasks = [
+          {id:'active',started:3,objective:'Tarefa em andamento',active:true,files:['C:/project/active.txt'],restored:0,unavailable:[]},
+          {id:'finished',started:2,objective:'Tarefa finalizada',active:false,files:['C:/project/a.txt','C:/project/b.txt'],restored:0,unavailable:[]}
+        ];
+        vernaContext.open('changes');''')
+        picker = self.page.get_by_role('combobox', name='Tarefa para desfazer')
+        self.page.get_by_text('A restauração fica disponível quando a tarefa termina.').wait_for()
+        picker.select_option('finished')
+        review = self.page.get_by_role('button', name='Revisar restauração')
+        self.assertTrue(review.is_disabled())
+        self.page.get_by_role('checkbox', name='C:/project/a.txt').check()
+        review.click()
+        confirm = self.page.get_by_role('button', name='Confirmar restauração')
+        confirm.wait_for()
+        self.assertFalse(self.page.evaluate('__calls.some(c=>c.action==="task_restore_files")'))
+        confirm.click()
+        self.page.get_by_text('Desfeito · C:/project/a.txt', exact=True).wait_for()
+        call = self.page.evaluate('__calls.find(c=>c.action==="task_restore_files")')
+        self.assertEqual(call['args'], {'conversation_id': 1, 'id': 'finished', 'files': ['C:/project/a.txt']})
+        self.assertEqual(self.page.get_by_role('checkbox', name='C:/project/a.txt').count(), 0)
+        self.assertTrue(self.page.get_by_role('checkbox', name='C:/project/b.txt').is_visible())
+        self.assertEqual(self.errors, [])
+
+    def test_context_inspector_shows_plan_diff_and_browser_one_at_a_time(self):
+        self.page.evaluate(r'''__contextActivity = {
+          task:{id:'t',objective:'Preparar o corpus',status:'running',pending:['Validar os dados']},
+          plan:{id:2,started:2,steps:[{step:'Baixar dados',status:'completed'},{step:'Treinar <script>bad()</script>',status:'in_progress'}]},
+          changes:[{id:4,path:'C:/project/train.py',tool:'file_ops',action:'edit',status:'returned',started:2,
+            diff:'@@ -1 +1 @@\n-old\n+<script>bad()</script>',result:'{"changed":true}'}],
+          browsers:[{id:5,session:'s',started:3,url:'https://example.com',title:'Example corpus',tabs:[{tab:0,tab_id:'t1',url:'https://example.com',active:true}]}],next_before:null};
+          vernaContext.open('plan');''')
+        self.page.wait_for_function('document.querySelectorAll(".inspector-steps li").length === 2')
+        self.assertEqual(self.page.locator('#contextPlan progress').get_attribute('value'), '1')
+        self.assertEqual(self.page.locator('#contextPlan script').count(), 0)
+        self.assertIn('Preparar o corpus', self.page.locator('#contextPlan').inner_text())
+        self.page.get_by_role('tab', name='Alterações', exact=True).click()
+        self.page.wait_for_selector('.inspector-diff')
+        self.assertTrue(self.page.locator('#contextPlan').is_hidden())
+        self.assertIn('<script>bad()</script>', self.page.locator('.diff-add').inner_text())
+        self.assertEqual(self.page.locator('.inspector-diff script').count(), 0)
+        self.assertEqual(self.page.locator('.diff-add-count').inner_text(), '+1')
+        self.page.keyboard.press('ArrowRight')
+        self.assertEqual(self.page.evaluate('vernaContext.active'), 'browser')
+        self.page.wait_for_selector('.inspector-browser-card')
+        self.assertIn('Example corpus', self.page.locator('#contextBrowser').inner_text())
+        self.assertTrue(self.page.locator('#contextChanges').is_hidden())
+        self.assertFalse(self.page.evaluate('__calls.some(c=>c.action==="browser")'))
+        self.assertEqual(self.errors, [])
+
+    def test_context_inspector_discards_late_response_on_conversation_change(self):
+        self.page.evaluate('''const originalWorkspace=pywebview.api.workspace;
+          pywebview.api.workspace=(action,args)=>action==='context_activity'
+            ? new Promise(resolve=>window.__resolveInspector=resolve) : originalWorkspace(action,args);
+          vernaContext.open('changes');''')
+        self.page.wait_for_function('!!window.__resolveInspector')
+        self.page.evaluate('''conversaAtivaId=2;
+          window.dispatchEvent(new CustomEvent('verna:conversation',{detail:{id:2}}));
+          __resolveInspector({ok:true,data:{changes:[{id:1,path:'C:/old-secret.txt'}]}});''')
+        self.assertNotIn('old-secret.txt', self.page.locator('#contextChanges').text_content())
+        self.page.evaluate('vernaContext.open("changes")')
+        self.assertNotIn('old-secret.txt', self.page.locator('#contextChanges').text_content())
+        self.assertEqual(self.errors, [])
+
+    def test_context_inspector_fits_narrow_panel_and_restores_layout_tab(self):
+        self.page.set_viewport_size({'width':390,'height':740})
+        self.page.evaluate('vernaContext.resize(320);vernaContext.open("changes")')
+        self.page.wait_for_selector('#contextChanges .inspector-empty')
+        self.assertFalse(self.page.locator('#resultPreview').evaluate('e=>e.scrollWidth > e.clientWidth'))
+        self.assertEqual(self.page.get_by_role('tab', selected=True).inner_text(), 'Alterações')
+        self.page.evaluate('vernaLayouts.apply("focus");vernaLayouts.restore()')
+        self.assertEqual(self.page.evaluate('vernaContext.active'), 'changes')
+        self.page.reload()
+        self.page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
+        self.page.wait_for_function("vernaContext.active === 'changes' && !document.getElementById('resultPreview').hidden")
+        self.page.get_by_role('tab', name='Arquivo', exact=True).focus()
+        self.page.keyboard.press('End')
+        self.assertEqual(self.page.evaluate('vernaContext.active'), 'inference')
+        self.page.keyboard.press('Escape')
+        self.assertTrue(self.page.locator('#resultPreview').is_hidden())
+        self.assertEqual(self.errors, [])
+
+    def test_hover_keeps_inspector_rows_and_disclosures_inside_scroll_bounds(self):
+        for width in (1440, 390):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({'width':width,'height':900})
+                self.page.evaluate('''__contextActivity = {task:null,plan:null,browsers:[],next_before:null,
+                  changes:[{id:101,path:'C:/skills/SKILL.md',tool:'file_ops',action:'write',status:'returned',started:1,result:'Arquivo atualizado'}]};
+                  vernaContext.open('changes');''')
+                self.page.wait_for_selector('.inspector-file')
+                for selector in ('.inspector-file', '.inspector-raw summary'):
+                    control = self.page.locator(selector)
+                    self.page.mouse.move(0, 0)
+                    self.page.wait_for_timeout(180)
+                    before = control.bounding_box()
+                    control.hover()
+                    self.page.wait_for_timeout(180)
+                    after = control.bounding_box()
+                    self.assertAlmostEqual(before['width'], after['width'], delta=.5)
+                    self.assertAlmostEqual(before['x'], after['x'], delta=.5)
+                    self.assertAlmostEqual(before['y'], after['y'], delta=.5)
+                    self.assertTrue(self.page.locator('.inspector-file-list').evaluate('e=>e.scrollWidth<=e.clientWidth'))
+                    self.assertTrue(self.page.locator('#resultPreview').evaluate('e=>e.scrollWidth<=e.clientWidth'))
+                was_open = self.page.locator('.inspector-raw').get_attribute('open') is not None
+                self.page.locator('.inspector-raw summary').click()
+                self.assertEqual(self.page.locator('.inspector-raw').get_attribute('open') is not None, not was_open)
+                self.assertEqual(self.page.locator('.inspector-raw summary').evaluate('e=>getComputedStyle(e).display'), 'list-item')
+                self.page.evaluate("vernaContext.close()")
+        self.assertEqual(self.errors, [])
+
+    def test_context_inspector_refresh_preserves_details_and_paginates_with_visible_errors(self):
+        self.page.evaluate(r'''__contextActivity = {task:null,plan:null,browsers:[],next_before:100,
+          changes:[{id:101,path:'C:/new.py',tool:'file_ops',action:'edit',status:'returned',started:1,diff:'@@ -1 +1 @@\n-old\n+new',result:'Edited'}]};
+          const original=pywebview.api.workspace;
+          pywebview.api.workspace=(action,args)=>{
+            if(action==='context_activity' && args.before===100) {
+              __calls.push({action,args});
+              return Promise.resolve({ok:true,data:{task:null,plan:null,browsers:[],next_before:null,
+                changes:[{id:99,path:'C:/older.py',tool:'write_file',action:'write',status:'error',started:0,result:'Error: denied'}]}});
+            }
+            return original(action,args);
+          };
+          vernaContext.open('changes');''')
+        self.page.wait_for_selector('.inspector-diff')
+        self.page.locator('.inspector-raw summary').click()
+        self.page.evaluate('window.__originalDiff=document.querySelector(".inspector-diff")')
+        self.page.locator('.inspector-refresh').click()
+        self.page.wait_for_function('!document.querySelector(".inspector-refresh").disabled')
+        self.assertTrue(self.page.evaluate('__originalDiff === document.querySelector(".inspector-diff")'))
+        self.assertTrue(self.page.locator('.inspector-raw').get_attribute('open') is not None)
+        self.page.get_by_role('button', name='Carregar registros anteriores').click()
+        self.page.wait_for_function('document.querySelectorAll(".inspector-file").length===2')
+        self.page.locator('.inspector-file').nth(1).click()
+        self.assertIn('Falhou', self.page.locator('.inspector-file').nth(1).inner_text())
+        self.assertIn('não forneceu um diff', self.page.locator('#contextChanges').inner_text())
+        self.page.evaluate('''pywebview.api.workspace=async()=>{throw new Error('Sem conexão')};
+          vernaContext.open('changes');''')
+        self.page.wait_for_selector('#contextChanges [role=alert]')
+        self.assertIn('Sem conexão', self.page.locator('#contextChanges [role=alert]').inner_text())
+        self.assertEqual(self.page.locator('.inspector-file').count(), 2)
+        self.assertEqual(self.errors, [])
+
+    def test_interactive_menu_choices_use_native_modal_keyboard_and_restore_focus(self):
+        self.page.locator('#input').focus()
+        self.page.evaluate("vernaUI.onMenuNeeded({id:'choice',question:'Qual caminho?',options:['Site pessoal','Loja virtual'],allow_custom:true})")
+        dialog = self.page.get_by_role('dialog', name='Qual caminho?')
+        self.assertTrue(dialog.evaluate("e=>e.matches(':modal')"))
+        choices = dialog.locator('.menu-option')
+        self.assertTrue(choices.first.evaluate('e=>e===document.activeElement'))
+        dialog.get_by_role('button', name='Cancelar', exact=True).focus()
+        for _ in range(8):
+            self.page.keyboard.press('Tab')
+            self.assertTrue(dialog.evaluate('e=>e.contains(document.activeElement)'))
+        choices.first.focus()
+        self.page.keyboard.press('ArrowUp')
+        self.assertTrue(choices.nth(1).evaluate('e=>e===document.activeElement'))
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="menu").length'), 0)
+        self.page.keyboard.press('Enter')
+        dialog.wait_for(state='detached')
+        self.assertEqual(self.page.evaluate('__calls.find(c=>c.action==="menu")'),
+                         {'action':'menu','id':'choice','value':'Loja virtual'})
+        self.assertEqual(self.page.evaluate('document.activeElement.id'), 'input')
+        self.assertEqual(self.errors, [])
+
+    def test_interactive_menu_open_question_custom_enter_and_escape_cancel(self):
+        self.page.evaluate("vernaUI.onMenuNeeded({id:'open',question:'Qual horário?'})")
+        custom = self.page.get_by_role('textbox', name='Sua resposta')
+        self.assertTrue(custom.evaluate('e=>e===document.activeElement'))
+        self.assertTrue(self.page.get_by_role('button', name='Enviar resposta', exact=True).is_disabled())
+        custom.fill('Amanhã')
+        custom.press('End')
+        custom.press('Shift+Enter')
+        custom.type('às 9h')
+        custom.press('Enter')
+        self.page.locator('.toolkit-menu').wait_for(state='detached')
+        self.assertEqual(self.page.evaluate('__calls.find(c=>c.action==="menu").value'), 'Amanhã\nàs 9h')
+        self.page.evaluate("vernaUI.onMenuNeeded({id:'cancel',question:'Escolha',options:['A','B'],allow_custom:false})")
+        self.assertEqual(self.page.locator('.toolkit-menu textarea').count(), 0)
+        self.page.keyboard.press('Escape')
+        self.page.locator('.toolkit-menu').wait_for(state='detached')
+        self.assertIsNone(self.page.evaluate('__calls.find(c=>c.id==="cancel").value'))
+        self.assertEqual(self.errors, [])
+
+    def test_interactive_menu_preserves_failed_answer_and_blocks_duplicate_submission(self):
+        self.page.evaluate("() => { pywebview.api.responder_menu=async(id,value)=>{__calls.push({action:'menu',id,value});throw Error('offline');}; }")
+        self.page.evaluate("vernaUI.onMenuNeeded({id:'retry',question:'Qual nome?'})")
+        custom = self.page.locator('#toolkitMenuCustom')
+        custom.fill('Meu projeto')
+        custom.press('Enter')
+        self.page.wait_for_function("document.querySelector('.menu-status').textContent.includes('Sua resposta foi mantida')")
+        self.assertEqual(custom.input_value(), 'Meu projeto')
+        self.assertFalse(custom.is_disabled())
+        self.page.evaluate("() => { pywebview.api.responder_menu=(id,value)=>{__calls.push({action:'menu',id,value});return new Promise(r=>window.__resolveMenu=r);}; }")
+        custom.press('Enter')
+        self.page.wait_for_function('!!window.__resolveMenu')
+        self.assertTrue(custom.is_disabled())
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.id==="retry").length'), 2)
+        self.page.evaluate('__resolveMenu(true)')
+        self.page.locator('.toolkit-menu').wait_for(state='detached')
+        self.assertEqual(self.errors, [])
+
+    def test_interactive_menu_late_response_cannot_close_new_question(self):
+        self.page.evaluate("() => { pywebview.api.responder_menu=()=>new Promise(r=>window.__resolveOldMenu=r); }")
+        self.page.evaluate("vernaUI.onMenuNeeded({id:'old',question:'Antiga',options:['A']})")
+        self.page.locator('.menu-option').click()
+        self.page.evaluate("vernaUI.onMenuNeeded({id:'new',question:'Nova',options:['B']})")
+        self.page.evaluate('__resolveOldMenu(true)')
+        self.assertTrue(self.page.get_by_role('dialog', name='Nova', exact=True).is_visible())
+        self.assertFalse(self.page.locator('.menu-option').is_disabled())
+        self.page.evaluate("vernaUI.onMenuExpired('old')")
+        self.assertTrue(self.page.get_by_role('dialog', name='Nova', exact=True).is_visible())
+        self.page.evaluate("vernaUI.onMenuExpired('new')")
+        self.assertEqual(self.page.locator('.toolkit-menu').count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_interactive_menu_rejected_response_can_be_dismissed(self):
+        self.page.evaluate("() => { pywebview.api.responder_menu=async()=>false; }")
+        self.page.evaluate("vernaUI.onMenuNeeded({id:'expired',question:'Expirada',options:['A']})")
+        self.page.locator('.menu-option').click()
+        self.page.wait_for_function("document.querySelector('.menu-status').textContent.includes('não está mais disponível')")
+        self.page.get_by_role('button', name='Fechar pergunta').click()
+        self.assertEqual(self.page.locator('.toolkit-menu').count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_interactive_menu_is_theme_aware_safe_and_fits_small_screens(self):
+        out = ROOT / 'output/interactive-menu'
+        out.mkdir(parents=True, exist_ok=True)
+        for theme, width in [('dark',1440),('light',1440),('ocean',390),('sepia',390)]:
+            with self.subTest(theme=theme, width=width):
+                self.page.set_viewport_size({'width':width,'height':844})
+                self.page.evaluate('(theme)=>vernaAppearance.set({theme,scale:"120"})', theme)
+                self.page.evaluate("vernaUI.onMenuNeeded({id:'layout',question:'Como você quer continuar?',options:['Criar um site pessoal','Montar uma loja virtual','<img src=x onerror=alert(1)>'],allow_custom:true})")
+                dialog = self.page.locator('.toolkit-menu')
+                self.assertEqual(dialog.locator('img').count(), 0)
+                self.assertEqual(dialog.evaluate('(e)=>getComputedStyle(e).color'),
+                                 self.page.locator('body').evaluate('(e)=>getComputedStyle(e).color'))
+                box = dialog.bounding_box()
+                self.assertGreaterEqual(box['x'], 0)
+                self.assertGreaterEqual(box['y'], 0)
+                self.assertLessEqual(box['x']+box['width'], width)
+                self.assertLessEqual(box['y']+box['height'], 845)
+                self.assertTrue(dialog.evaluate('(e)=>e.scrollWidth<=e.clientWidth'))
+                self.page.keyboard.press('Tab')
+                self.assertTrue(dialog.evaluate('(e)=>e.contains(document.activeElement)'))
+                self.page.screenshot(path=str(out/f'popup-{theme}-{width}.png'), animations='disabled')
+                self.page.evaluate("vernaUI.onMenuExpired('layout')")
+        self.assertEqual(self.errors, [])
+
     def emit(self, text, request='current', cid=1):
         self.page.evaluate('(p)=>vernaUI.onTexto({...p,ui_request_id:activeTextGeneration})', {'kind':'delta','request_id':request,'conversation_id':cid,'text':text})
         self.page.wait_for_timeout(30)
@@ -133,7 +419,9 @@ class FrontendTests(unittest.TestCase):
 
     def test_at_menu_attach_and_keyboard_navigation(self):
         self.page.locator('#input').fill('@')
-        self.page.wait_for_function('document.querySelectorAll("#toolMentions [role=option]").length===4')
+        self.page.wait_for_function('document.querySelectorAll("#toolMentions [role=option]").length===6')
+        self.page.locator('#input').press('ArrowDown')
+        self.page.locator('#input').press('ArrowDown')
         self.page.locator('#input').press('ArrowDown')
         self.page.locator('#input').press('Tab')
         self.assertEqual(self.page.locator('#input').input_value(),'@spotify ')
@@ -151,7 +439,7 @@ class FrontendTests(unittest.TestCase):
         self.assertTrue(self.page.locator('#toolMentions').is_hidden())
         self.assertEqual(self.page.locator('#input').input_value(),'@')
         self.page.locator('#input').fill('@no_such_tool')
-        self.page.wait_for_function('document.getElementById("toolMentions").textContent.includes("Nenhuma ferramenta")')
+        self.page.wait_for_function('document.getElementById("toolMentions").textContent.includes("Nenhuma skill ou ferramenta")')
         self.page.locator('#chatScroll').click()
         self.assertTrue(self.page.locator('#toolMentions').is_hidden())
         self.assertEqual(self.errors,[])
@@ -160,7 +448,7 @@ class FrontendTests(unittest.TestCase):
         for width in (1440,600):
             self.page.set_viewport_size({'width':width,'height':900})
             self.page.locator('#input').fill('@')
-            self.page.wait_for_function('document.querySelectorAll("#toolMentions [role=option]").length===4')
+            self.page.wait_for_function('document.querySelectorAll("#toolMentions [role=option]").length===6')
             menu=self.page.locator('#toolMentions').bounding_box()
             composer=self.page.locator('#composer').bounding_box()
             self.assertLess(abs(menu['x']-composer['x']),3)
@@ -218,6 +506,177 @@ $$not rendered$$
         self.page.wait_for_function('document.getElementById("modelStatus").textContent.includes("escolha foi salva")')
         self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="model_select")[0].path'),'C:/models/qwen.gguf')
         self.page.screenshot(path=str(ROOT/'.runtime/model-selector.png'),full_page=True)
+        self.assertEqual(self.errors,[])
+
+    def test_runtime_settings_save_values_files_and_display_load_errors(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.assertEqual(self.page.locator('#runtimeDraft').input_value(),'2')
+        self.assertIn('MTP integrado',self.page.locator('#runtimeDraftHint').inner_text())
+        self.page.locator('#runtimeContext').fill('16384')
+        self.page.get_by_role('tab',name='Geração',exact=True).click()
+        self.page.locator('#runtimeDraft').fill('3')
+        self.page.locator('#runtimeTemperature').fill('0.5')
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('__calls.some(c=>c.action==="runtime_save")')
+        saved=self.page.evaluate('__calls.find(c=>c.action==="runtime_save").changes')
+        self.assertEqual((saved['context'],saved['draft_tokens'],saved['generation']['temperature']),(16384,3,.5))
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("verificadas e salvas")')
+        self.page.evaluate("pywebview.api.salvar_configuracao_modelo=async()=>({ok:false,error:'MTP incompatível. Log: runner.log'})")
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("MTP incompatível")')
+        self.assertTrue(self.page.locator('#saveRuntime').is_enabled())
+        self.assertEqual(self.errors,[])
+
+    def test_first_runtime_setup_can_apply_without_embeddings_or_a_loaded_model(self):
+        self.page.evaluate("""() => {
+            Object.assign(__runtime, {model:'', model_path:null, executable:'', backend:'',
+                                     embedding_model:'', draft_tokens:0, mtp_layers:0, model_layers:null});
+            pywebview.api.escolher_arquivo_modelo = async kind =>
+                kind === 'executable' ? 'C:/runtime/llama-server.exe' : 'C:/runtime/ggml-vulkan.dll';
+            pywebview.api.listar_modelos = async () => ({directory:'', errors:[], models:[]});
+        }""")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.assertIn('Primeira configuração', self.page.locator('#runtimeLoadState').inner_text())
+        self.assertTrue(self.page.locator('#openModelsDirectory').is_disabled())
+        self.page.get_by_role('tab', name='Arquivos e servidor', exact=True).click()
+        self.page.get_by_role('button', name='Escolher executável', exact=True).click()
+        self.page.get_by_role('button', name='Escolher backend', exact=True).click()
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("Runtime salvo")')
+        saved = self.page.evaluate('__calls.find(c=>c.action==="runtime_save").changes')
+        self.assertIsNone(saved['expected_model'])
+        self.assertEqual(saved['embedding_model'], '')
+        self.assertEqual(saved['executable'], 'C:/runtime/llama-server.exe')
+        self.assertEqual(saved['backend'], 'C:/runtime/ggml-vulkan.dll')
+        self.assertEqual(self.errors, [])
+
+    def test_runtime_file_picker_and_mobile_layout(self):
+        self.page.set_viewport_size({'width':600,'height':900})
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.page.get_by_role('tab',name='Arquivos e servidor',exact=True).click()
+        self.page.get_by_role('button',name='Escolher draft',exact=True).click()
+        self.page.wait_for_function('document.getElementById("runtimeDraftFile").value==="C:/models/helper.gguf"')
+        self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'),600)
+        self.assertEqual(self.errors,[])
+
+    def test_gpu_offload_slider_saves_manual_maximum_and_automatic_modes(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        slider=self.page.locator('#runtimeGpuRange')
+        self.assertEqual(slider.get_attribute('max'),'66')
+        self.assertTrue(slider.is_disabled())
+        self.page.locator('#runtimeGpuAuto').uncheck()
+        slider.press('Home')
+        self.assertEqual(self.page.locator('#runtimeGpu').input_value(),'0')
+        slider.press('ArrowRight')
+        self.assertEqual(self.page.locator('#runtimeGpu').input_value(),'1')
+        self.page.locator('#runtimeGpu').fill('25')
+        self.assertEqual(slider.input_value(),'25')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").length'),0)
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("verificadas e salvas")')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").at(-1).changes.runtime.gpu_layers'),25)
+        self.page.locator('#runtimeGpuAll').click()
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('__calls.filter(c=>c.action==="runtime_save").length===2 && !document.getElementById("runtimeFields").disabled')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").at(-1).changes.runtime.gpu_layers'),'all')
+        self.page.locator('#runtimeGpuAuto').check()
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('__calls.filter(c=>c.action==="runtime_save").length===3')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").at(-1).changes.runtime.gpu_layers'),'auto')
+        self.assertEqual(self.errors,[])
+
+    def test_sliders_preserve_exact_context_and_keep_microbatch_within_batch(self):
+        self.page.evaluate('__runtime.context=76880')
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.assertEqual(self.page.locator('#runtimeContext').input_value(),'76880')
+        self.page.locator('#runtimeThreadsAuto').uncheck()
+        cpu=self.page.locator('#runtimeThreadsRange')
+        self.assertEqual(cpu.get_attribute('max'),'16')
+        cpu.press('Home')
+        for _ in range(5):cpu.press('ArrowRight')
+        self.assertEqual(self.page.locator('#runtimeThreads').input_value(),'6')
+        self.page.locator('#runtimeBatchRange').press('Home')
+        self.assertEqual(self.page.locator('#runtimeBatch').input_value(),'32')
+        self.assertEqual(self.page.locator('#runtimeUbatch').input_value(),'32')
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('__calls.some(c=>c.action==="runtime_save")')
+        saved=self.page.evaluate('__calls.find(c=>c.action==="runtime_save").changes')
+        self.assertEqual(saved['context'],76880)
+        self.assertEqual((saved['runtime']['threads'],saved['runtime']['batch_size'],saved['runtime']['ubatch_size']),(6,32,32))
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.page.locator('#runtimeContextRange').press('End')
+        self.assertEqual(self.page.locator('#runtimeContext').input_value(),'262144')
+        self.page.locator('#runtimeContextRange').press('ArrowLeft')
+        self.assertLess(int(self.page.locator('#runtimeContext').input_value()),262144)
+        self.assertEqual(self.errors,[])
+
+    def test_runtime_tabs_support_keyboard_and_reveal_invalid_fields(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.page.get_by_role('button',name='Sobre Offload para GPU',exact=True).click()
+        self.assertTrue(self.page.locator('#runtimeGpuHint').is_visible())
+        self.page.get_by_role('tab',name='Carregamento',exact=True).focus()
+        self.page.keyboard.press('ArrowRight')
+        self.assertEqual(self.page.get_by_role('tab',name='Geração',exact=True).get_attribute('aria-selected'),'true')
+        self.page.locator('#runtimeTopP').fill('2')
+        self.page.get_by_role('tab',name='Carregamento',exact=True).click()
+        self.page.locator('#saveRuntime').click()
+        self.assertTrue(self.page.locator('#runtimeTopP').is_visible())
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").length'),0)
+        self.assertEqual(self.errors,[])
+
+    def test_unsaved_model_adjustments_survive_page_navigation_and_can_be_discarded(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.page.locator('#runtimeContext').fill('16384')
+        self.page.locator('#chatPageTab').click()
+        self.page.locator('#settingsPageTab').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.assertEqual(self.page.locator('#runtimeContext').input_value(),'16384')
+        self.page.locator('#discardRuntime').click()
+        self.page.wait_for_function('document.getElementById("runtimeContext").value==="32768"')
+        self.assertTrue(self.page.locator('#discardRuntime').is_hidden())
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").length'),0)
+        self.assertEqual(self.errors,[])
+
+    def test_settings_sections_and_skip_link_move_keyboard_focus(self):
+        self.page.locator('#openSettings').click()
+        self.page.locator('[data-settings-target="appearanceTitle"]').click()
+        self.assertEqual(self.page.evaluate('document.activeElement.id'),'appearanceTitle')
+        self.page.locator('.skip-link').focus()
+        self.page.keyboard.press('Enter')
+        self.assertTrue(self.page.locator('#settingsPage').is_hidden())
+        self.assertEqual(self.page.evaluate('document.activeElement.id'),'input')
+        self.assertEqual(self.errors,[])
+
+    def test_model_settings_recover_from_a_failed_initial_load(self):
+        self.page.evaluate("() => {window.__settingsRead=pywebview.api.obter_configuracao_modelo;pywebview.api.obter_configuracao_modelo=async()=>{throw new Error('fixture unavailable')};}")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("fixture unavailable")')
+        self.assertEqual(self.page.locator('#runtimeStatus').get_attribute('role'),'alert')
+        self.page.evaluate('pywebview.api.obter_configuracao_modelo=__settingsRead')
+        self.page.get_by_role('button',name='Tentar novamente',exact=True).click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.assertEqual(self.page.locator('#runtimeContext').input_value(),'32768')
+        self.assertEqual(self.errors,[])
+
+    def test_at_menu_selects_workflows_by_keyboard_and_refreshes_catalog(self):
+        self.page.locator('#input').fill('Use @review')
+        self.page.wait_for_function('document.querySelector("#toolMentions [role=option]")?.textContent.includes("review-code")')
+        self.assertIn('Skills',self.page.locator('#toolMentions').inner_text())
+        self.page.locator('#input').press('Enter')
+        self.assertEqual(self.page.locator('#input').input_value(),'Use @review-code ')
+        self.assertFalse(self.page.evaluate('Boolean(window.__finish)'))
+        self.page.evaluate("pywebview.api.listar_skills=async()=>({skills:[{name:'design',description:'Criar interfaces'}],errors:[]})")
+        self.page.locator('#input').fill('@des')
+        self.page.wait_for_function('document.querySelector("#toolMentions [role=option]")?.textContent.includes("design")')
+        self.page.locator('#toolMentions [role=option]').click()
+        self.assertEqual(self.page.locator('#input').input_value(),'@design ')
         self.assertEqual(self.errors,[])
 
     def test_composer_menu_exposes_existing_thinking_control(self):

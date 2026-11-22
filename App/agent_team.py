@@ -76,7 +76,8 @@ class AgentTeam:
                     child._active_skills = copy.deepcopy(caller._active_skills)
                     child._loaded_tools = set(caller._loaded_tools)
                     child._tool_action_allowlist = copy.deepcopy(caller._tool_action_allowlist)
-                    child.max_historico_chars = caller.max_historico_chars
+                    child.max_historico_tokens = caller.max_historico_tokens
+                    child._observacao_tokens = caller._observacao_tokens
                     child._action_continuity = copy.deepcopy(caller._action_continuity)
                     child._context_compacted = caller._context_compacted
                     child._agent_team, child._agent_id, child._agent_depth = self, agent_id, depth + 1

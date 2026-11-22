@@ -24,9 +24,9 @@ def message(text='<@9> hello', user=1, guild=2, channel=3, bot=False, mid=10):
 class InputTests(unittest.TestCase):
     def test_mentions_and_stable_isolation_key(self):
         self.assertEqual(extract_request(message('<@!9> hello <@9>'), 9),
-                         ('discord:2:3:1', 'hello'))
-        self.assertNotEqual(extract_request(message(user=4), 9)[0],
-                            extract_request(message(), 9)[0])
+                         ('discord:2:3', 'hello'))
+        self.assertEqual(extract_request(message(user=4), 9)[0],
+                         extract_request(message(), 9)[0])
 
     def test_ignore_bots_dms_empty_prompts_and_non_mentions(self):
         for msg in [message(bot=True), message(user=9), message(guild=None), message('<@9>')]:
@@ -68,7 +68,7 @@ class ProcessorTests(unittest.TestCase):
                 self.assertIn('not automatically Hiro', system)
                 self.assertNotIn(f'"user_id": "{4 if user == 1 else 1}"', system)
                 self.assertEqual(sum(m['role'] == 'user' for m in messages),
-                                 2 if infer.call_count == 3 else 1)
+                                 infer.call_count)
 
     def test_changed_nickname_is_refreshed_and_not_stored_as_user_text(self):
         cores = []
@@ -121,15 +121,15 @@ class ProcessorTests(unittest.TestCase):
         factory.side_effect = lambda *a, **k: Obj(historico=[{'content': 'base'}], enviar_mensagem=lambda _: 'answer')
         with tempfile.TemporaryDirectory() as root:
             processor = DiscordProcessor(root, CONFIG, threading.Event(), factory)
-            processor('discord:2:3:1', 'first')
-            processor('discord:2:3:1', 'second')
+            processor('discord:2:3', 'first')
+            processor('discord:2:3', 'second')
             options = factory.call_args.kwargs
             self.assertFalse(options['persistir'])
             self.assertFalse(options['confirm']('write_file', {}))
             self.assertEqual(options['tool_allowlist'], CONFIG.tools)
             self.assertEqual(options['mensagens_iniciais'],
                              [{'role': 'user', 'content': 'first'}, {'role': 'assistant', 'content': 'answer'}])
-            processor('discord:2:3:4', 'other user')
+            processor('discord:2:5', 'other channel')
             self.assertEqual(factory.call_args.kwargs['mensagens_iniciais'], [])
             self.assertTrue(processor.path.is_file())
 
@@ -159,7 +159,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await self.service.receive(msg, 9)
             await asyncio.wait_for(self.service.queue.join(), 3)
             self.service.processor.assert_called_once_with(
-                'discord:2:3:4', 'I am Hiro', {
+                'discord:2:3', 'I am Hiro', {
                     'user_id': '4', 'username': 'user4', 'global_name': 'User 4',
                     'display_name': 'Nickname 4', 'guild_id': '2', 'channel_id': '3'})
         finally:
@@ -403,14 +403,11 @@ class PolicyTests(unittest.TestCase):
             self.assertIn('blocked', result)
             prepare.assert_not_called()
         schemas = [{'function': {'name': 'read_file'}}, {'function': {'name': 'calculate'}}]
-        with patch('tools.model_config.BACKEND', 'ollama'):
-            self.assertEqual(core._model_tools(schemas), [schemas[1]])
+        self.assertEqual(core._model_tools(schemas), [schemas[1]])
 
     def test_lifecycle_only_enables_with_explicit_switch(self):
         from App.runtime_services import RuntimeServices
         with patch.dict(os.environ, {'VERNA_DISCORD_ENABLED': '1'}), \
-             patch('App.runtime_services.BACKEND', 'ollama'), \
-             patch.object(RuntimeServices, '_ensure_ollama'), \
              patch('App.discord_service.DiscordService') as service:
             runtime = RuntimeServices()
             runtime._run()

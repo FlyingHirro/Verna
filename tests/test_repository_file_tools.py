@@ -181,12 +181,13 @@ class RepositoryFileToolsTests(unittest.TestCase):
         self.call('append', text='two', encoding='utf-8-sig', expected_sha256=written['sha256'])
         self.assertEqual(self.path.read_bytes(), b'\xef\xbb\xbfonetwo')
 
-    def test_generated_tool_batch_edit_still_requires_create_tool(self):
+    def test_generated_tool_batch_edit_routes_to_creation_skill(self):
         with patch.object(file_ops.write_file, 'PASTA_TOOLS_GERADAS', str(self.root)):
             self.path.write_bytes(b'one')
             reply = file_ops.run({'action': 'edit', 'path': str(self.path),
                                   'edits': [{'find': 'one', 'replacement': 'two'}]})
         self.assertIn('Blocked:', reply)
+        self.assertIn('create-tool skill', reply)
         self.assertEqual(self.path.read_bytes(), b'one')
 
     def test_glob_pagination_is_complete_and_exact_limit_is_not_truncated(self):

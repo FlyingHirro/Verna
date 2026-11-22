@@ -1502,13 +1502,6 @@ body.ready .composer {
     scroll-behavior: auto !important;
   }
 }
-/* Toolkit interactive choice dialog */
-.toolkit-menu { display: flex; flex-direction: column; gap: 12px; max-height: 85vh; overflow-y: auto; }
-.toolkit-menu .menu-option { text-align: left; white-space: normal; }
-.toolkit-menu .menu-option:focus-visible, .toolkit-menu input:focus-visible { outline: 2px solid #bf8cff; outline-offset: 3px; }
-.toolkit-menu label { display: flex; flex-direction: column; gap: 8px; }
-.toolkit-menu input { padding: 12px; border: 1px solid #65576e; border-radius: 8px; background: #201b26; color: #fff; }
-.menu-hint { font-size: 12px; opacity: .75; }
 
 /* Reminders and persistent action history */
 .activity-shortcuts { display: grid; gap: 7px; }

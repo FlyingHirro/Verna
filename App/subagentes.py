@@ -38,12 +38,11 @@ import os
 import re
 import threading
 
-from tools.ollama_support import ollama_client, OLLAMA_ERRORS, ResponseError
+from tools.inference_support import inference_client, INFERENCE_ERRORS
 
 from App.verna_core import (
     VernaCore,
     MODELO,
-    DRAFT_NUM_PREDICT,
     NUM_PREDICT_TOOL_RETRY,
     _PADRAO_TOOL_CALL_QUEBRADO,
 )
@@ -56,6 +55,7 @@ def _save_report(owner, path, report):
                        on_tool_start=owner._on_tool_start, on_tool_result=owner._on_tool_result)
     writer._cancelar_autonomo = owner._cancelado
     writer._action_conversation_id = getattr(owner, '_action_conversation_id', None)
+    writer._desktop_task_id = getattr(owner, '_desktop_task_id', None)
     writer._agent_id = getattr(owner, '_agent_id', 'research')
     args = {'path': path, 'conteudo': report, 'overwrite': owner.sobrescrever}
     result = writer._run_recorded_tool('write_file', args, lambda: writer._executar_uma_chamada('write_file', args))
@@ -103,7 +103,7 @@ MAX_CHARS_RETORNO = 12000  # teto do que volta pro contexto do core principal
 THINK_SUBAGENTE = False  # campo de nível raiz do payload, não dentro de "options"
 NUM_CTX_SUBAGENTE = 32768
 NUM_PREDICT_SUBAGENTE = 4000
-MAX_HISTORICO_SUBAGENTE = 90000  # chars, ~22k tokens
+MAX_HISTORICO_SUBAGENTE_TOKENS = 22500  # ~90000 caracteres na estimativa de 4 chars/token
 TEMPERATURA_SUBAGENTE = 0.4
 TIMEOUT_SUBAGENTE = 180
 
@@ -238,7 +238,7 @@ class SubAgente(VernaCore):
             confirm=confirm,
             persistir=False,
         )
-        self.max_historico_chars = MAX_HISTORICO_SUBAGENTE
+        self.max_historico_tokens = MAX_HISTORICO_SUBAGENTE_TOKENS
 
         self.tipo = tipo
         self._agent_id = f"research:{tipo}:{id(self)}"
@@ -479,7 +479,7 @@ class SubAgente(VernaCore):
             self._podar_historico()
 
             try:
-                with ollama_client(timeout=TIMEOUT_SUBAGENTE) as client:
+                with inference_client(timeout=TIMEOUT_SUBAGENTE) as client:
                     corpo = client.chat(**{
                         "model": MODELO,
                         "messages": self.historico,
@@ -489,13 +489,17 @@ class SubAgente(VernaCore):
                         "options": {
                             "temperature": TEMPERATURA_SUBAGENTE,
                             "num_predict": num_predict,
-                            "draft_num_predict": DRAFT_NUM_PREDICT,
                             "num_ctx": NUM_CTX_SUBAGENTE,
                         },
                     }).model_dump(exclude_none=True)
+                # A contagem real de tokens do prompt vira a régua da poda de
+                # historico (mesma observação usada pelo núcleo).
+                self._observar_tokens_reais(corpo.get('prompt_eval_count'),
+                                            len(json.dumps(self.historico, ensure_ascii=False, default=str))
+                                            + len(json.dumps(self._tools_envio, ensure_ascii=False, default=str)))
 
-            except ResponseError as e:
-                detalhe = e.error
+            except INFERENCE_ERRORS as e:
+                detalhe = str(e)
 
                 detalhe_lower = detalhe.lower()
                 parece_truncamento = (
@@ -508,9 +512,6 @@ class SubAgente(VernaCore):
                     continue
 
                 return self._resultado_incompleto(f"model error: {detalhe[:200]}")
-
-            except OLLAMA_ERRORS as e:
-                return self._resultado_incompleto(f"could not reach the model ({type(e).__name__})")
 
             mensagem = corpo.get("message")
             if not mensagem:
@@ -681,7 +682,7 @@ class PesquisaProfunda:
 
         for _ in range(2):
             try:
-                with ollama_client(timeout=TIMEOUT_SUBAGENTE) as client:
+                with inference_client(timeout=TIMEOUT_SUBAGENTE) as client:
                     response = client.chat(**{
                         "model": MODELO,
                         "messages": [
@@ -693,12 +694,11 @@ class PesquisaProfunda:
                         "options": {
                             "temperature": 0.3,
                             "num_predict": NUM_PREDICT_PLANO,
-                            "draft_num_predict": DRAFT_NUM_PREDICT,
                             "num_ctx": NUM_CTX_SUBAGENTE,
                         },
                     })
                 texto = response.message.content or ""
-            except OLLAMA_ERRORS:
+            except INFERENCE_ERRORS:
                 continue
 
             if "</think>" in texto:

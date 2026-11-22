@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from App.agent_team import AgentTeam
-from App.verna_core import VernaCore, MAX_COMPLETION_REPAIRS
+from App.verna_core import VernaCore
 from tools import action_log, execution_control as execution, tool_result, process_session, operation_guard
 from tools.registry import dispatch
 
@@ -70,7 +70,7 @@ class AgentPowerTests(unittest.TestCase):
                          {'step': 'Verify changes', 'status': 'in_progress'}]}
         result = self.core._executar_uma_chamada('update_plan', plan)
         self.assertTrue(tool_result.normalize(result)['ok'], result)
-        self.core.max_historico_chars = 6000
+        self.core.max_historico_tokens = 1500
         self.core._mensagem_tarefa = {'role': 'user', 'content': 'Original task and constraints'}
         self.core.historico.extend([{'role': 'user', 'content': 'old ' * 4000}, self.core._mensagem_tarefa])
         self.core._podar_historico()
@@ -89,29 +89,30 @@ class AgentPowerTests(unittest.TestCase):
         self.assertFalse(tool_result.normalize(result)['ok'])
         self.assertEqual(self.core._plan, before)
 
-    def test_completion_feedback_causes_real_verification_before_final_answer(self):
+    def test_normal_answer_finishes_without_forced_artifact_verification(self):
         path = self.root / 'note.txt'
         replies = [response('file_ops', {'action': 'write', 'path': str(path), 'text': 'verified content'}),
-                   response(text='Premature completion'),
-                   response('verify_artifact', {'path': str(path), 'contains': 'verified content'}),
-                   response(text='Verified final result')]
+                   response(text='Final result')]
         with patch.object(self.core, '_preparar_toolkit'), \
-             patch.object(self.core, '_consultar_com_recuperacao', side_effect=replies):
+             patch.object(self.core, '_consultar_com_recuperacao', side_effect=replies) as request, \
+             patch.object(self.core, '_completion_error', side_effect=AssertionError('Normal mode must not gate completion')):
             answer = self.core.enviar_mensagem('Write and verify the note')
-        self.assertEqual(answer, 'Verified final result')
+        self.assertEqual(answer, 'Final result')
+        self.assertEqual(request.call_count, 2)
         self.assertFalse(self.core._task_exhausted)
         self.assertEqual(path.read_text(), 'verified content')
-        self.assertTrue(any(m.get('_completion_feedback') for m in self.core.historico))
+        self.assertFalse(any(m.get('_completion_feedback') for m in self.core.historico))
 
-    def test_unresolved_completion_is_bounded_and_honest(self):
+    def test_normal_answer_finishes_with_pending_plan(self):
         replies = [response('update_plan', {'plan': [{'step': 'Unfinished work', 'status': 'pending'}]})]
-        replies += [response(text='Claimed complete')] * (MAX_COMPLETION_REPAIRS + 1)
+        replies.append(response(text='Final answer'))
         with patch.object(self.core, '_preparar_toolkit'), \
              patch.object(self.core, '_consultar_com_recuperacao', side_effect=replies) as request:
             answer = self.core.enviar_mensagem('Do substantial work')
-        self.assertTrue(answer.startswith('Tarefa incompleta:'), answer)
-        self.assertIn('Unfinished work', answer)
-        self.assertEqual(request.call_count, MAX_COMPLETION_REPAIRS + 2)
+        self.assertEqual(answer, 'Final answer')
+        self.assertFalse(self.core._task_exhausted)
+        self.assertEqual(request.call_count, 2)
+        self.assertFalse(any(m.get('_completion_feedback') for m in self.core.historico))
 
     def test_new_turn_drops_previous_task_plan(self):
         self.core._plan = {'plan': [{'step': 'Old pending work', 'status': 'pending'}]}
@@ -156,7 +157,7 @@ class AgentPowerTests(unittest.TestCase):
 
     def test_programmatic_chat_supplies_and_preserves_actual_execution_environment(self):
         self.core._preparar_toolkit('Inspect the task file')
-        self.core.max_historico_chars = 6000
+        self.core.max_historico_tokens = 1500
         self.core.historico.append({'role': 'user', 'content': 'old ' * 4000})
         self.core._podar_historico()
         environments = [m for m in self.core.historico if m.get('_execution_context')]
@@ -172,6 +173,19 @@ class AgentPowerTests(unittest.TestCase):
         self.assertTrue(answer.startswith('Tarefa incompleta:'), answer)
         self.assertIn('Repeated tool failures', answer)
         self.assertEqual(request.call_count, 5)
+
+    def test_autonomous_completion_still_checks_pending_work(self):
+        replies = [response('concluir_tarefa_autonoma', {'resumo': 'Done'}),
+                   response('concluir_tarefa_autonoma', {'resumo': 'Verified result'})]
+        with patch.object(self.core, '_preparar_toolkit'), \
+             patch.object(self.core, '_consultar_com_recuperacao', side_effect=replies) as request, \
+             patch.object(self.core, '_completion_error', side_effect=['Pending verification', None]) as check:
+            answer = self.core.enviar_mensagem_autonoma('Complete the task')
+        self.assertEqual(answer, 'Verified result')
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(check.call_count, 2)
+        self.assertTrue(any('Pending verification' in m.get('content', '')
+                            for m in self.core.historico if m.get('role') == 'tool'))
 
     def test_autonomous_repeat_detection_ignores_transport_call_ids(self):
         count = 0

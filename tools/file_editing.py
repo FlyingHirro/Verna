@@ -222,9 +222,22 @@ def edit_text(path, args):
             'diff': preview, 'diff_truncated': truncated}
 
 
+def lf_text(lines, limit):
+    """Render explicit lines without interpreting backslashes in their contents."""
+    if not isinstance(lines, list) or any(not isinstance(line, str) or '\r' in line or '\n' in line for line in lines):
+        raise ValueError('lf_lines must be an array of strings without embedded line breaks')
+    if sum(len(line) + 1 for line in lines) > limit:
+        raise ValueError('lf_lines exceeds the text length limit')
+    return '\n'.join(lines) + ('\n' if lines else '')
+
+
 def write_text(path, args, *, append=False):
     path = Path(path)
     text = args.get('text')
+    if 'lf_lines' in args:
+        if 'text' in args:
+            raise ValueError('Choose either text or lf_lines')
+        text = lf_text(args['lf_lines'], MAX_EDIT_BYTES)
     if not isinstance(text, str):
         raise ValueError('text must be a string')
     execution_control.check()

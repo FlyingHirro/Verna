@@ -40,9 +40,7 @@ import os
 RAIZ_PADRAO = os.path.expanduser("~")
 MAX_CONTEUDO_CHARS = 500_000  # trava de segurança, bem generosa
 
-# Tools geradas pela Verna vivem aqui e SÓ podem ser criadas/editadas via
-# create_tool. Escrever nesses arquivos com write_file pula a validação e o
-# registro (a tool não carrega na sessão e perde o IMPLEMENTATION guardado).
+# Generated tools use the create-tool skill script for validation and reload.
 PASTA_TOOLS_GERADAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "generated")
 
 SCHEMA = {
@@ -75,8 +73,11 @@ SCHEMA = {
                 "conteudo": {
                     "type": "string",
                     "description": (
-                        "Plain text content to write as-is. Use for non-JSON files, "
-                        "or when you already have the JSON as a formatted string."
+                        "Plain text content to write. Use for non-JSON files, "
+                        "or when you already have the JSON as a formatted string. "
+                        r"In JSON arguments, \n decodes to a real line break; "
+                        r"\\n decodes to the two characters backslash and n. "
+                        "This writer uses platform line endings. For exact LF bytes, use file_ops."
                     ),
                 },
                 "reference_path": {
@@ -219,11 +220,9 @@ def run(args: dict) -> str:
 
     if _dentro_de_tools_geradas(caminho):
         return (
-            "Blocked: files in tools/generated are managed by create_tool and cannot be "
-            "written with write_file. To make a new tool call create_tool(acao='criar', "
-            "name=..., tool_description=..., implementation=<plain Python function body>). To fix "
-            "or change an existing one call create_tool(acao='atualizar', name=..., "
-            "implementation=...). Do not retry write_file for this file."
+            "Blocked: tools/generated is managed by the create-tool skill. "
+            "Read skills(action='read', name='create-tool') and use its bundled "
+            "script to validate, persist and reload generated tools."
         )
 
     if os.path.exists(caminho) and not overwrite:

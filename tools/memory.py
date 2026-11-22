@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 from contextlib import contextmanager
-from tools.ollama_support import ollama_client, OLLAMA_ERRORS
+from tools.inference_support import inference_client, INFERENCE_ERRORS
 from tools.toolkit_support import schema, prop, result, DATA_DIR
 
 DB_PATH = DATA_DIR / "memory.sqlite3"
@@ -39,12 +39,12 @@ def _embed(text, query=False):
         return None
     prefix = "search_query: " if query else "search_document: "
     try:
-        with ollama_client(timeout=20, connect_timeout=3) as client:
+        with inference_client(timeout=20, connect_timeout=3) as client:
             vector = client.embed(model=EMBED_MODEL, input=prefix + text).embeddings[0]
         if not vector or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vector):
             raise ValueError("invalid embedding")
         return vector
-    except (*OLLAMA_ERRORS, KeyError, IndexError, TypeError):
+    except (*INFERENCE_ERRORS, KeyError, IndexError, TypeError):
         _retry_after = time.monotonic() + 60
         return None
 
@@ -56,18 +56,31 @@ def _cosine(a, b):
     return sum(x*y for x, y in zip(a, b)) / denominator if denominator else 0
 
 
+def _encoder_identity():
+    """Bind vectors to GGUF bytes, so switching encoders cannot mix spaces."""
+    try:
+        from tools.llamacpp_backend.factory import configuration
+        encoder=configuration().get('embedding',{})
+        identity=encoder.get('model_sha256') or encoder.get('alias') or EMBED_MODEL
+        return identity, set(encoder.get('legacy_aliases',[])) - {None}
+    except (OSError,ValueError,KeyError):
+        return EMBED_MODEL,set()
+
+
 def search(query, limit=5):
     with _connect() as conn:
         rows = conn.execute("SELECT * FROM memories ORDER BY updated DESC LIMIT 10000").fetchall()
     if not rows:
         return {"mode": "empty", "memories": []}
+    identity,legacy = _encoder_identity()
     vector = _embed(query, query=True)
+    if _encoder_identity()[0] != identity:vector=None
     words = set(re.findall(r"\w+", query.casefold()))
     ranked = []
     for row in rows:
         terms = set(re.findall(r"\w+", (row["key"] + " " + row["value"]).casefold()))
         lexical = len(words & terms) / max(1, len(words))
-        semantic = _cosine(vector, json.loads(row["vector"])) if vector and row["vector"] and row["model"] == EMBED_MODEL else 0
+        semantic = _cosine(vector, json.loads(row["vector"])) if vector and row["vector"] and row["model"] in ({identity}|legacy) else 0
         score = max(semantic, lexical)
         if score > 0:
             ranked.append({"key": row["key"], "value": row["value"], "score": round(score, 4)})
@@ -85,26 +98,29 @@ def run(args):
         value = str(args.get("value", "")).strip()
         if not 0 < len(value) <= 10000:
             raise ValueError("value must contain 1..10000 characters")
+        identity,_ = _encoder_identity()
         vector = _embed(key + " " + value)
+        if _encoder_identity()[0] != identity:vector=None
         with _connect() as conn:
             conn.execute("INSERT INTO memories VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, vector=excluded.vector, model=excluded.model, updated=excluded.updated",
-                         (key, value, json.dumps(vector) if vector else None, EMBED_MODEL if vector else None, time.time()))
-        return result({"saved": key, "indexed": bool(vector), "note": "" if vector else f"Saved locally; semantic indexing unavailable. Install/pull {EMBED_MODEL}, then reindex."})
+                         (key, value, json.dumps(vector) if vector else None, identity if vector else None, time.time()))
+        return result({"saved": key, "indexed": bool(vector), "note": "" if vector else "Saved locally; configure embeddings in Settings, then reindex."})
     if action == "search":
         query = str(args.get("query", "")).strip()
         if not query:
             raise ValueError("query required")
         return result(search(query, limit))
     if action == "reindex":
+        identity,_ = _encoder_identity()
         with _connect() as conn:
-            rows = conn.execute("SELECT key,value FROM memories WHERE vector IS NULL OR model != ? LIMIT ?", (EMBED_MODEL, limit)).fetchall()
+            rows = conn.execute("SELECT key,value FROM memories WHERE vector IS NULL OR model IS NULL OR model != ? LIMIT ?", (identity, limit)).fetchall()
         done = 0
         for row in rows:
             vector = _embed(row["key"] + " " + row["value"])
-            if vector is None:
+            if vector is None or _encoder_identity()[0] != identity:
                 break
             with _connect() as conn:
-                done += conn.execute("UPDATE memories SET vector=?,model=? WHERE key=? AND value=?", (json.dumps(vector), EMBED_MODEL, row["key"], row["value"])).rowcount
+                done += conn.execute("UPDATE memories SET vector=?,model=? WHERE key=? AND value=?", (json.dumps(vector), identity, row["key"], row["value"])).rowcount
         return result({"indexed": done, "requested": len(rows)})
     with _connect() as conn:
         if action == "get":

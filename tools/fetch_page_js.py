@@ -11,9 +11,7 @@ chamada — segundos em vez de milissegundos). Por isso é uma tool
 separada, e não algo sempre ligado dentro do fetch_page. A ideia é: o
 modelo tenta fetch_page primeiro, e só cai aqui se o resultado vier
 claramente incompleto. O system prompt do assistant.py já reforça essa
-ordem, e a MESMA checagem de "a URL precisa ter vindo de um web_search
-real" que existe pra fetch_page também vale aqui (aplicada no
-assistant.py, em _executar_chamadas — não duplicada neste arquivo).
+ordem. Assim como fetch_page, aceita URLs diretas sem exigir web_search prévio.
 
 Requer:
     pip install playwright beautifulsoup4

@@ -5,8 +5,15 @@
   el('contextActivity').append(el('executionPanel'));
   el('contextInference').append(el('inferencePanel'));
   el('executionPanel').hidden = false;
-  const slots = {file: el('previewContent'), activity: el('contextActivity'), inference: el('contextInference')};
-  const labels = {file: 'Arquivo', activity: 'Atividade', inference: 'Inferência'};
+  const slots = {file: el('previewContent'), plan: el('contextPlan'), changes: el('contextChanges'), browser: el('contextBrowser'), activity: el('contextActivity'), inference: el('contextInference')};
+  const labels = {file: 'Arquivo', plan: 'Plano', changes: 'Alterações', browser: 'Navegador', activity: 'Atividade', inference: 'Inferência'};
+  el('contextTabs').setAttribute('role', 'tablist');
+  for (const b of host.querySelectorAll('[data-context]')) {
+    const key = b.dataset.context;
+    b.id = `contextTab-${key}`; b.setAttribute('role', 'tab');
+    b.setAttribute('aria-controls', slots[key].id);
+    slots[key].setAttribute('role', 'tabpanel'); slots[key].setAttribute('aria-labelledby', b.id);
+  }
   let active = 'file', owner = conversaAtivaId, lastFocus = null;
   const contexts = new Map();
   const operationDetails = document.createElement('section');
@@ -42,11 +49,16 @@
   };
   window.addEventListener('verna:operation-close', clearOperation);
   function select(tab) {
+    if (!Object.hasOwn(slots, tab)) tab = 'file';
     active = tab;
     picker.hidden = tab !== 'file';
     for (const [key, slot] of Object.entries(slots)) slot.hidden = key !== tab;
     el('previewTitle').textContent = labels[tab];
-    for (const b of host.querySelectorAll('[data-context]')) b.setAttribute('aria-pressed', String(b.dataset.context === tab));
+    for (const b of host.querySelectorAll('[data-context]')) {
+      const selected = b.dataset.context === tab;
+      b.setAttribute('aria-pressed', String(selected)); b.setAttribute('aria-selected', String(selected));
+      b.tabIndex = selected ? 0 : -1;
+    }
     el('inferencePanel').setAttribute('open', '');
   }
   function open(tab = active) {
@@ -56,6 +68,7 @@
     el('openExecution').setAttribute('aria-expanded', String(tab === 'activity'));
     if (tab === 'inference') el('refreshInference').click();
     window.dispatchEvent(new Event('verna:layout'));
+    window.dispatchEvent(new CustomEvent('verna:context-open', {detail: {tab: active}}));
     window.vernaDiagnostics?.end(diagnostic);
   }
   function close() {
@@ -65,6 +78,15 @@
     window.dispatchEvent(new Event('verna:layout'));
   }
   host.querySelectorAll('[data-context]').forEach(b => b.onclick = () => open(b.dataset.context));
+  el('contextTabs').addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    const buttons = [...el('contextTabs').querySelectorAll('[data-context]')];
+    const index = buttons.indexOf(document.activeElement);
+    if (index < 0) return;
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (index + (e.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+    open(buttons[next].dataset.context); buttons[next].focus(); buttons[next].scrollIntoView({block: 'nearest', inline: 'nearest'});
+  });
   el('openExecution').onclick = () => !host.hidden && active === 'activity' ? close() : open('activity');
   el('openInference').onclick = () => open('inference');
   el('closeInference').onclick = close;

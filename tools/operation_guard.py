@@ -4,7 +4,6 @@ import hashlib
 import os
 import threading
 import uuid
-import re
 import contextvars
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,7 +14,6 @@ _leases = {}
 _current_lease = contextvars.ContextVar('verna_operation_lease', default=None)
 MUTATIONS = {'write', 'append', 'edit', 'move', 'rename', 'delete', 'mkdir'}
 PATH_KEYS = ('path', 'destination', 'cwd', 'reference_path', 'salvar_em', 'arquivo_referencia', 'project', 'pasta', 'blend_file', 'output_path', 'blender_path')
-GENERATED_DIR = Path(__file__).resolve().parent / 'generated'
 
 
 class FileConflict(RuntimeError):
@@ -83,13 +81,10 @@ def parallel_commands(calls):
 
 def resources(name, args):
     write = (name == 'write_file' or name == 'file_ops' and args.get('action') in MUTATIONS)
-    if name == 'create_tool' and re.fullmatch(r'[a-z][a-z0-9_]*', str(args.get('name', ''))):
-        target = os.path.normcase(os.path.realpath(GENERATED_DIR / (args['name'] + '.py')))
-        return [('*', True), (target, True)]
     # Arbitrary code and tools without declared effects require exclusive access.
     if name in {'run_command', 'execute_code'}:
         return command_resources(args)
-    if name in {'run_tests', 'create_tool', 'download_file', 'download_via_click', 'create_chart', 'take_screenshot'}:
+    if name in {'run_tests', 'download_file', 'download_via_click', 'create_chart', 'take_screenshot'}:
         return [('*', True)]
     if name == 'process_session':
         # A running command already holds its lifetime wildcard lease. The

@@ -7,26 +7,47 @@ import threading
 import uuid
 from tools.toolkit_support import schema, prop, result
 from tools.verification import _sha256
+from tools.file_editing import lf_text
 
 _receipts = collections.OrderedDict()
 _lock = threading.Lock()
 MAX_EXACT_TEXT_CHARS = 1_000_000
-SCHEMA = schema('verify_artifact', 'Verify a produced file or deletion. Supply expected SHA256 or expected text; PNG/JPEG/WebP and PDF can also be decoded and checked. Returns a receipt tied to actual bytes. This verifies stated file properties, not arbitrary external effects.', {
+SCHEMA = schema('verify_artifact', 'Verify a produced file or deletion. Supply expected SHA256, expected text or an expected terminal newline; PNG/JPEG/WebP and PDF can also be decoded and checked. Returns a receipt tied to actual bytes.', {
     'path': prop(), 'exists': prop('boolean', description='Default true; false verifies deletion.'),
     'sha256': prop(description='Expected SHA256, if known'),
     'contains': prop(description='Expected literal UTF-8 text, not a regex'),
-    'text_equals': prop(description='Expected complete UTF-8 file bytes, including exact whitespace, BOM and newline style. No decoding/newline normalization. Use this to verify an exact text artifact, not just a substring.',
+    'lf_lines': prop('array', items=prop(), description='Verify exact UTF-8 bytes from an array of lines, each ending with LF. Use instead of text_equals for LF-terminated files. Supply line contents without newline escapes.'),
+    'text_equals': prop(description=r'Expected entire UTF-8 text, byte-for-byte including BOM, whitespace and line endings. In JSON arguments, \n decodes to a line break (LF byte 0A), while \\n decodes to literal backslash and n. Include a real terminal line break if required; assert trailing_newline independently.',
                         maxLength=MAX_EXACT_TEXT_CHARS),
+    'trailing_newline': prop('boolean', description='Independent text check. True requires an LF, CRLF or CR at the end of the file; false requires no terminal line break. Omit to observe the ending only when checking text.'),
     'min_bytes': prop('integer', minimum=1),
 }, ['path'])
 
 def take_receipt(key):
     with _lock:return _receipts.pop(key, None)
 
+
+def _line_ending(path, size):
+    with path.open('rb') as stream:
+        stream.seek(max(0, size - 2))
+        tail = stream.read(2)
+    return next((name for suffix, name in (
+        (b'\r\n', 'CRLF'), (b'\n', 'LF'), (b'\r', 'CR'),
+        (br'\n', 'literal backslash+n'), (br'\r', 'literal backslash+r'),
+    ) if tail.endswith(suffix)), 'none')
+
+
 def run(args):
     path=Path(args['path']).resolve()
     expected=args.get('exists', True)
+    newline = args.get('trailing_newline')
+    if 'trailing_newline' in args and (type(newline) is not bool or not expected):
+        raise ValueError('trailing_newline must be a boolean and requires exists=true')
     exact = None
+    if 'lf_lines' in args:
+        if 'text_equals' in args:
+            raise ValueError('Choose either text_equals or lf_lines')
+        args = {**args, 'text_equals': lf_text(args['lf_lines'], MAX_EXACT_TEXT_CHARS)}
     if 'text_equals' in args:
         literal = args['text_equals']
         if not isinstance(literal, str) or len(literal) > MAX_EXACT_TEXT_CHARS:
@@ -36,17 +57,29 @@ def run(args):
         exact = literal.encode('utf-8')
     if path.exists()!=expected:raise ValueError('File existence does not match expectation')
     checks=[];digest=None
+    observation = {}
     if expected:
         if not path.is_file():raise ValueError('Expected a regular file')
         size = path.stat().st_size
-        if size<args.get('min_bytes',0 if exact == b'' else 1):raise ValueError('Output is too small')
-        if exact is not None and size != len(exact):
-            raise ValueError('Exact UTF-8 text mismatch: file bytes must match text_equals including whitespace, BOM and trailing newlines')
+        if size < args.get('min_bytes', 0 if exact == b'' or newline is not None else 1):
+            raise ValueError('Output is too small')
+        if exact is not None or 'contains' in args or newline is not None:
+            ending = _line_ending(path, size)
+            observation = {'terminal_line_ending': ending,
+                           'has_trailing_newline': ending in {'LF', 'CRLF', 'CR'}}
+            if newline is not None:
+                if observation['has_trailing_newline'] != newline:
+                    raise ValueError(f'Terminal newline mismatch: expected trailing_newline={str(newline).lower()}; observed {ending}')
+                checks.append('trailing_newline')
+        if exact is not None:
+            mismatch = (f'Exact UTF-8 text mismatch: observed ending: {ending}. Inspect the file. '
+                        'For LF-terminated text, supply lf_lines with one item per line in file_ops and verify_artifact.')
+            if size != len(exact):
+                raise ValueError(mismatch)
         digest=_sha256(path)
         if exact is not None:
-            if (path.stat().st_size != len(exact) or digest != hashlib.sha256(exact).hexdigest()
-                    or path.read_bytes() != exact):
-                raise ValueError('Exact UTF-8 text mismatch: file bytes must match text_equals including whitespace, BOM and trailing newlines')
+            if digest != hashlib.sha256(exact).hexdigest() or path.read_bytes() != exact:
+                raise ValueError(mismatch)
             checks.append('text_equals')
         if args.get('sha256'):
             if digest!=args['sha256'].lower():raise ValueError('SHA256 mismatch')
@@ -64,11 +97,11 @@ def run(args):
             from pypdf import PdfReader
             if not PdfReader(path).pages:raise ValueError('PDF contains no pages')
             checks.append('readable PDF')
-        if not checks:raise ValueError('Supply an expected sha256, contains or text_equals assertion for this file format')
+        if not checks:raise ValueError('Supply an expected sha256, contains, text_equals or trailing_newline assertion for this file format')
         if _sha256(path)!=digest:raise ValueError('File changed during verification')
     else:checks.append('deleted')
     key=uuid.uuid4().hex
     with _lock:
-        _receipts[key]={'path':str(path),'sha256':digest,'checks':checks,'passed':True}
+        _receipts[key]={'path':str(path),'sha256':digest,'checks':checks,'passed':True,**observation}
         while len(_receipts)>64:_receipts.popitem(last=False)
-    return result({'receipt_id':key,'path':str(path),'sha256':digest,'passed':True,'checks':checks})
+    return result({'receipt_id':key,'path':str(path),'sha256':digest,'passed':True,'checks':checks,**observation})

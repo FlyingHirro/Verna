@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ollama import ChatResponse
+from tools.llamacpp_backend.provider_client import ResponseView as ChatResponse
 from App import harness
 from App.verna_core import VernaCore, PERSONALIDADE, TOOLS_DIRECTORY, PREFIXO_AUTONOMO
 from App.subagentes import SubAgente
@@ -20,7 +20,7 @@ class HarnessTests(unittest.TestCase):
         core = VernaCore(None, persistir=False)
         self.assertIn('You are Verna', PERSONALIDADE)
         self.assertIn('HUMOR & EXPRESSION', PERSONALIDADE)
-        for instruction in ('create_tool', 'run_tests', 'conversation_history', 'task_progress'):
+        for instruction in ('create-tool', 'run_tests', 'conversation_history', 'task_progress'):
             self.assertNotIn(instruction, PERSONALIDADE)
             self.assertIn(instruction, harness.load_harness())
         system = core.historico[0]['content']
@@ -96,13 +96,12 @@ class HarnessTests(unittest.TestCase):
                 ]
                 original = copy.deepcopy(messages)
                 answer = '{"response":"Done","tool_calls":[]}' if use_json else 'Done'
-                with patch('App.verna_core.ollama_client') as factory, \
-                     patch('App.verna_core.json_transport_needs_thinking', return_value=False):
+                with patch('App.verna_core.inference_client') as factory:
                     client = factory.return_value.__enter__.return_value
                     client.chat.return_value = (chunk for chunk in [ChatResponse(model='fixture', done=True, done_reason='stop',
                         message={'role': 'assistant', 'content': answer})])
                     body = core._consultar_modelo_streaming({'model': 'fixture', 'messages': messages,
-                        'tools': TOOLS, 'think': False, 'options': {'num_ctx': 4096}}, timeout=5)
+                        'tools': core._model_tools(TOOLS), 'think': False, 'options': {'num_ctx': 32768}}, timeout=5)
                     sent = client.chat.call_args.kwargs['messages']
                 self.assertEqual(body['message']['content'], 'Done')
                 self.assertEqual(messages, original)

@@ -8,7 +8,7 @@ SUMMARY_SCHEMA = {'type': 'object', 'properties': {
     for field in FIELDS}, 'required': list(FIELDS), 'additionalProperties': False}
 
 
-def source(messages, previous='', limit=18000):
+def source(messages, previous='', limit=55000):
     """Project observations, never reasoning or system policy, into summary input."""
     records = []
     for message in messages:

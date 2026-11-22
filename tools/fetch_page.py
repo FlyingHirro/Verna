@@ -26,7 +26,7 @@ from tools.url_guard import safe_get
 from tools import execution_control as execution
 
 TIMEOUT = 8
-MAX_CHARS = 6000  # limite pra não estourar o contexto do Ollama
+MAX_CHARS = 6000  # limite pra não estourar o contexto do modelo
 
 HEADERS = {
     "User-Agent": (
@@ -48,7 +48,8 @@ SCHEMA = {
         "description": (
             "Baixa uma página web específica (a partir de uma URL) e extrai o "
             "texto principal do conteúdo. Use quando um resultado do web_search "
-            "precisar ser lido com mais profundidade do que o snippet oferece."
+            "precisar ser lido com mais profundidade do que o snippet oferece. "
+            "Também aceita URLs diretas, sem exigir web_search prévio."
         ),
         "parameters": {
             "type": "object",

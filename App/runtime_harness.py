@@ -137,6 +137,8 @@ class RuntimeHarness:
             owner._plan = None
             owner._failed_tool_batches = 0
             owner._checkpoint_dirty = False
+            owner._turn_outcome = {}
+            owner._completion_evidence = {}
             owner.historico[:] = [m for m in owner.historico if not m.get('_plan_context')]
             if owner._agent_id == 'parent' and not owner._desktop_task_id:
                 owner._cancelar_autonomo.clear()
@@ -149,6 +151,7 @@ class RuntimeHarness:
                 owner._verification = None
                 owner._failed_attempts = {}
                 owner._failed_mutations = {}
+                owner._restart_pending_mutations = set()
             parent = getattr(owner, '_parent_execution', None) or execution.current()
             control = execution.ExecutionControl(owner._cancelar_autonomo,
                 timeout=float(os.environ.get('VERNA_TASK_TIMEOUT', '1800')), parent=parent)
@@ -176,7 +179,8 @@ class RuntimeHarness:
                     control.closed.set()
                     from tools.process_session import close_sessions
                     close_sessions(control)
-                    owner._save_task_checkpoint('paused' if owner._task_exhausted or not turn_returned else 'completed', snapshot=True)
+                    if not turn_returned and not owner._turn_outcome:
+                        owner._save_task_checkpoint('paused', snapshot=True)
             finally:
                 try:
                     if owner._agent_team is not None:

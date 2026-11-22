@@ -3,16 +3,26 @@ import copy
 import json
 import re
 
+DEFAULT_TOOLS = frozenset({'execute_code', 'file_ops', 'interactive_menu', 'skills'})
+
 SCHEMA = {'type': 'function', 'function': {
     'name': 'load_tools',
-    'description': 'Load tools by exact names or search with a short query describing the capability you need. Their full schemas become available on the next model request. This only loads definitions; it does not execute the selected tools.',
+    'description': ('First call load_tools with no arguments: {}. It returns the available tool options '
+                    'with exact names and descriptions. Read those options, choose the tools needed for '
+                    'your next step, then call load_tools again with {"names":["chosen_name"]}, copying '
+                    'names from the returned options. Only your selected schemas become available on '
+                    'the next model request; then execute those tools using their schemas. '
+                    'You make the selection yourself; do not ask the user to choose. '
+                    'Loading never executes tools. Already supplied tools can be called directly.'),
     'parameters': {'type': 'object', 'properties': {
         'names': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1,
-                  'maxItems': 16, 'description': 'Exact tool names from the catalog.'},
+                  'maxItems': 16, 'uniqueItems': True,
+                  'description': 'After viewing the options, copy the exact names you chose into this array. Omit on the initial call to list options.'},
         'query': {'type': 'string', 'minLength': 1, 'maxLength': 300,
-                  'description': 'Search tool names and descriptions; supply names or query.'},
-        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 8}},
-        'anyOf': [{'required': ['names']}, {'required': ['query']}],
+                  'description': 'Alternative to names: a focused capability to search for, e.g. "search the web". Omit when names is supplied.'},
+        'limit': {'type': 'integer', 'minimum': 1, 'maximum': 8, 'default': 3,
+                  'description': 'Maximum matching tools to load when using query (default 3).'}},
+        'oneOf': [{'maxProperties': 0}, {'required': ['names']}, {'required': ['query']}],
         'additionalProperties': False}}}
 
 
@@ -29,7 +39,7 @@ def select(schemas, names):
 def resolve(schemas, args):
     """Deterministic local discovery; never loads definitions outside this scope."""
     if ('names' in args) == ('query' in args):
-        raise ValueError('Supply exactly one of names or query.')
+        raise ValueError('Choose which tools to load. Supply exactly one of names or query, for example {"names":["file_ops"]}. This does not load all tools.')
     if 'names' in args:
         return select(schemas, args['names'])
     query = args.get('query')
@@ -58,11 +68,27 @@ def resolve(schemas, args):
     return {name for _, name in sorted(matches)[:limit]}
 
 
+def options(schemas, loaded=()):
+    """List scoped choices without activating or executing any tool."""
+    loaded=set(loaded) | DEFAULT_TOOLS
+    return {'available_tools': [
+        {'name': item['function']['name'], 'description': _discovery_description(item['function'].get('description','')),
+         'loaded': item['function']['name'] in loaded}
+        for item in schemas if item['function']['name'] != 'load_tools'],
+        'next_step': 'Choose the tools you need from available_tools, then call load_tools with {"names":["chosen_name"]}. Copy exact names from these options. Tools marked loaded can be called directly.'}
+
+
+def _discovery_description(description):
+    """Options summarize capabilities; loading still supplies the full schema."""
+    if len(description) <= 180:
+        return description
+    return description[:177].rsplit(' ', 1)[0] + '...'
+
+
 def schemas_for_request(schemas, loaded):
     """Keep small/restricted toolkits intact and never mutate registry schemas."""
     if len(schemas) <= 8:
         return schemas
-    catalog = []
     selected = []
     loader = copy.deepcopy(SCHEMA)
     for item in schemas:
@@ -70,17 +96,14 @@ def schemas_for_request(schemas, loaded):
         name = function['name']
         if name == 'load_tools':
             continue
-        if name in loaded or name == 'concluir_tarefa_autonoma':
+        if name in loaded or name in DEFAULT_TOOLS or name == 'concluir_tarefa_autonoma':
             selected.append(item)
-        else:
-            description = ' '.join(function.get('description', '').split())
-            catalog.append(name + ': ' + description[:110])
-    loader['function']['description'] += '\nAvailable tools:\n' + '\n'.join(catalog)
     return [loader, *selected]
 
 
 def run(args):
     # The owning core activates these names for its conversation only.
     from tools.registry import TOOLS
+    if not args:return json.dumps(options(TOOLS))
     return json.dumps({'loaded': sorted(resolve(TOOLS, args)),
                        'next_step': 'Call the loaded tools using their supplied schemas.'})

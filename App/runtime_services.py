@@ -1,15 +1,7 @@
 """Start local dependencies without blocking the window."""
 import os
-from pathlib import Path
-import shutil
-import subprocess
 import threading
-import time
-from urllib.parse import urlsplit
-
-import httpx
-from tools.toolkit_support import OLLAMA_BASE
-from tools.model_config import BACKEND
+from pathlib import Path
 
 
 class RuntimeServices:
@@ -19,9 +11,8 @@ class RuntimeServices:
         self._stop = threading.Event()
         self._started = False
         self._worker = None
-        self._ollama_process = None
         self._discord = None
-        self._status = {BACKEND: {'state': 'pending'}}
+        self._status = {'llamacpp': {'state': 'pending'}}
 
     def status(self):
         with self._lock:
@@ -52,77 +43,25 @@ class RuntimeServices:
         worker = self._worker
         if worker and worker is not threading.current_thread():
             worker.join(timeout=1)
-        if BACKEND == "llamacpp":
-            from tools.llamacpp_backend.factory import shutdown
-            shutdown()
-        # Ollama is shared by other applications and remains available.
-
-    @staticmethod
-    def _ollama_ready():
-        try:
-            response = httpx.get(OLLAMA_BASE + '/api/version', timeout=1, follow_redirects=False)
-            response.raise_for_status()
-            data = response.json()
-            return isinstance(data, dict) and isinstance(data.get('version'), str)
-        except (httpx.HTTPError, ValueError):
-            return False
-
-    @staticmethod
-    def _ollama_executable():
-        found = shutil.which('ollama')
-        if found:
-            return found
-        local = os.environ.get('LOCALAPPDATA')
-        candidate = Path(local) / 'Programs/Ollama/ollama.exe' if local else None
-        return str(candidate) if candidate and candidate.is_file() else None
-
-    def _ensure_ollama(self):
-        if self._ollama_ready():
-            self._report('ollama', 'ready', 'Ollama já está disponível.')
-            return
-        parts = urlsplit(OLLAMA_BASE)
-        if parts.hostname not in {'localhost', '127.0.0.1', '::1'} or parts.scheme != 'http':
-            raise RuntimeError('Ollama configurado fora do HTTP local; não foi iniciado outro servidor.')
-        executable = self._ollama_executable()
-        if not executable:
-            raise RuntimeError('Executável do Ollama não encontrado.')
-        if self._stop.is_set():
-            return
-        log_dir = self.root / '.runtime'
-        log_dir.mkdir(exist_ok=True)
-        env = dict(os.environ)
-        # The GUI client and the server must use the same local address/port.
-        env['OLLAMA_HOST'] = parts.netloc
-        with (log_dir / 'ollama.log').open('ab') as output:
-            self._ollama_process = subprocess.Popen(
-                [executable, 'serve'], cwd=self.root, stdin=subprocess.DEVNULL,
-                stdout=output, stderr=output, env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-        deadline = time.monotonic() + 25
-        while not self._stop.is_set() and time.monotonic() < deadline:
-            if self._ollama_ready():
-                self._report('ollama', 'ready', 'Ollama iniciado automaticamente.')
-                return
-            if self._ollama_process.poll() is not None:
-                raise RuntimeError('Ollama encerrou durante a inicialização; consulte .runtime/ollama.log.')
-            self._stop.wait(.25)
-        if not self._stop.is_set():
-            raise RuntimeError('Ollama ainda indisponível após 25 segundos; consulte .runtime/ollama.log.')
-
-
+        from tools.llamacpp_backend.factory import shutdown
+        shutdown()
 
     def _ensure_llamacpp(self):
         from tools.llamacpp_backend.factory import metadata, configuration
         from tools.model_config import MODEL, VISION_MODEL
-        metadata(MODEL)
+        chat = metadata(MODEL)
         metadata(VISION_MODEL)
-        if not configuration().get('embedding'):
-            raise ValueError('Configure o modelo de embeddings no runtime llama.cpp.')
-        self._report("llamacpp", "configured", "llama.cpp preparado para chat, visão e memória; carregamento sob demanda.")
+        if not chat['model']:
+            self._report("llamacpp", "pending", "Escolha o runtime e um GGUF nas Configurações.")
+            return
+        config = configuration()
+        detail = "llama.cpp preparado para chat; carregamento sob demanda."
+        if config.get('embedding'):
+            detail += " Embeddings configurados."
+        self._report("llamacpp", "configured", detail)
 
     def _run(self):
-        services = ([("llamacpp", self._ensure_llamacpp)] if BACKEND == 'llamacpp'
-                    else [("ollama", self._ensure_ollama)])
+        services = [("llamacpp", self._ensure_llamacpp)]
         if os.getenv('VERNA_DISCORD_ENABLED', '').strip().lower() in {'1', 'true', 'yes'}:
             services.append(('discord', self._ensure_discord))
         for name, ensure in services:

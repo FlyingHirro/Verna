@@ -97,6 +97,21 @@ class TaskCheckpointTests(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as connection, connection:
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM task_checkpoints').fetchone()[0], 0)
 
+    def test_legacy_checkpoint_migrates_and_remains_independently_addressable(self):
+        legacy = {**self.state(), 'revision': 3}
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute('''CREATE TABLE task_checkpoints (
+                conversation_id INTEGER NOT NULL, agent TEXT NOT NULL, project TEXT NOT NULL,
+                payload TEXT NOT NULL, revision INTEGER NOT NULL, updated_at REAL NOT NULL,
+                PRIMARY KEY(conversation_id,agent))''')
+            connection.execute('INSERT INTO task_checkpoints VALUES(?,?,?,?,?,?)',
+                (self.cid, 'parent', self.store().project, json.dumps(legacy), legacy['revision'], legacy['updated_at']))
+        checkpoints = self.store()
+        self.assertEqual(checkpoints.load(legacy=True), legacy)
+        another = checkpoints.save(new_state('Another task'), expected_revision=0)
+        self.assertEqual(checkpoints.load(legacy['task_id']), legacy)
+        self.assertEqual(checkpoints.load(another['task_id']), another)
+
     def test_stale_revision_does_not_clobber_another_core_progress(self):
         first = self.store()
         initial = first.save(self.state())

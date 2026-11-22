@@ -65,6 +65,23 @@ class VoiceService:
             raise ValueError('Nenhum áudio capturado')
         audio = np.concatenate(self.frames).flatten()
         self.frames = []
+        return self.transcribe_audio(audio)
+
+    def transcribe_file(self, path):
+        import wave
+        import numpy as np
+        try:
+            with wave.open(str(path), 'rb') as recording:
+                if (recording.getnchannels(), recording.getsampwidth(), recording.getframerate()) != (1, 2, 16000):
+                    raise ValueError('Áudio PCM mono de 16 kHz esperado.')
+                if not 0 < recording.getnframes() <= 120 * 16000:
+                    raise ValueError('Grave até 120 segundos.')
+                audio = np.frombuffer(recording.readframes(recording.getnframes()), dtype='<i2').astype('float32') / 32768
+        except (wave.Error, EOFError) as exc:
+            raise ValueError('Áudio inválido.') from exc
+        return self.transcribe_audio(audio)
+
+    def transcribe_audio(self, audio):
         with self.inference_lock:
             self.prepare()
             segments, info = self.model.transcribe(audio, vad_filter=True)

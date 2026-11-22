@@ -78,10 +78,3 @@ def salvar(url: str, conteudo: str):
         )
 
 
-def limpar_expirados():
-    """Remove entradas velhas do banco. Pode ser chamado periodicamente
-    (ex: uma vez no início do assistant.py) só pra não deixar o .db crescer
-    para sempre com lixo."""
-    limite = time.time() - TTL_SEGUNDOS
-    with _conectar() as conn:
-        conn.execute("DELETE FROM cache WHERE salvo_em < ?", (limite,))

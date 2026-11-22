@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -16,6 +17,10 @@ from tools import action_log, action_history, execution_control, run_tests, tool
 from tools.execute_code import run as execute
 from tools.verification import VerificationState
 
+# The node runner tests drive the real `node` executable; skip cleanly when the
+# runtime is not installed instead of failing on FileNotFoundError.
+NODE_AVAILABLE = shutil.which('node') is not None
+
 
 class HarnessHardeningTests(unittest.TestCase):
     def setUp(self):
@@ -25,6 +30,7 @@ class HarnessHardeningTests(unittest.TestCase):
         self.audit=patch.object(action_log,'DB_PATH',self.root/'audit.sqlite3')
         self.audit.start();self.addCleanup(self.audit.stop)
 
+    @unittest.skipUnless(NODE_AVAILABLE, 'node is not on PATH')
     def test_node_tests_cover_changed_javascript_and_invalidate_after_edit(self):
         impl=self.root/'value.js';impl.write_text('module.exports=1;',encoding='utf-8')
         (self.root/'test_value.js').write_text("const t=require('node:test');const a=require('node:assert/strict');t('value',()=>a.equal(require('./value.js'),2));",encoding='utf-8')
@@ -48,6 +54,7 @@ class HarnessHardeningTests(unittest.TestCase):
         self.assertIn(str(css),state.receipt['tested_files'])
         self.assertIsNone(state.completion_error())
 
+    @unittest.skipUnless(NODE_AVAILABLE, 'node is not on PATH')
     def test_node_assertions_can_inspect_css_assets(self):
         css=self.root/'style.css';css.write_text('old',encoding='utf-8')
         (self.root/'test_css.js').write_text("const t=require('node:test');const a=require('node:assert/strict');t('CSS',()=>a.equal(require('node:fs').readFileSync('style.css','utf8'),'new'));",encoding='utf-8')
@@ -58,6 +65,7 @@ class HarnessHardeningTests(unittest.TestCase):
         self.assertIn(str(css),state.receipt['tested_files'])
         self.assertIsNone(state.completion_error())
 
+    @unittest.skipUnless(NODE_AVAILABLE, 'node is not on PATH')
     def test_mixed_python_node_evidence_is_combined(self):
         py=self.root/'value.py';js=self.root/'value.js'
         py.write_text('VALUE=1',encoding='utf-8');js.write_text('module.exports=1;',encoding='utf-8')
@@ -70,6 +78,7 @@ class HarnessHardeningTests(unittest.TestCase):
             state.receipt=run_tests.take_receipt(result['receipt_id'])
         self.assertIsNone(state.completion_error())
 
+    @unittest.skipUnless(NODE_AVAILABLE, 'node is not on PATH')
     def test_normal_chat_accepts_actual_node_verification(self):
         path=self.root/'value.js';path.write_text('module.exports=1;',encoding='utf-8')
         (self.root/'test_value.js').write_text("require('node:test')('value',()=>require('node:assert/strict').equal(require('./value.js'),2));",encoding='utf-8')
@@ -84,6 +93,7 @@ class HarnessHardeningTests(unittest.TestCase):
         self.assertEqual(answer,'Verified result')
         self.assertFalse(core._task_exhausted)
 
+    @unittest.skipUnless(NODE_AVAILABLE, 'node is not on PATH')
     def test_node_zero_tests_and_failing_tests_cannot_pass(self):
         empty=json.loads(run_tests.run({'project':str(self.root),'start_dir':'.','runner':'node'}))
         self.assertFalse(empty['passed'])
@@ -134,17 +144,17 @@ class HarnessHardeningTests(unittest.TestCase):
         core._run_recorded_tool('verify_artifact',args,lambda:verify_artifact.run(args))
         self.assertIsNone(core._verification.completion_error())
 
-    def test_timeout_cannot_be_replayed_and_a_postcondition_can_resolve_it(self):
-        core=VernaCore(None,persistir=False);core._project_folder=str(self.root)
+    def test_file_timeout_stays_retryable_and_postcondition_can_resolve_it(self):
+        core=VernaCore(None,persistir=False,confirm=lambda *_:True);core._project_folder=str(self.root)
         path=self.root/'partial.txt';args={'action':'write','path':str(path),'text':'committed'}
         def uncertain_write():
             path.write_text('committed',encoding='utf-8')
             return {'timed_out':True}
         core._run_recorded_tool('file_ops',args,uncertain_write)
         self.assertTrue(core._failed_mutations)
-        with patch('App.verna_core.dispatch') as dispatch:
+        with patch('App.verna_core.dispatch',return_value='ok') as dispatch:
             result=tool_result.normalize(core._executar_uma_chamada('file_ops',args))
-        self.assertEqual(result['status'],'blocked');dispatch.assert_not_called()
+        self.assertTrue(result['ok']);dispatch.assert_called_once()
         verify={'path':str(path),'contains':'committed'}
         core._run_recorded_tool('verify_artifact',verify,lambda:verify_artifact.run(verify))
         self.assertEqual(core._failed_mutations,{})
@@ -180,19 +190,31 @@ class HarnessHardeningTests(unittest.TestCase):
             except psutil.NoSuchProcess:pass
         self.assertFalse(psutil.pid_exists(pid))
 
-    def test_repeated_failure_and_declined_mutations_are_not_reexecuted(self):
+    def test_file_failures_do_not_lock_out_retries_and_each_call_checks_approval(self):
         core=VernaCore(None,persistir=False,confirm=lambda *_:True)
         args={'action':'edit','path':str(self.root/'missing.txt'),'find':'a','replacement':'b'}
         for _ in range(2):core._run_recorded_tool('file_ops',args,lambda:core._executar_uma_chamada('file_ops',args))
-        with patch('App.verna_core.dispatch') as dispatch:
+        with patch('App.verna_core.dispatch',return_value='ok') as dispatch:
             result=tool_result.normalize(core._executar_uma_chamada('file_ops',args))
-        self.assertEqual(result['status'],'blocked');dispatch.assert_not_called()
+        self.assertTrue(result['ok']);dispatch.assert_called_once()
         core._confirm=lambda *_:False
-        args={'action':'write','path':str(self.root/'declined.txt'),'text':'content'}
+        args={'action':'delete','path':str(self.root/'declined.txt')}
         core._run_recorded_tool('file_ops',args,lambda:core._executar_uma_chamada('file_ops',args))
-        with patch.object(core,'_confirm') as confirmation:
+        with patch.object(core,'_confirm',return_value=False) as confirmation, patch('App.verna_core.dispatch') as dispatch:
             result=tool_result.normalize(core._executar_uma_chamada('file_ops',args))
-        self.assertEqual(result['status'],'blocked');confirmation.assert_not_called()
+        self.assertEqual(result['status'],'declined');confirmation.assert_called_once();dispatch.assert_not_called()
+
+    def test_file_read_recovers_after_repeated_missing_file_errors(self):
+        core=VernaCore(None,persistir=False)
+        path=self.root/'appeared.txt';args={'action':'read','path':str(path)}
+        for _ in range(3):
+            result=tool_result.normalize(core._run_recorded_tool('file_ops',args,lambda:core._executar_uma_chamada('file_ops',args)))
+            self.assertFalse(result['ok'])
+            self.assertNotEqual(result['status'],'blocked')
+        path.write_text('now available',encoding='utf-8')
+        result=tool_result.normalize(core._executar_uma_chamada('file_ops',args))
+        self.assertTrue(result['ok'],result)
+        self.assertIn('now available',str(result))
 
     def test_pruned_actions_remain_retrievable_only_in_own_conversation(self):
         first=action_log.begin('file_ops',{'path':'example'},7);action_log.finish(first,'actual output')
@@ -201,7 +223,7 @@ class HarnessHardeningTests(unittest.TestCase):
         with execution_control.scope(control):
             self.assertEqual(json.loads(action_history.run({'action_id':first}))['actions'][0]['result'],'actual output')
             self.assertEqual(json.loads(action_history.run({'action_id':other}))['actions'],[])
-        core=VernaCore(None,persistir=False);core.max_historico_chars=6000
+        core=VernaCore(None,persistir=False);core.max_historico_tokens=1500
         core.historico=[{'role':'system','content':'instructions'},{'role':'user','content':'old '*4000},{'role':'user','content':'current task'}]
         core._mensagem_tarefa=core.historico[-1]
         core._action_continuity.append({'id':first,'tool':'file_ops','status':'ok'})
@@ -210,16 +232,16 @@ class HarnessHardeningTests(unittest.TestCase):
         self.assertEqual(len(checkpoints),1);self.assertIn(str(first),checkpoints[0]['content'])
         self.assertIn(core._mensagem_tarefa,core.historico)
 
-    def test_normal_chat_marks_unverified_source_changes_incomplete(self):
+    def test_normal_chat_finishes_after_unverified_source_changes(self):
         path=self.root/'example.js';path.write_text('old',encoding='utf-8')
         core=VernaCore(None,persistir=False,confirm=lambda *_:True);core._project_folder=str(self.root)
         responses=[{'message':{'role':'assistant','content':'','tool_calls':[{'function':{'name':'file_ops','arguments':{'action':'edit','path':str(path),'find':'old','replacement':'new'}}}]}},
-                   *[{'message':{'role':'assistant','content':'Done'}} for _ in range(3)]]
-        with patch.object(core,'_preparar_toolkit'),patch.object(core,'_consultar_com_recuperacao',side_effect=responses):
+                   {'message':{'role':'assistant','content':'Done'}}]
+        with patch.object(core,'_preparar_toolkit'),patch.object(core,'_consultar_com_recuperacao',side_effect=responses) as request:
             answer=core.enviar_mensagem('Change the script')
-        self.assertTrue(answer.startswith('Tarefa incompleta:'),answer)
-        self.assertIn('run_tests',answer)
-        self.assertEqual(sum(bool(m.get('_completion_feedback')) for m in core.historico),2)
+        self.assertEqual(answer,'Done')
+        self.assertEqual(request.call_count,2)
+        self.assertFalse(any(m.get('_completion_feedback') for m in core.historico))
         self.assertEqual(path.read_text(),'new')
 
     def test_failed_artifact_check_is_a_tool_error_not_a_runtime_crash(self):

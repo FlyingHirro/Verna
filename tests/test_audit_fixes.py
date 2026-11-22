@@ -11,7 +11,7 @@ from pypdf import PdfWriter
 
 from App.verna_core import VernaCore
 from tools import (action_log, conversation_store as chats, execution_control as execution,
-                   inference_queue, memory, ollama_telemetry, read_pdf,
+                   inference_queue, memory, inference_telemetry, read_pdf,
                    registry, tool_result, workspace_store)
 
 

@@ -105,6 +105,7 @@
     const folder = field(form, 'Pasta (caminho completo)', 'folder', p.folder);
     const instructions = field(form, 'Instruções do projeto', 'instructions', p.instructions, 'textarea');
     const files = field(form, 'Arquivos de referência (um caminho por linha)', 'files', (p.files || []).join('\n'), 'textarea');
+    form.append(node('p', 'Caminhos relativos usam a pasta do projeto. Referências de texto entram no contexto a cada pedido, com trechos e indicação para continuar a leitura. Outros formatos ficam disponíveis pelo caminho.', 'workspace-hint'));
     form.append(button('Escolher referências', async () => { const selected = await window.pywebview.api.escolher_arquivos(); files.value = [...new Set([...files.value.split('\n').filter(Boolean), ...selected])].join('\n'); }));
     formSubmit(form, 'Salvar projeto', async () => { await call('project_save', {id: p.id, name: name.value, folder: folder.value, instructions: instructions.value, files: files.value.split('\n').map(s => s.trim()).filter(Boolean), archived: !!p.archived}); await refresh(); renderProjectsView(); });
     form.append(button('Voltar', renderProjectsView)); content.append(form);
@@ -136,7 +137,14 @@
     const labels = {queued: 'Na fila', running: 'Executando', waiting: 'Aguardando confirmação', completed: 'Concluída', incomplete: 'Incompleta', interrupted: 'Interrompida', error: 'Erro', cancelled: 'Cancelada', resuming: 'Retomada solicitada', resumed: 'Retomada em outra execução'};
     for (const task of state?.tasks || []) {
       const details = node('details', null, 'workspace-card'); details.dataset.id = task.id;
-      details.append(node('summary', `${labels[task.status] || task.status} · ${task.objective.slice(0, 120)}`));
+      const delivery = [task.response_delivered ? 'Resposta entregue' : '',
+        {verified:'Ação verificada', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
+      const status = task.status === 'completed' && delivery.length ? delivery.join(' · ') : (labels[task.status] || task.status);
+      details.append(node('summary', `${status} · ${task.objective.slice(0, 120)}`));
+      if (task.status !== 'completed' && delivery.length) details.append(node('p', delivery.join(' · '), 'workspace-hint'));
+      if (task.verification === 'unverified' && task.verification_detail) {
+        details.append(node('p', task.verification_detail, 'workspace-hint'));
+      }
       details.append(node('p', `Conversa #${task.conversation_id} · ${task.id.slice(0, 8)}`), node('p', task.step || ''));
       if (task.pending?.length) { details.append(node('strong', 'Pendências declaradas')); const ul = node('ul'); task.pending.forEach(p => ul.append(node('li', p))); details.append(ul); }
       if (task.agents?.length) { details.append(node('strong', 'Agentes')); for (const a of task.agents) details.append(node('p', `${a.id} · ${a.status} · ${a.task}`)); }

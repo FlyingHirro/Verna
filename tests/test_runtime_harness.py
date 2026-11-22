@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from ollama import ChatResponse
+from tools.llamacpp_backend.provider_client import ResponseView as ChatResponse
 from App.runtime_harness import RuntimeHarness, StreamSession
 from App.verna_core import VernaCore
 from tools import execution_control as execution
@@ -196,7 +196,7 @@ class RuntimeHarnessTests(unittest.TestCase):
                 core.cancelar_modo_autonomo()
         core._on_texto = on_text
         with patch.object(core, '_preparar_toolkit'), \
-             patch('App.verna_core.ollama_client', return_value=client) as factory, \
+             patch('App.verna_core.inference_client', return_value=client) as factory, \
              patch('App.verna_core.conversation_store.adicionar_mensagem') as save, \
              patch('App.verna_core.dispatch') as dispatch:
             answer = core.enviar_mensagem('Explain this')

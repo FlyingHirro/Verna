@@ -131,7 +131,7 @@
   };
   function renderMetrics() {
     const state = {ready: 'Disponível', configured: 'Configurado · carregamento sob demanda', pending: 'Aguardando inicialização', error: 'Erro', stopped: 'Encerrado'};
-    const backend = snapshot.backend === 'llamacpp' ? 'llama.cpp' : 'Ollama';
+    const backend = 'llama.cpp';
     const last = snapshot.requests?.[0];
     const rate = last?.eval_duration > 0 && Number.isFinite(last?.eval_count) ? last.eval_count / (last.eval_duration / 1e9) : null;
     const runtime = snapshot.runtime || {}, memory = snapshot.memory || {};

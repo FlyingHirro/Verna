@@ -51,6 +51,86 @@
   --danger: #a13742;
   --code-bg: #eae0d0;
 }
+:root[data-theme="ocean"] {
+  color-scheme: dark;
+  --bg: #101d2a;
+  --panel: #162636;
+  --panel-2: #203449;
+  --panel-float: #182c3fef;
+  --text: #e1edf6;
+  --text-muted: #a2bacd;
+  --accent: #79cced;
+  --accent-deep: #25475e;
+  --accent-soft: #79cced18;
+  --border: #c3e5ff16;
+  --border-strong: #c3e5ff32;
+  --danger: #ffb6bc;
+  --code-bg: #0b1520;
+}
+:root[data-theme="forest"] {
+  color-scheme: dark;
+  --bg: #14221c;
+  --panel: #1b2c24;
+  --panel-2: #293e32;
+  --panel-float: #1d3027ef;
+  --text: #e5eee3;
+  --text-muted: #a8bfae;
+  --accent: #a4d49a;
+  --accent-deep: #354e36;
+  --accent-soft: #a4d49118;
+  --border: #d5f3d816;
+  --border-strong: #d5f3d832;
+  --danger: #ffb9ae;
+  --code-bg: #101b15;
+}
+:root[data-theme="amethyst"] {
+  color-scheme: dark;
+  --bg: #201a2b;
+  --panel: #2a2338;
+  --panel-2: #392f49;
+  --panel-float: #2c243cef;
+  --text: #eee7f7;
+  --text-muted: #bfb0d1;
+  --accent: #d2b1f2;
+  --accent-deep: #4b3864;
+  --accent-soft: #d2b1f218;
+  --border: #ecd5ff16;
+  --border-strong: #ecd5ff32;
+  --danger: #ffb4ca;
+  --code-bg: #181320;
+}
+:root[data-theme="aurora"] {
+  color-scheme: light;
+  --bg: #f1f7fb;
+  --panel: #e6f0f5;
+  --panel-2: #d8e7ef;
+  --panel-float: #f5fbffef;
+  --text: #203844;
+  --text-muted: #516c7b;
+  --accent: #246581;
+  --accent-deep: #cce2ed;
+  --accent-soft: #24658112;
+  --border: #254c641c;
+  --border-strong: #254c6438;
+  --danger: #a93448;
+  --code-bg: #e3eef4;
+}
+:root[data-theme="rose"] {
+  color-scheme: light;
+  --bg: #fcf4f5;
+  --panel: #f4e6e9;
+  --panel-2: #ecd8df;
+  --panel-float: #fff7f8ef;
+  --text: #462d38;
+  --text-muted: #795764;
+  --accent: #984466;
+  --accent-deep: #efd5e0;
+  --accent-soft: #98446612;
+  --border: #703c531c;
+  --border-strong: #703c5338;
+  --danger: #a32e43;
+  --code-bg: #f2e2e7;
+}
 html { font-size: var(--ui-font-size); }
 body { font-size: .9375rem; }
 button, input, textarea, select { font-family: var(--font-sans); }
@@ -94,20 +174,20 @@ summary:focus-visible, [tabindex]:focus-visible { outline-color: var(--accent); 
 .bubble pre, .bubble pre code { background: var(--code-bg); color: var(--text); }
 .bubble pre code, .bubble code, pre, code { font-family: var(--font-mono); font-size: .8125rem; }
 .bubble :not(pre) > code { background: var(--accent-soft); color: var(--text); border-color: var(--border); }
-:root:not([data-theme="dark"]) .hljs-keyword,
-:root:not([data-theme="dark"]) .hljs-doctag { color: #914449; }
-:root:not([data-theme="dark"]) .hljs-string,
-:root:not([data-theme="dark"]) .hljs-regexp { color: #32624a; }
-:root:not([data-theme="dark"]) .hljs-title { color: #71518b; }
-:root:not([data-theme="dark"]) .hljs-number,
-:root:not([data-theme="dark"]) .hljs-literal,
-:root:not([data-theme="dark"]) .hljs-attr { color: #385f87; }
-:root:not([data-theme="dark"]) .hljs-comment { color: var(--text-muted); }
-:root:not([data-theme="dark"]) .hljs-built_in,
-:root:not([data-theme="dark"]) .hljs-symbol { color: #84592d; }
-:root:not([data-theme="dark"]) .hljs-name,
-:root:not([data-theme="dark"]) .hljs-selector-tag { color: #32624a; }
-:root:not([data-theme="dark"]) .hljs-subst { color: var(--text); }
+:root[data-color-scheme="light"] .hljs-keyword,
+:root[data-color-scheme="light"] .hljs-doctag { color: #914449; }
+:root[data-color-scheme="light"] .hljs-string,
+:root[data-color-scheme="light"] .hljs-regexp { color: #32624a; }
+:root[data-color-scheme="light"] .hljs-title { color: #71518b; }
+:root[data-color-scheme="light"] .hljs-number,
+:root[data-color-scheme="light"] .hljs-literal,
+:root[data-color-scheme="light"] .hljs-attr { color: #385f87; }
+:root[data-color-scheme="light"] .hljs-comment { color: var(--text-muted); }
+:root[data-color-scheme="light"] .hljs-built_in,
+:root[data-color-scheme="light"] .hljs-symbol { color: #84592d; }
+:root[data-color-scheme="light"] .hljs-name,
+:root[data-color-scheme="light"] .hljs-selector-tag { color: #32624a; }
+:root[data-color-scheme="light"] .hljs-subst { color: var(--text); }
 .message-actions button, .message-menu > summary, .copy-code { font-size: .6875rem; }
 .thinking-stream { font-size: .8125rem; }
 .composer-wrap { padding: .8rem 1.5rem 1.35rem; background: var(--bg); }
@@ -159,6 +239,17 @@ summary:focus-visible, [tabindex]:focus-visible { outline-color: var(--accent); 
 .settings-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1.2rem; }
 .settings-footer p, .settings-note { font-size: .6875rem; color: var(--text-muted); line-height: 1.7; }
 .settings-footer button { flex-shrink: 0; color: var(--text); background: transparent; border: 1px solid var(--border-strong); padding: .6rem .75rem; border-radius: .5rem; font-size: .75rem; cursor: pointer; }
+.settings-card fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.settings-card fieldset:disabled { opacity: .65; }
+.setting-row input, .runtime-file input { width: 100%; min-width: 0; box-sizing: border-box; color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: .5rem; padding: .65rem .75rem; font: inherit; font-size: .8125rem; }
+.runtime-advanced { margin-top: .8rem; border-top: 1px solid var(--border); padding-top: .8rem; }
+.runtime-advanced summary { cursor: pointer; font-size: .8125rem; font-weight: 600; padding: .4rem 0; }
+.runtime-file { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .5rem; margin: 1rem 0; }
+.runtime-file label { grid-column: 1 / -1; font-size: .8125rem; }
+.runtime-file button { color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: .5rem; padding: .5rem; cursor: pointer; }
+#runtimeStatus, #modelStatus { overflow-wrap: anywhere; white-space: pre-wrap; font-size: .8125rem; }
+#runtimeModel, #modelMetadata { overflow-wrap: anywhere; }
+#runtimeForm .settings-footer { flex-wrap: wrap; }
 #workspaceSettings .rail-settings { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; max-height: none; overflow: visible; font-size: .8125rem; }
 #workspaceSettings .rail-settings > summary { display: none; }
 #workspaceSettings .rail-section, #workspaceSettings .layout-preference { margin: 0; display: grid; gap: .5rem; padding: .75rem 0; }

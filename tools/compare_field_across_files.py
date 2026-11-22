@@ -44,7 +44,6 @@ RAIZ_PADRAO = os.path.expanduser("~")
 MAX_ARQUIVOS = 500
 LIMITE_PADRAO = 10
 
-EXTENSOES_ESTRUTURADAS = {".json", ".yaml", ".yml", ".csv", ".tsv"}
 EXTENSOES_IGNORADAS_POR_PADRAO = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico",
     ".exe", ".dll", ".zip", ".rar", ".7z", ".pdf", ".db", ".sqlite",

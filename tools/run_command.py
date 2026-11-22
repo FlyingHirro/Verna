@@ -7,8 +7,6 @@ from pathlib import Path
 from tools import process_session
 from tools.toolkit_support import result
 
-MAX_OUTPUT_BYTES = 64_000
-
 COMMANDS = {
     "list_processes": ["tasklist"],
     "disk_space": ["wmic", "logicaldisk", "get", "size,freespace,caption"],

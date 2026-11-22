@@ -3,7 +3,7 @@
   const key = 'verna.appearance';
   const defaults = {theme: 'system', font: 'system', scale: '100', width: 'balanced'};
   const choices = {
-    theme: ['system', 'dark', 'light', 'sepia'],
+    theme: ['system', 'dark', 'light', 'sepia', 'ocean', 'forest', 'amethyst', 'aurora', 'rose'],
     font: ['system', 'humanist', 'serif', 'mono'],
     scale: ['90', '100', '110', '120'],
     width: ['focused', 'balanced', 'wide']
@@ -25,6 +25,7 @@
   function apply() {
     const root = document.documentElement;
     root.dataset.theme = preferences.theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : preferences.theme;
+    root.dataset.colorScheme = ['light', 'sepia', 'aurora', 'rose'].includes(root.dataset.theme) ? 'light' : 'dark';
     root.dataset.font = preferences.font;
     root.style.setProperty('--font-sans', fonts[preferences.font]);
     root.style.setProperty('--ui-font-size', `${16 * Number(preferences.scale) / 100}px`);

@@ -3,7 +3,7 @@ import base64
 import io
 import os
 from pathlib import Path
-from tools.ollama_support import ollama_client
+from tools.inference_support import inference_client
 from tools.model_config import VISION_MODEL
 
 EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".tif", ".tiff"}
@@ -40,7 +40,7 @@ def image_payload(path):
 
 
 def describe(images, question):
-    with ollama_client(timeout=180) as client:
+    with inference_client(timeout=180) as client:
         response = client.chat(
             model=VISION_MODEL, stream=False, think=False,
             messages=[{"role": "user", "content": question, "images": images}],

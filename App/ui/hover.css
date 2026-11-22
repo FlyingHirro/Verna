@@ -1,0 +1,122 @@
+/* Shared hover feedback; gradients follow the current theme, without particles. */
+:root {
+  --hover-cool: #92b7ff;
+  --hover-warm: #d9b5fa;
+  --hover-edge: #a294ee;
+  --hover-shadow: 0 .35rem .85rem #0003, 0 .1rem .25rem #0002;
+  --hover-sheen: #ffffff30;
+  --hover-colors: linear-gradient(115deg, color-mix(in srgb, var(--accent) 45%, var(--hover-cool)),
+      color-mix(in srgb, var(--accent) 30%, var(--hover-warm)) 52%,
+      color-mix(in srgb, var(--accent) 45%, var(--hover-edge)));
+  --hover-gradient: radial-gradient(ellipse at 48% 0%, var(--hover-sheen), transparent 75%), var(--hover-colors);
+  --hover-soft-gradient: radial-gradient(ellipse at 48% 0%, #ffffff0b, transparent 75%),
+    linear-gradient(115deg, color-mix(in srgb, var(--accent) 18%, var(--panel)),
+      color-mix(in srgb, var(--hover-warm) 23%, var(--panel)) 52%,
+      color-mix(in srgb, var(--hover-edge) 18%, var(--panel)));
+}
+:root[data-color-scheme="light"] {
+  --hover-cool: #385b9b;
+  --hover-warm: #77509c;
+  --hover-edge: #55509c;
+  --hover-sheen: #ffffff12;
+  --hover-shadow: 0 .35rem .85rem #26344a20, 0 .1rem .25rem #26344a14;
+}
+:root[data-theme="sepia"] { --hover-cool: #7d663c; --hover-warm: #995e47; --hover-edge: #77533d; }
+:root[data-theme="ocean"] { --hover-cool: #73d8e5; --hover-warm: #a8bfff; --hover-edge: #8ea8ef; }
+:root[data-theme="forest"] { --hover-cool: #8dd9ba; --hover-warm: #d1dda3; --hover-edge: #8ac2a0; }
+:root[data-theme="amethyst"] { --hover-cool: #b3b5ff; --hover-warm: #efbfee; --hover-edge: #ba9aef; }
+:root[data-theme="aurora"] { --hover-cool: #246d7a; --hover-warm: #4f589a; --hover-edge: #346086; }
+:root[data-theme="rose"] { --hover-cool: #8c4f7d; --hover-warm: #ae4968; --hover-edge: #814c8b; }
+
+/* Individual transforms preserve positioning transforms (e.g. jump-to-latest).
+   The conversation row moves as one surface, including its delete button. */
+:is(button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary, .conv-item):not(.conv-item-body) {
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease,
+    box-shadow 160ms ease, opacity 160ms ease, scale 160ms ease, translate 160ms ease;
+}
+.conv-item { --hover-inset: inset 3px 0 var(--accent); --hover-scale: 1.015; }
+
+/* Full-width rows and controls inside scrollers must keep their bounds.
+   Color and an inset highlight provide feedback without expanding scroll areas. */
+:is(summary, .conv-item, .result-preview button, .execution-panel button,
+  .workspace-panel button, .activity-panel button, .mention-option,
+  .message-menu-items button, .tools-menu button, .menu-option) {
+  --hover-scale: 1;
+  --hover-lift: 0px;
+  --hover-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :is(button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary, .conv-item):not(.conv-item-body):not(:disabled):not([aria-disabled="true"]):hover {
+    z-index: 2;
+    box-shadow: var(--hover-inset, inset 0 0 0 transparent), inset 0 1px 0 #ffffff18, var(--hover-shadow);
+    filter: none;
+  }
+
+  /* Solid primary actions keep their original foreground for legibility. */
+  :is(#convNewBtn, #applyModel, #saveRuntime, .menu-submit):not(:disabled):not([aria-disabled="true"]):hover {
+    background-image: var(--hover-gradient);
+    border-color: transparent;
+  }
+
+  /* Tinted surfaces and selected states keep the quieter version of the texture. */
+  :is(.conv-item.active, .pin-tool[aria-pressed="true"], #openSettings, #sendBtn,
+    .btn-solid, .workspace-form button[type="submit"],
+    button[aria-pressed="true"], button[aria-selected="true"], button[aria-current="location"],
+    .activity-tabs .selected, .activity-shortcuts button, .activity-panel button, .reminder-alerts button,
+    .settings-jumps button, .runtime-tabs button, .welcome-prompts button, .welcome-emblem, .runtime-text-button,
+    .runtime-help, .mention-option[aria-selected="true"],
+    #commandResults [aria-selected="true"], #modelStatus, #runtimeStatus):not(.menu-submit):not(:disabled):not([aria-disabled="true"]):hover {
+    background-image: var(--hover-soft-gradient);
+  }
+  :is(#modelStatus, #runtimeStatus):not(:empty):hover { border-left-color: var(--hover-edge); }
+
+  .theme-logo:hover { background-image: var(--hover-gradient); }
+  :is(.bubble a, .section-number, .chat-welcome h1 em, .type-preview code):hover {
+    background-image: var(--hover-gradient);
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+  }
+  .runtime-range:not(:disabled):hover::-webkit-slider-runnable-track {
+    background: var(--hover-colors) left / var(--range-progress) 100% no-repeat, var(--border-strong);
+  }
+  .runtime-range:not(:disabled):hover::-moz-range-progress { background: var(--hover-gradient); }
+  .runtime-range:not(:disabled):hover::-webkit-slider-thumb { background-image: var(--hover-gradient); }
+  .runtime-range:not(:disabled):hover::-moz-range-thumb { background-image: var(--hover-gradient); }
+  .loop-mode-option:hover input:checked:not(:disabled) + .autonomo-switch-track { background-image: var(--hover-soft-gradient); }
+  .loop-mode-option:hover input:checked:not(:disabled) + .autonomo-switch-track .autonomo-switch-thumb { background-image: var(--hover-gradient); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :is(button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary, .conv-item):not(.conv-item-body):not(:disabled):not([aria-disabled="true"]):hover {
+      scale: var(--hover-scale, 1.02);
+      translate: 0 var(--hover-lift, -1px);
+    }
+    :is(button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary, .conv-item):not(.conv-item-body):not(:disabled):not([aria-disabled="true"]):active {
+      scale: min(1.005, var(--hover-scale, 1.02));
+      translate: 0 0;
+    }
+    /* Replace older local lifts so they don't add to the shared elevation. */
+    :is(.conv-new-btn, .welcome-prompts button, .btn-ghost, .btn-solid, .composer button):not(:disabled):hover { transform: none; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary, .conv-item):not(.conv-item-body) {
+    transition: none;
+    scale: none;
+    translate: none;
+  }
+  :is(.conv-new-btn, .welcome-prompts button, .btn-ghost, .btn-solid, .composer button):not(:disabled):hover { transform: none; }
+}
+@media (forced-colors: active) {
+  :is(.bubble a, .section-number, .chat-welcome h1 em, .type-preview code):hover {
+    background-image: none;
+    color: LinkText;
+  }
+  :is(button, [role="button"], input[type="button"], input[type="submit"], input[type="reset"], summary, .conv-item):not(:disabled):not([aria-disabled="true"]):hover {
+    background-image: none;
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

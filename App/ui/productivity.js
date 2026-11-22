@@ -13,6 +13,9 @@
       {id:'activity',label:'Abrir Atividade',run:()=>vernaContext.open('activity')},
       {id:'inference',label:'Abrir Inferência',run:()=>vernaContext.open('inference')},
       {id:'files',label:'Visualizar arquivos',run:()=>vernaContext.open('file')},
+      {id:'plan',label:'Acompanhar plano',run:()=>vernaContext.open('plan')},
+      {id:'changes',label:'Ver alterações de arquivos',run:()=>vernaContext.open('changes')},
+      {id:'browser',label:'Ver páginas do navegador',run:()=>vernaContext.open('browser')},
       {id:'projects',label:'Gerenciar projetos',run:()=>el('manageProjects').click()},
       {id:'sidebar',label:'Alternar navegação',run:()=>el('toggleSidebar').click()}
     ];

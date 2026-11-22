@@ -21,7 +21,7 @@
     const collapsed=document.body.classList.contains('sidebar-collapsed');
     if (collapsed!==!!layout.sidebar) el('toggleSidebar').click();
     if (Number.isFinite(layout.width)) vernaContext.resize(layout.width);
-    const tab=['file','activity','inference'].includes(layout.tab)?layout.tab:'file';
+    const tab=['file','plan','changes','browser','activity','inference'].includes(layout.tab)?layout.tab:'file';
     if(layout.open)vernaContext.open(tab);else vernaContext.close();
     applying=false;save();
   }

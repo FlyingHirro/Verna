@@ -261,12 +261,6 @@ def pending_outcomes(control=None):
                 if s.control is owner and s.finished.is_set() and not s.terminal_reported]
 
 
-def any_active_sessions():
-    """For resource guards: arbitrary commands keep exclusive access until exit."""
-    with _lock:
-        return any(not s.finished.is_set() for s in _sessions.values())
-
-
 def origin(identity):
     """Audit terminal polls against the original mutating operation."""
     with _lock:

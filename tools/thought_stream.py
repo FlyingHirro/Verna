@@ -3,16 +3,17 @@ class ThoughtStream:
     TAGS = {'<think>': True, '</think>': False, '<thought>': True,
             '</thought>': False, '<|channel>thought': True, '<channel|>': False}
 
-    def __init__(self):
+    def __init__(self, reasoning_only=False):
         self.pending = ''
         self.thinking = False
         self.code = 0
+        self.reasoning_only = reasoning_only
 
     def feed(self, text, final=False):
         self.pending += text
         answer, thoughts = [], []
         while self.pending:
-            target = thoughts if self.thinking else answer
+            target = thoughts if self.reasoning_only or self.thinking else answer
             if self.pending[0] not in '<`\\':
                 offsets = [self.pending.find(c) for c in '<`\\']
                 end = min((i for i in offsets if i >= 0), default=len(self.pending))
@@ -30,7 +31,8 @@ class ThoughtStream:
                 lower = self.pending.lower()
                 tag = next((tag for tag in self.TAGS if lower.startswith(tag)), None)
                 if tag:
-                    self.thinking = self.TAGS[tag]
+                    if not self.reasoning_only:
+                        self.thinking = self.TAGS[tag]
                     self.pending = self.pending[len(tag):]
                     continue
                 if any(tag.startswith(lower) for tag in self.TAGS):

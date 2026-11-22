@@ -2,7 +2,7 @@
 import json
 import os
 from pathlib import Path
-from tools.model_config import MODEL, OLLAMA_BASE
+from tools.model_config import MODEL
 
 DATA_DIR = Path(os.environ.get("VERNA_DATA_DIR", str(Path.home() / ".verna")))
 

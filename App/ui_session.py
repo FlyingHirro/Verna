@@ -4,7 +4,7 @@ import re
 import time
 from tools import workspace_store as store, conversation_store as chats, action_log
 
-MAX_DRAFT = 32768
+MAX_DRAFT = 76880
 SENSITIVE = re.compile(r'(?i)(?:-----BEGIN [\w ]*PRIVATE KEY-----|\b[\w-]*(?:token|password|secret|senha|segredo|api_key)[\w-]*\s*[=:]\s*\S+)')
 
 

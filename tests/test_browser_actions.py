@@ -239,12 +239,11 @@ class BrowserActionsTests(unittest.TestCase):
 
 
 class BrowserContractTests(unittest.TestCase):
-    def test_new_mutations_keep_runtime_confirmation(self):
-        for action in ('click','type','fill','press','hover','select','check','evaluate'):
-            self.assertTrue(registry.requer_confirmacao('browser', {'action':action}), action)
-        for action in ('inspect','read','find','scroll','tabs'):
+    def test_browser_actions_follow_registered_confirmation_policy(self):
+        for action in ('click','type','fill','press','hover','select','check','evaluate',
+                       'inspect','read','find','scroll','tabs'):
             self.assertFalse(registry.requer_confirmacao('browser', {'action':action}), action)
-            self.assertTrue(registry.requer_confirmacao('browser', {'action':action,'dialog_accept':True}), action)
+            self.assertFalse(registry.requer_confirmacao('browser', {'action':action,'dialog_accept':True}), action)
 
     def test_schema_and_normalized_errors(self):
         from jsonschema import Draft202012Validator
