@@ -87,6 +87,18 @@ class VoiceService:
             segments, info = self.model.transcribe(audio, vad_filter=True)
             return {'text': ' '.join(s.text.strip() for s in segments), 'language': info.language}
 
+    def transcribe_segment(self, audio, fast=False):
+        """Hands-free: fast=True uses a tiny model to spot the wake word; otherwise the regular model."""
+        if not fast:
+            return self.transcribe_audio(audio)['text']
+        from faster_whisper import WhisperModel
+        with self.inference_lock:
+            if getattr(self, 'wake_model', None) is None:
+                self.wake_model = WhisperModel('tiny', device='cpu', compute_type='int8', cpu_threads=2)
+            segments, _ = self.wake_model.transcribe(audio, beam_size=1, initial_prompt='Verna', vad_filter=False,
+                                                     condition_on_previous_text=False)
+            return ' '.join(s.text.strip() for s in segments)
+
     @staticmethod
     def _powershell(script, env=None):
         return subprocess.Popen(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],

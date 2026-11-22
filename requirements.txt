@@ -26,6 +26,8 @@ tzdata>=2025.1
 
 # Optional local voice, loaded only when used
 sounddevice>=0.5,<1
+# Neural speech for hands-free voice (voices download on first use).
+piper-tts>=1.8,<2
 faster-whisper>=1.2,<2
 # faster-whisper 1.2 uses av.open(metadata_errors=...), removed by PyAV 19.
 av>=11,<19

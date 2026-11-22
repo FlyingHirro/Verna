@@ -313,6 +313,8 @@ summary:focus-visible, [tabindex]:focus-visible { outline-color: var(--accent); 
 #screenBtn:hover:not(:disabled), #voiceBtn:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: var(--panel-2); }
 #voiceBtn.recording { color: var(--danger); background: var(--panel-2) !important; border-color: var(--danger); }
 #voiceBtn[aria-busy="true"] { color: var(--accent); }
+#voiceBtn[data-handsfree="waiting"], #voiceBtn[data-handsfree="speaking"] { color: var(--accent); }
+#voiceBtn[data-handsfree="listening"] { color: var(--text); border-color: var(--accent); background: var(--panel-2); }
 #autonomoCancelBtn { display: inline-flex; gap: .4rem; padding-inline: .75rem; }
 #autonomoCancelBtn .ui-icon { width: .9rem; height: .9rem; }
 @keyframes icon-spin { to { transform: rotate(360deg); } }

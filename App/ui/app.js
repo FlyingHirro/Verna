@@ -60,6 +60,22 @@ window.vernaUI = {
   },
 
   onMenuNeeded(payload) { showInteractiveMenu(payload); },
+
+  // Hands-free voice: a recognized command is sent like a typed message.
+  voiceSubmit(text) {
+    input.value = text;
+    input.dispatchEvent(new Event("input"));
+    composer.requestSubmit();
+  },
+
+  onVoiceState(state) {
+    const labels = {off: "Gravar mensagem", waiting: "Ouvindo 'Verna'…", listening: "Pode falar…",
+      transcribing: "Transcrevendo…", thinking: "Pensando…", speaking: "Falando (Ctrl+Alt+V interrompe)", busy: "Pensando…", idle: null};
+    const button = document.getElementById("voiceBtn");
+    if (!button || labels[state] === null) return;
+    button.dataset.handsfree = state;
+    button.title = labels[state] || button.title;
+  },
   onMenuExpired(id) { closeInteractiveMenu(id); },
 
   onProgressoAutonomo(payload) {

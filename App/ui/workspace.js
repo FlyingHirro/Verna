@@ -299,7 +299,27 @@
   let previewVersion = 0;
   let previewConversation = conversaAtivaId;
   window.addEventListener('verna:conversation', () => { if (previewConversation !== conversaAtivaId) previewVersion++; previewConversation = conversaAtivaId; });
+  async function renderHandsFree() {
+    const box = node('form', null, 'workspace-form');
+    box.append(node('h3', 'Mãos livres'), node('p', 'Diga "Verna" (ou "Verna, …" com o pedido) ou aperte Ctrl+Alt+V em qualquer lugar do Windows. A resposta é falada enquanto é gerada; depois, alguns segundos para continuar sem repetir "Verna". Tudo roda localmente. O microfone só fica ligado com a opção abaixo ativa.', 'workspace-hint'));
+    let state;
+    try { state = await window.pywebview.api.configurar_voz_maos_livres(); }
+    catch (error) { box.append(node('p', 'Voz mãos livres indisponível: ' + (error.message || error))); content.append(box); return; }
+    const toggle = (label, checked) => { const wrap = node('label'), input = node('input'); input.type = 'checkbox'; input.checked = checked; wrap.append(input, document.createTextNode(' ' + label)); box.append(wrap); return input; };
+    const wake = toggle('Ouvir a palavra "Verna" (microfone sempre ligado)', state.wake_word);
+    const hotkey = toggle('Atalho Ctrl+Alt+V para falar ou interromper', state.hotkey);
+    const voice = select(box, 'Voz neural (Piper)', 'piper_voice', state.voices.map(v => [v.value, v.label + (v.installed ? '' : ' · baixa ~60 MB')]), state.piper_voice);
+    const apply = async (extra = {}) => {
+      try { state = await window.pywebview.api.configurar_voz_maos_livres(wake.checked, hotkey.checked, ...(extra.voice ? [extra.voice] : [])); toast('Voz mãos livres atualizada'); }
+      catch (error) { toast('Não foi possível aplicar: ' + (error.message || error)); }
+    };
+    wake.addEventListener('change', () => apply());
+    hotkey.addEventListener('change', () => apply());
+    box.append(button('Usar e testar esta voz', async () => { toast('Preparando a voz; o primeiro uso baixa o modelo.'); await apply({voice: voice.value}); await call('speak_piper', {text: 'Oi! Eu sou a Verna. Pode falar comigo quando quiser.'}); }));
+    content.append(box);
+  }
   async function renderVoice() {
+    await renderHandsFree();
     content.append(node('p', 'Transcrição local em português ou inglês. A voz de leitura prefere inglês; o idioma das respostas permanece o da conversa.', 'workspace-hint'));
     content.append(button('Preparar / baixar modelo de transcrição', async () => { toast('Preparando modelo local small; o primeiro download pode demorar.'); await call('voice_prepare'); toast('Modelo pronto'); }));
     const info = await call('voice_list');

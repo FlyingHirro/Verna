@@ -205,6 +205,9 @@ class WorkspaceFeatures:
                 answer = method(text, anexos=attachments or [], pesquisa_profunda=deep, **options)
                 outcome = core._turn_outcome
                 store.update('task', task_id, {**outcome, 'result': answer, 'finished': time.time()})
+                voice_hook = getattr(self, '_voice_turn_finished', None)
+                if voice_hook:
+                    voice_hook(conversation_id, answer)
                 # Keep a useful extract without pretending it is a model-authored decision list.
                 summary = store.get('summary', conversation_id) or {}
                 summary.update(last_response=str(answer)[:6000], task_id=task_id,
@@ -622,6 +625,10 @@ class WorkspaceFeatures:
             if not any(v['name'] == args['name'] for v in self._voice.voices()):
                 raise ValueError('Voz não instalada')
             return store.save('setting', {'name': args['name']}, 'voice')
+        if action == 'speak_piper':
+            self._speaker.stop()
+            self._speaker.say(str(args.get('text', ''))[:2000])
+            return {'speaking': True}
         if action == 'speak':
             return self._voice.speak(args['text'])
         if action == 'speech_stop':

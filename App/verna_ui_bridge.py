@@ -73,6 +73,12 @@ class Api(WorkspaceFeatures):
         self._runtime_services = RuntimeServices(PASTA_PROJETO_VERNA)
         from App.mobile_server import MobileServer
         self._mobile = MobileServer(self)
+        from App.voice_tts import PiperSpeaker
+        from App.voice_conversation import HandsFree
+        self._voice_conversation = None  # conversation whose current turn came from voice
+        self._speaker = PiperSpeaker(on_state=self._voice_state)
+        self._handsfree = HandsFree(self._voice.transcribe_segment, self._voice_command, self._speaker,
+                                    on_state=self._voice_state)
 
     def controle_celular(self, action='status'):
         """Desktop-only pairing controls; never exposed as remote RPC."""
@@ -87,6 +93,45 @@ class Api(WorkspaceFeatures):
         if action != 'status':
             raise ValueError('Ação inválida.')
         return self._mobile.status()
+
+    # --- hands-free voice -------------------------------------------------------
+    def _voice_state(self, state):
+        """Called from audio threads: never block them on the webview."""
+        if self._window:
+            payload = json.dumps(state)
+            threading.Thread(target=lambda: self._window.evaluate_js(
+                f'window.vernaUI.onVoiceState && window.vernaUI.onVoiceState({payload})'), daemon=True).start()
+
+    def _voice_command(self, text):
+        if not self._window:
+            return
+        self._voice_conversation = self.conversation_id_ativa
+        self._window.evaluate_js(f'window.vernaUI.voiceSubmit({json.dumps(text)})')
+
+    def _voice_turn_finished(self, conversation_id, answer):
+        if conversation_id != self._voice_conversation:
+            return
+        self._voice_conversation = None
+        if answer:
+            self._speaker.finish(str(answer))
+        self._handsfree.answer_finished()
+
+    def configurar_voz_maos_livres(self, wake_word=None, hotkey=None, piper_voice=None):
+        """Desktop UI only. Settings persist; both modes are off until enabled."""
+        from tools import workspace_store
+        from App import voice_tts
+        saved = workspace_store.get('setting', 'handsfree') or {}
+        if piper_voice is not None:
+            voice_tts.download(piper_voice)
+            voice = workspace_store.get('setting', 'voice') or {}
+            workspace_store.save('setting', {**voice, 'piper': piper_voice}, 'voice')
+        wake = saved.get('wake_word', False) if wake_word is None else bool(wake_word)
+        key = saved.get('hotkey', False) if hotkey is None else bool(hotkey)
+        workspace_store.save('setting', {'wake_word': wake, 'hotkey': key}, 'handsfree')
+        status = self._handsfree.configure(wake, key)
+        voice = workspace_store.get('setting', 'voice') or {}
+        return {**status, 'piper_voice': voice.get('piper') or voice_tts.DEFAULT_VOICE,
+                'voices': [{'value': v, 'label': label, 'installed': voice_tts.installed(v)} for v, label in voice_tts.VOICES]}
 
     def obter_nivel_permissao(self):
         """Desktop UI only: the global permission level and the available levels."""
@@ -128,8 +173,20 @@ class Api(WorkspaceFeatures):
         self._start_workspace()
         self._runtime_services.start()
         self._reminder_scheduler.start()
+        try:  # Restore hands-free settings (off unless the user enabled them).
+            from tools import workspace_store
+            saved = workspace_store.get('setting', 'handsfree') or {}
+            if saved.get('wake_word') or saved.get('hotkey'):
+                self._handsfree.configure(saved.get('wake_word'), saved.get('hotkey'))
+        except Exception as exc:
+            print(f'[voice] hands-free not started: {type(exc).__name__}: {exc}')
 
     def stop_services(self):
+        try:
+            self._handsfree.close()
+            self._speaker.stop()
+        except Exception:
+            pass
         from tools.mcp_client import close_all
         close_all()
         if getattr(self, '_mobile', None):
@@ -499,6 +556,11 @@ class Api(WorkspaceFeatures):
 
     def _on_texto(self, event):
         self._mobile_event('text', event)
+        if self._voice_conversation is not None and event.get('conversation_id') == self._voice_conversation:
+            if event.get('kind') == 'delta':
+                self._speaker.feed(str(event.get('text', '')))
+            elif event.get('kind') == 'reset':
+                self._speaker.reset_stream()
         if self._window and event['conversation_id'] == self.conversation_id_ativa:
             self._window.evaluate_js('window.vernaUI.onTexto(' + json.dumps(event) + ')')
 
