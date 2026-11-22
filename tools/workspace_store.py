@@ -1,5 +1,6 @@
 """Additive desktop workspace storage; independent of legacy conversation data."""
 import json
+import os
 import sqlite3
 import time
 import threading
@@ -147,9 +148,20 @@ def event(task_id, kind, text, **extra):
                      (json.dumps(task, ensure_ascii=False), task['updated'], task_id))
 
 
-def interrupt_stale():
+def owned_by_live_process(task):
+    """Whether another, still running process (e.g. the CLI host) owns this task."""
+    owner = task.get('owner_pid')
+    if not owner or owner == os.getpid():
+        return False
+    import psutil
+    return psutil.pid_exists(owner)
+
+
+def interrupt_stale(skip_live_owners=True):
     for task in listing('task'):
         if task.get('status') in {'running', 'queued', 'waiting', 'resuming'}:
+            if skip_live_owners and owned_by_live_process(task):
+                continue
             save('task', {**task, 'status': 'interrupted'}, task['id'])
 
 

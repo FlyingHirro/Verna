@@ -164,12 +164,13 @@ class WorkspaceFeatures:
             status[routine['id']] = entry
         return status
 
+    def _publish(self, kind, data):
+        """A bare workspace has no listeners; VernaEngine delivers events to its clients."""
+
     def _workspace_push(self, task_id):
-        publish = getattr(self, '_mobile_event', None)
-        if publish:
-            mobile_task = store.get('task', task_id) or {}
-            publish('task', {'task_id': task_id, 'conversation_id': mobile_task.get('conversation_id'),
-                             'status': mobile_task.get('status')})
+        published = store.get('task', task_id) or {}
+        self._publish('task', {'task_id': task_id, 'conversation_id': published.get('conversation_id'),
+                               'status': published.get('status')})
         if self._window:
             task = store.get('task', task_id)
             payload = json.dumps({'task_id': task_id, 'conversation_id': task['conversation_id'] if task else None})
@@ -184,12 +185,15 @@ class WorkspaceFeatures:
         store.event(task_id, kind, text, conversation_id=conversation_id, **extra)
         self._workspace_push(task_id)
 
-    def _run_desktop_task(self, conversation_id, text, attachments=None, deep=False, autonomous=False, routine_id=None, resume_id=None, ui_request_id=None, thinking=None, checkpoint_id=None, permission_level=None):
+    def _run_desktop_task(self, conversation_id, text, attachments=None, deep=False, autonomous=False, routine_id=None, resume_id=None, ui_request_id=None, thinking=None, checkpoint_id=None, permission_level=None, channel=None, working_folder=None, origin='desktop'):
+        """Run one turn. A client `channel` (confirm/interact) answers this task's approvals instead of the desktop dialog."""
+        from App import cli_sessions
         resumed = store.get('task', resume_id) if resume_id else None
         task = store.save('task', {'conversation_id': conversation_id, 'objective': resumed['objective'] if resumed else text[:20000],
             'status': 'queued', 'events': [], 'pending': [], 'files': [], 'routine_id': routine_id,
             'resumed_from': resume_id, 'autonomous': autonomous, 'deep': deep,
-            'thinking': thinking, 'started': time.time(), 'checkpoint_bound': True})
+            'thinking': thinking, 'started': time.time(), 'checkpoint_bound': True,
+            'owner_pid': os.getpid(), 'origin': origin})
         task_id = task['id']
         self._workspace_push(task_id)
         with self._desktop_turn(task_id):
@@ -211,6 +215,8 @@ class WorkspaceFeatures:
                     core._resumed_checkpoint = None
                     core._ui_request_id = ui_request_id
                     core._permission_level = permission_level  # e.g. Gmail/webhook triggers are capped at 'ask'
+                    core._session_folder = (cli_sessions.normalize(working_folder) if working_folder
+                                            else cli_sessions.folder_for(conversation_id))
                     if thinking is not None:
                         core.definir_nivel_thinking(thinking)
                     self._core_ativo = core
@@ -220,8 +226,14 @@ class WorkspaceFeatures:
                         core._cancelar_autonomo.set()
                 core._on_tool_start = lambda n, a: self._execution_tool(task_id, conversation_id, n, a, False)
                 core._on_tool_result = lambda n, r: self._execution_tool(task_id, conversation_id, n, r, True)
-                core._confirm = lambda n, a: self._confirm_task(task_id, conversation_id, n, a)
-                core._interact = lambda a: self._interact_task(task_id, conversation_id, a)
+                if channel is not None:
+                    core._confirm = lambda n, a: self._channel_call(
+                        task_id, lambda: channel.confirm(task_id, conversation_id, n, a))
+                    core._interact = lambda a: self._channel_call(
+                        task_id, lambda: channel.interact(task_id, conversation_id, a))
+                else:
+                    core._confirm = lambda n, a: self._confirm_task(task_id, conversation_id, n, a)
+                    core._interact = lambda a: self._interact_task(task_id, conversation_id, a)
                 store.save('task', {**current, 'status': 'running'}, task_id)
                 self._task_event(task_id, conversation_id, 'started', 'Iniciando tarefa')
                 method = core.enviar_mensagem_autonoma if autonomous else core.enviar_mensagem
@@ -299,12 +311,9 @@ class WorkspaceFeatures:
     def _execution_tool(self, task_id, conversation_id, name, value, done=False):
         if not task_id:
             return
-        publish = getattr(self, '_mobile_event', None)
-        if publish:
-            from tools import action_log
-            publish('tool', {'conversation_id': conversation_id, 'name': name,
-                             'done': done, 'detail': action_log._text(value)[:12000]})
         from tools import action_log
+        self._publish('tool', {'conversation_id': conversation_id, 'name': name,
+                               'done': done, 'detail': action_log._text(value)[:12000]})
         self._task_event(task_id, conversation_id, 'tool_result' if done else 'tool_start', name,
                          result=str(value)[:12000] if done else None, arguments=value if not done else None,
                          status=action_log.outcome(value) if done else 'running')
@@ -331,6 +340,16 @@ class WorkspaceFeatures:
         if self._workspace_task != task_id:
             return {'cancelled': True, 'reason': 'Owning task is no longer active'}
         return self._interact(args, task_id, conversation_id)
+
+    def _channel_call(self, task_id, ask):
+        """A client answers this task's approval; the task waits meanwhile, as with the desktop dialog."""
+        store.update('task', task_id, {'status': 'waiting'})
+        self._workspace_push(task_id)
+        try:
+            return ask()
+        finally:
+            store.update('task', task_id, {'status': 'running'})
+            self._workspace_push(task_id)
 
     @staticmethod
     def _find_paths(value):

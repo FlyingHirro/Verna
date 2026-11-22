@@ -1,0 +1,238 @@
+"""VernaEngine: the window-independent half of the desktop bridge."""
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from App import cli_sessions
+from tools import conversation_store as chats, workspace_store as store, action_log
+
+DEAD_PID = 2 ** 22 + 7
+
+
+class FakeCore:
+    """Stands in for VernaCore: asks for one approval and answers with the decision."""
+    instances = []
+
+    def __init__(self, conversation_id=None, mensagens_iniciais=None, **kwargs):
+        self.conversation_id = conversation_id
+        self._confirm = kwargs.get('confirm')
+        self._interact = kwargs.get('interact')
+        self._cancelar_autonomo = threading.Event()
+        self._turn_outcome = {'status': 'completed'}
+        self._session_folder = None
+        self.nivel_thinking = kwargs.get('nivel_thinking')
+        self.seen = {}
+        FakeCore.instances.append(self)
+
+    def definir_nivel_thinking(self, level):
+        self.nivel_thinking = level
+
+    def cancelar_modo_autonomo(self):
+        self._cancelar_autonomo.set()
+
+    def enviar_mensagem(self, text, anexos=None, pesquisa_profunda=False, **kwargs):
+        self.seen['session_folder'] = self._session_folder
+        decision = self._confirm('write_file', {'path': 'demo.txt'})
+        self.seen['decision'] = decision
+        return f'decision={decision}'
+
+    enviar_mensagem_autonoma = enviar_mensagem
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for module, filename in ((chats, 'chats.db'), (store, 'workspace.db'), (action_log, 'actions.db')):
+            p = patch.object(module, 'DB_PATH', self.root / filename)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch('App.engine.VernaCore', FakeCore)
+        p.start()
+        self.addCleanup(p.stop)
+        FakeCore.instances = []
+        from App.engine import VernaEngine
+        self.engine = VernaEngine(headless=True)
+        self.addCleanup(self.engine._voice.close)
+        self.cid = chats.criar_conversa('Engine')
+
+    def test_headless_engine_has_no_window_or_scheduler(self):
+        self.engine.start()
+        self.assertIsNone(self.engine._window)
+        self.assertIsNone(self.engine._workspace_thread)
+        self.assertIsNone(self.engine._event_triggers)
+        for name in ('_reminder_scheduler', '_runtime_services', '_mobile', '_speaker', '_handsfree'):
+            self.assertFalse(hasattr(self.engine, name), name)
+
+    def test_engine_import_does_not_load_webview(self):
+        code = 'import sys, App.engine; print("webview" in sys.modules)'
+        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=120,
+                                cwd=str(Path(__file__).resolve().parent.parent))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], 'False')
+
+    def test_listener_receives_published_events_and_unsubscribes(self):
+        seen = []
+        unsubscribe = self.engine.add_listener(lambda kind, data: seen.append((kind, data)))
+        self.engine.add_listener(Mock(side_effect=RuntimeError('broken listener')))
+        self.engine._publish('progress', {'conversation_id': 1, 'text': 'a'})
+        self.assertEqual(seen, [('progress', {'conversation_id': 1, 'text': 'a'})])
+        unsubscribe()
+        self.engine._publish('progress', {'conversation_id': 1, 'text': 'b'})
+        self.assertEqual(len(seen), 1)
+        unsubscribe()  # Repeatable.
+
+    def test_core_events_are_published_with_conversation_id(self):
+        seen = []
+        self.engine.add_listener(lambda kind, data: seen.append((kind, data)))
+        self.engine._on_texto({'conversation_id': self.cid, 'kind': 'delta', 'text': 'Oi'})
+        self.engine._thought_for_conversation(self.cid, 'hmm')
+        self.engine._bound_progress(self.cid, 'step 1')
+        self.assertEqual(seen, [('text', {'conversation_id': self.cid, 'kind': 'delta', 'text': 'Oi'}),
+                                ('thought', {'conversation_id': self.cid, 'text': 'hmm'}),
+                                ('progress', {'conversation_id': self.cid, 'text': 'step 1'})])
+
+    def test_channel_routes_confirm_to_client(self):
+        channel = Mock()
+        channel.confirm.side_effect = lambda task_id, cid, name, args: (
+            self.assertEqual(store.get('task', task_id)['status'], 'waiting') or 'conversation')
+        events = []
+        self.engine.add_listener(lambda kind, data: events.append((kind, data)))
+        with patch.object(self.engine, '_confirm_serial') as desktop:
+            answer = self.engine._run_desktop_task(self.cid, 'x', channel=channel)
+        desktop.assert_not_called()
+        task = store.listing('task')[0]
+        channel.confirm.assert_called_once_with(task['id'], self.cid, 'write_file', {'path': 'demo.txt'})
+        self.assertEqual(FakeCore.instances[0].seen['decision'], 'conversation')
+        self.assertEqual(answer, 'decision=conversation')
+        self.assertEqual(task['status'], 'completed')
+        statuses = [d['status'] for k, d in events if k == 'task']
+        self.assertIn('waiting', statuses)
+        self.assertTrue(all(d['task_id'] == task['id'] and d['conversation_id'] == self.cid
+                            for k, d in events if k == 'task'))
+
+    def test_channel_routes_interact_to_client(self):
+        channel = Mock()
+        channel.interact.return_value = {'cancelled': False, 'answer': 'A', 'timed_out': False}
+
+        def ask(text, **kwargs):
+            core = FakeCore.instances[0]
+            return core._interact({'question': 'Q?'})
+        with patch.object(FakeCore, 'enviar_mensagem', side_effect=ask, autospec=False):
+            answer = self.engine._run_desktop_task(self.cid, 'x', channel=channel)
+        task = store.listing('task')[0]
+        channel.interact.assert_called_once_with(task['id'], self.cid, {'question': 'Q?'})
+        self.assertEqual(answer['answer'], 'A')
+
+    def test_without_channel_headless_confirm_is_denied(self):
+        answer = self.engine._run_desktop_task(self.cid, 'x')
+        self.assertEqual(answer, 'decision=False')
+
+    def test_working_folder_reaches_core(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)),
+                                          working_folder=tmp)
+            self.assertEqual(FakeCore.instances[0].seen['session_folder'], cli_sessions.normalize(tmp))
+        with tempfile.TemporaryDirectory() as tmp2:
+            cli_sessions.bind(self.cid, tmp2)
+            self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)))
+            self.assertEqual(FakeCore.instances[0].seen['session_folder'], cli_sessions.normalize(tmp2))
+
+    def test_task_records_owner_pid_and_origin(self):
+        self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)), origin='cli')
+        self.engine._run_desktop_task(self.cid, 'y')
+        tasks = {t['objective']: t for t in store.listing('task')}
+        self.assertEqual(tasks['x']['owner_pid'], os.getpid())
+        self.assertEqual(tasks['x']['origin'], 'cli')
+        self.assertEqual(tasks['y']['origin'], 'desktop')
+        self.assertEqual(tasks['y']['owner_pid'], os.getpid())
+
+    def test_interrupt_stale_skips_live_other_owner(self):
+        store.save('task', {'status': 'running', 'owner_pid': os.getppid()}, 'live')
+        store.save('task', {'status': 'running', 'owner_pid': DEAD_PID}, 'dead')
+        store.save('task', {'status': 'waiting', 'owner_pid': os.getpid()}, 'mine')
+        store.save('task', {'status': 'queued'}, 'legacy')
+        store.interrupt_stale()
+        self.assertEqual(store.get('task', 'live')['status'], 'running')
+        for task_id in ('dead', 'mine', 'legacy'):
+            self.assertEqual(store.get('task', task_id)['status'], 'interrupted', task_id)
+        store.interrupt_stale(skip_live_owners=False)
+        self.assertEqual(store.get('task', 'live')['status'], 'interrupted')
+
+    def test_desktop_recovery_leaves_live_cli_tasks_alone(self):
+        from App.ui_session import recover
+        store.save('task', {'status': 'running', 'owner_pid': os.getppid(), 'origin': 'cli',
+                            'conversation_id': self.cid, 'objective': 'x'}, 'live')
+        store.save('task', {'status': 'running', 'conversation_id': self.cid, 'objective': 'x'}, 'old')
+        result = recover()
+        self.assertEqual([op['task_id'] for op in result['operations']], ['old'])
+        self.assertEqual(store.get('task', 'live')['status'], 'running')
+        self.assertEqual(store.get('task', 'old')['status'], 'interrupted')
+
+    def test_recover_own_tasks_only_touches_dead_cli_tasks(self):
+        store.save('task', {'status': 'running', 'origin': 'cli', 'owner_pid': DEAD_PID}, 'cli-dead')
+        store.save('task', {'status': 'waiting', 'origin': 'cli', 'owner_pid': os.getppid()}, 'cli-live')
+        store.save('task', {'status': 'running', 'origin': 'desktop', 'owner_pid': DEAD_PID}, 'desktop-dead')
+        store.save('task', {'status': 'running', 'owner_pid': DEAD_PID}, 'no-origin')
+        store.save('task', {'status': 'completed', 'origin': 'cli', 'owner_pid': DEAD_PID}, 'cli-done')
+        self.engine.start()
+        self.assertEqual(store.get('task', 'cli-dead')['status'], 'interrupted')
+        self.assertEqual(store.get('task', 'cli-live')['status'], 'waiting')
+        self.assertEqual(store.get('task', 'desktop-dead')['status'], 'running')
+        self.assertEqual(store.get('task', 'no-origin')['status'], 'running')
+        self.assertEqual(store.get('task', 'cli-done')['status'], 'completed')
+
+    def test_conversation_scoped_skill_toggle_refuses_mid_reply(self):
+        core = self.engine._obter_core(self.cid)
+        core.active_skills = Mock(return_value=[{'name': 'example', 'description': 'd'}])
+        core._activate_skill = Mock()
+        core._release_skill = Mock(return_value=True)
+        self.assertEqual(self.engine.skills_ativas(self.cid), [{'name': 'example', 'description': 'd'}])
+        self.assertEqual(self.engine.skills_ativas(self.cid + 99), [])
+        self.engine._core_ativo = core
+        refused = self.engine.alternar_skill(self.cid, 'example', False)
+        self.assertFalse(refused['ok'])
+        self.assertIn('error', refused)
+        core._release_skill.assert_not_called()
+        self.engine._core_ativo = None
+        self.assertTrue(self.engine.alternar_skill(self.cid, 'example', True)['ok'])
+        core._activate_skill.assert_called_once_with('example')
+        self.assertTrue(self.engine.alternar_skill(self.cid, 'example', False)['ok'])
+        core._release_skill.assert_called_once_with('example')
+        core._activate_skill.side_effect = ValueError('Skill desconhecida')
+        failed = self.engine.alternar_skill(self.cid, 'missing', True)
+        self.assertEqual((failed['ok'], failed['error']), (False, 'Skill desconhecida'))
+
+    def test_stop_closes_shared_resources(self):
+        with patch('tools.mcp_client.close_all') as mcp, \
+                patch('tools.llamacpp_backend.factory.shutdown') as shutdown, \
+                patch('tools.action_log.close_session') as close:
+            self.engine.stop()
+        mcp.assert_called_once()
+        shutdown.assert_called_once()
+        close.assert_called_once()
+
+
+class DesktopApiTests(unittest.TestCase):
+    def test_api_is_an_engine_and_mobile_listens_without_progress(self):
+        from App.engine import VernaEngine
+        from App.verna_ui_bridge import Api
+        self.assertTrue(issubclass(Api, VernaEngine))
+        api = Api.__new__(Api)
+        VernaEngine.__init__(api)
+        self.addCleanup(api._voice.close)
+        api._mobile_event = Mock()
+        api.add_listener(api._mobile_listener)
+        api._publish('tool', {'conversation_id': 1, 'name': 'x', 'done': False, 'detail': ''})
+        api._publish('progress', {'conversation_id': 1, 'text': 'p'})
+        api._mobile_event.assert_called_once_with('tool', {'conversation_id': 1, 'name': 'x', 'done': False, 'detail': ''})
+
+
+if __name__ == '__main__':
+    unittest.main()
