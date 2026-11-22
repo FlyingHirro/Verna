@@ -39,7 +39,7 @@ class SkillsTests(unittest.TestCase):
         for name in ('../example', '/example', 'a/b', 'C:\\example', None, '', 'missing'):
             with self.subTest(name=name), self.assertRaises(ValueError): skills.read(name)
 
-    def test_explicit_skill_reaches_payload_and_does_not_leak_to_next_turn(self):
+    def test_explicit_skill_stays_active_across_turns_until_turned_off(self):
         core = VernaCore(None, persistir=False)
         seen = []
         def respond(payload, timeout):
@@ -47,9 +47,15 @@ class SkillsTests(unittest.TestCase):
             return {'message': {'role':'assistant','content':'Done'}}
         with patch.object(core, '_consultar_com_recuperacao', side_effect=respond):
             core.enviar_mensagem('/skill example explain this')
+            core.enviar_mensagem('Follow-up in the same workflow')
+            self.assertIn('desativada', core.enviar_mensagem('/skill off example'))
             core.enviar_mensagem('Unrelated request')
+        self.assertEqual(len(seen), 3)
         self.assertIn('WORKFLOW_MARKER', json.dumps(seen[0]))
-        self.assertNotIn('WORKFLOW_MARKER', json.dumps(seen[1]))
+        self.assertIn('WORKFLOW_MARKER', json.dumps(seen[1]))
+        self.assertNotIn('WORKFLOW_MARKER', json.dumps(seen[2]))
+        # Instructions never ride in the system prompt, so activating one keeps the cached prefix.
+        self.assertFalse(any('WORKFLOW_MARKER' in m.get('content', '') for m in seen[0] if m.get('role') == 'system'))
         self.assertTrue(any(m.get('content') == '/skill example explain this' for m in seen[0]))
 
     def test_commands_list_and_missing_skill_do_not_infer_or_dispatch(self):
@@ -60,7 +66,7 @@ class SkillsTests(unittest.TestCase):
             self.assertIn('/skill nome', core.enviar_mensagem('/skill'))
         request.assert_not_called()
 
-    def test_at_mentions_load_workflows_in_first_payload_and_clear_next_turn(self):
+    def test_at_mentions_stay_active_until_skills_off(self):
         (self.root/'review-code.md').write_text('---\ndescription: Review code\n---\nREVIEW_MARKER',encoding='utf-8')
         core=VernaCore(None,persistir=False);seen=[]
         def respond(payload,timeout):
@@ -68,12 +74,16 @@ class SkillsTests(unittest.TestCase):
             return {'message':{'role':'assistant','content':'Done'}}
         with patch.object(core,'_consultar_com_recuperacao',side_effect=respond),patch('App.verna_core.dispatch') as dispatch:
             core.enviar_mensagem('@example @review-code @file_ops inspect this')
+            core.enviar_mensagem('Keep going')
+            self.assertIn('example',core.enviar_mensagem('/skills off'))
             core.enviar_mensagem('A new request')
-        self.assertIn('WORKFLOW_MARKER',json.dumps(seen[0]))
-        self.assertIn('REVIEW_MARKER',json.dumps(seen[0]))
+        for payload in seen[:2]:
+            self.assertIn('WORKFLOW_MARKER',json.dumps(payload))
+            self.assertIn('REVIEW_MARKER',json.dumps(payload))
         self.assertIn('file_ops',[t['function']['name'] for t in seen[0]['tools']])
-        self.assertNotIn('WORKFLOW_MARKER',json.dumps(seen[1]))
-        self.assertNotIn('REVIEW_MARKER',json.dumps(seen[1]))
+        self.assertNotIn('WORKFLOW_MARKER',json.dumps(seen[2]))
+        self.assertNotIn('REVIEW_MARKER',json.dumps(seen[2]))
+        self.assertEqual(core.active_skills(),[])
         dispatch.assert_not_called()
 
     def test_skill_mentions_ignore_code_email_urls_and_longer_names(self):
@@ -94,17 +104,20 @@ class SkillsTests(unittest.TestCase):
         self.assertIn('example',[s['name'] for s in result['skills']])
         self.assertNotIn('WORKFLOW_MARKER',json.dumps(result))
 
-    def test_model_read_activates_once_and_context_budget_is_enforced(self):
+    def test_model_read_activates_once_and_oldest_workflow_gives_way(self):
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('Use a workflow')
-        core._executar_uma_chamada('skills', {'action':'read','name':'example'})
-        core._executar_uma_chamada('skills', {'action':'read','name':'example'})
-        self.assertEqual(sum('WORKFLOW_MARKER' in m.get('content','') for m in core.historico), 1)
-        for i in range(4):
+        first = tool_result.payload(core._executar_uma_chamada('skills', {'action':'read','name':'example'}))
+        again = tool_result.payload(core._executar_uma_chamada('skills', {'action':'read','name':'example'}))
+        self.assertIn('WORKFLOW_MARKER', first['content'])
+        self.assertTrue(again['already_active']);self.assertNotIn('content', again)
+        for i in range(3):
             (self.root/f'large{i}.md').write_text('x'*5900, encoding='utf-8')
         core._activate_skill('large0')
         core._activate_skill('large1')
-        with self.assertRaises(ValueError): core._activate_skill('large2')
+        _, evicted = core._activate_skill('large2')
+        self.assertEqual(evicted, ['example', 'large0'])
+        self.assertEqual(list(core._active_skills), ['large1', 'large2'])
 
     def test_catalog_reaches_model_without_loading_instruction_bodies(self):
         core = VernaCore(None, persistir=False)
@@ -114,7 +127,7 @@ class SkillsTests(unittest.TestCase):
         self.assertNotIn('WORKFLOW_MARKER', context)
         self.assertEqual(core._active_skills, {})
 
-    def test_model_loaded_body_is_removed_next_turn_without_orphaning_tool_calls(self):
+    def test_model_loaded_body_stays_in_its_tool_result_until_released(self):
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('Read a skill')
         core.historico.append({'role':'assistant','content':'','tool_calls':[
@@ -122,25 +135,109 @@ class SkillsTests(unittest.TestCase):
         result = core._executar_uma_chamada('skills', {'action':'read','name':'example'})
         self.assertTrue(tool_result.normalize(result)['ok'])
         core.historico.append({'role':'tool','tool_name':'skills','tool_call_id':'skill-call','content':result})
+        before = json.dumps(core.historico)
+        core._preparar_toolkit('Next turn of the same workflow')
         self.assertIn('WORKFLOW_MARKER', json.dumps(core.historico))
-        core._preparar_toolkit('Unrelated next turn')
+        self.assertEqual(json.dumps(core.historico[:len(json.loads(before))]), before)  # append-only
+        released = tool_result.payload(core._executar_uma_chamada('skills', {'action':'release','name':'example'}))
+        self.assertTrue(released['released'])
         self.assertNotIn('WORKFLOW_MARKER', json.dumps(core.historico))
         self.assertEqual(core._active_skills, {})
         self.assertTrue(any(m.get('tool_call_id') == 'skill-call' for m in core.historico))
 
-    def test_three_skill_limit_and_reloading_on_next_turn(self):
+    def test_fourth_skill_releases_oldest_and_edited_file_replaces_active_copy(self):
         core = VernaCore(None, persistir=False)
         for i in range(4):
             (self.root/f'small{i}.md').write_text(f'Workflow {i}', encoding='utf-8')
         for i in range(3):
             core._activate_skill(f'small{i}')
-        with self.assertRaises(ValueError): core._activate_skill('small3')
-        self.assertEqual(len(core._active_skills), 3)
+        _, evicted = core._activate_skill('small3')
+        self.assertEqual(evicted, ['small0'])
+        self.assertEqual(list(core._active_skills), ['small1', 'small2', 'small3'])
+        self.assertNotIn('Workflow 0', json.dumps(core.historico))
         core._preparar_toolkit('/skill example first request')
         self.file.write_text('UPDATED_WORKFLOW', encoding='utf-8')
-        core._preparar_toolkit('/skill example second request')
+        core._preparar_toolkit('second request')
         self.assertIn('UPDATED_WORKFLOW', json.dumps(core.historico))
         self.assertNotIn('WORKFLOW_MARKER', json.dumps(core.historico))
+
+    def test_catalog_is_one_stable_message_near_the_system_prompt(self):
+        from App.harness import merge_system_messages
+        core = VernaCore(None, persistir=False)
+        core._preparar_toolkit('First request')
+        catalog = next(m for m in core.historico if m.get('_skill_catalog'))
+        position = core.historico.index(catalog)
+        system = merge_system_messages(core.historico)[0]['content']
+        core._preparar_toolkit('/skill example second request')
+        core._preparar_toolkit('Third request')
+        self.assertIs(core.historico[position], catalog)
+        self.assertEqual(sum(bool(m.get('_skill_catalog')) for m in core.historico), 1)
+        # Activation must not touch the merged system prompt llama.cpp caches.
+        self.assertEqual(merge_system_messages(core.historico)[0]['content'], system)
+        (self.root/'added.md').write_text('---\ndescription: Added later\n---\nAdded', encoding='utf-8')
+        core._preparar_toolkit('Fourth request')
+        self.assertIn('Added later', next(m for m in core.historico if m.get('_skill_catalog'))['content'])
+
+    def test_bridge_lists_and_turns_off_active_skills_but_not_mid_reply(self):
+        import threading
+        from App.verna_ui_bridge import Api
+        core = VernaCore(None, persistir=False)
+        core._preparar_toolkit('/skill example do it')
+        api = Api.__new__(Api)
+        api._cores = {1: core}; api.conversation_id_ativa = 1
+        api._state_lock = threading.RLock(); api._core_ativo = core
+        self.assertEqual([s['name'] for s in api.listar_skills_ativas()], ['example'])
+        self.assertFalse(api.desativar_skill('example')['ok'])
+        api._core_ativo = None
+        result = api.desativar_skill('example')
+        self.assertTrue(result['ok']);self.assertEqual(result['active'], [])
+        self.assertFalse(api.desativar_skill('example')['ok'])
+
+    def write_trigger_skill(self, name, when, auto=False, body='TRIGGER_MARKER'):
+        extra = '\nauto: true' if auto else ''
+        (self.root/f'{name}.md').write_text(f'---\ndescription: Use when testing\nwhen: {when}{extra}\n---\n{body}', encoding='utf-8')
+
+    def test_when_phrases_suggest_skills_ignoring_accents_code_and_commands(self):
+        self.write_trigger_skill('debugging', 'failing test, nao funciona, traceback')
+        self.write_trigger_skill('mail', 'gmail, caixa de entrada', auto=True)
+        self.assertEqual(skills.read('debugging')['when'], ['failing test', 'nao funciona', 'traceback'])
+        self.assertTrue(skills.read('mail')['auto']);self.assertFalse(skills.read('debugging')['auto'])
+        found = skills.suggest('O login NÃO FUNCIONA e o traceback mostra um failing test')
+        self.assertEqual(found[0]['name'], 'debugging')
+        self.assertEqual(found[0]['matched'], ['failing test', 'nao funciona', 'traceback'])
+        self.assertEqual([f['name'] for f in skills.suggest('veja minha caixa de entrada')], ['mail'])
+        for text in ('use `traceback` as a name', '```\ntraceback\n```', '/skill debugging traceback',
+                     'tracebacks are fine', 'gmailbox'):
+            with self.subTest(text=text):
+                self.assertEqual(skills.suggest(text), [])
+        self.assertEqual(skills.suggest('a traceback', exclude={'debugging'}), [])
+        # The model's catalog stays name + description; triggers are Verna's job.
+        self.assertTrue(all(set(item) == {'name', 'description'} for item in skills.catalog()['skills']))
+
+    def test_auto_skill_activates_on_match_but_suggest_only_skills_do_not(self):
+        self.write_trigger_skill('mail', 'gmail', auto=True, body='MAIL_MARKER')
+        self.write_trigger_skill('debugging', 'traceback', body='DEBUG_MARKER')
+        core = VernaCore(None, persistir=False)
+        core._preparar_toolkit('there is a traceback in the logs')
+        self.assertEqual(core._active_skills, {})
+        core._preparar_toolkit('check my gmail please')
+        self.assertEqual(list(core._active_skills), ['mail'])
+        self.assertIn('MAIL_MARKER', json.dumps(core.historico))
+        fresh = VernaCore(None, persistir=False)
+        fresh._preparar_toolkit('@example check my gmail')  # an explicit choice wins over auto
+        self.assertEqual(list(fresh._active_skills), ['example'])
+
+    def test_bridge_suggests_matching_skills_except_active_and_auto_ones(self):
+        import threading
+        from App.verna_ui_bridge import Api
+        self.write_trigger_skill('debugging', 'traceback')
+        self.write_trigger_skill('mail', 'traceback', auto=True)
+        core = VernaCore(None, persistir=False)
+        api = Api.__new__(Api)
+        api._cores = {1: core}; api.conversation_id_ativa = 1; api._state_lock = threading.RLock(); api._core_ativo = None
+        self.assertEqual([s['name'] for s in api.sugerir_skills('got a traceback')], ['debugging'])
+        core._activate_skill('debugging')
+        self.assertEqual(api.sugerir_skills('got a traceback'), [])
 
     def test_restricted_agent_cannot_activate_unavailable_tool(self):
         core = VernaCore(None, persistir=False)

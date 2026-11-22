@@ -91,15 +91,17 @@ class PromptLatencyTests(unittest.TestCase):
         self.assertLessEqual(len(options['available_tools'][0]['description']), 180)
         self.assertEqual(tool_catalog.schemas_for_request([schema], {'fixture'}), [schema])
 
-    def test_skill_body_appears_once_in_system_context_and_metadata_read_still_activates(self):
+    def test_skill_body_travels_in_tool_result_not_system_prompt(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(skills, 'SKILLS_DIR', Path(folder)):
             (Path(folder) / 'fixture.md').write_text('---\ndescription: Test workflow metadata\n---\nUNIQUE_SKILL_INSTRUCTION', encoding='utf-8')
             core = VernaCore(None, persistir=False)
             core._preparar_toolkit('Read a workflow')
+            system = merge_system_messages(core.historico)[0]['content']
             value = tool_result.payload(core._executar_uma_chamada('skills', {'action': 'read', 'name': 'fixture'}))
             self.assertTrue(value['activated'])
-            self.assertNotIn('content', value)
-            self.assertEqual(json.dumps(core.historico).count('UNIQUE_SKILL_INSTRUCTION'), 1)
+            self.assertEqual(value['content'].count('UNIQUE_SKILL_INSTRUCTION'), 1)
+            self.assertNotIn('UNIQUE_SKILL_INSTRUCTION', json.dumps(core.historico))
+            self.assertEqual(merge_system_messages(core.historico)[0]['content'], system)
             self.assertEqual(len(core._active_skills), 1)
 
     def test_desktop_task_identity_does_not_change_the_system_prefix(self):

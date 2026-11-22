@@ -43,3 +43,11 @@
 #uiDiagnostics button { margin-block:6px; }
 .rail-settings[open] { min-height:42px; max-height:min(42vh,360px); overflow:auto; flex-shrink:1; }
 .rail-settings > summary { position:sticky; top:0; background:var(--panel); z-index:1; }
+.skill-chips { width: min(100%, var(--conversation-width, 1400px)); margin: 0 auto 8px; padding: 0 6px; display: flex; flex-wrap: wrap; gap: 6px; }
+.skill-chip { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--border-strong); border-radius: 999px; padding: .3rem .35rem .3rem .75rem; font-size: var(--text-xs); color: var(--text-muted); background: var(--accent-soft); }
+.skill-chip-label { white-space: nowrap; }
+.skill-chip-off { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 999px; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; }
+.skill-chip-off:hover { background: var(--accent-soft); color: var(--text); }
+.skill-chip-suggestion { background: transparent; border-style: dashed; }
+.skill-chip-use { border: 0; border-radius: 999px; padding: .2rem .6rem; background: var(--accent-soft); color: var(--accent); font: inherit; cursor: pointer; }
+.skill-chip-use:hover { color: var(--text); }

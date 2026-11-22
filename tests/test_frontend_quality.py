@@ -591,6 +591,39 @@ $$not rendered$$
         self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").at(-1).changes.runtime.gpu_layers'),'auto')
         self.assertEqual(self.errors,[])
 
+    def test_active_skill_chip_shows_and_turns_off_the_workflow(self):
+        self.page.evaluate("""() => {
+          window.__skillCalls=[];
+          pywebview.api.listar_skills_ativas=async()=>[{name:'plan',description:'Use before multi-step work'}];
+          pywebview.api.desativar_skill=async name=>{__skillCalls.push(name);return {ok:true,active:[]};};
+          window.dispatchEvent(new CustomEvent('verna:conversation',{detail:{}}));
+        }""")
+        chip=self.page.locator('#activeSkills .skill-chip')
+        chip.wait_for()
+        self.assertIn('plan',chip.inner_text())
+        self.page.get_by_role('button',name='Desativar skill plan').click()
+        self.page.wait_for_function('document.getElementById("activeSkills").hidden')
+        self.assertEqual(self.page.evaluate('__skillCalls'),['plan'])
+        self.assertEqual(self.errors,[])
+
+    def test_typing_offers_matching_skill_and_activate_adds_mention(self):
+        self.page.evaluate("""() => {
+          pywebview.api.listar_skills_ativas=async()=>[];
+          pywebview.api.sugerir_skills=async text=>text.includes('traceback')
+            ? [{name:'empirical-debugging',description:'Use when a bug',matched:['traceback'],auto:false}] : [];
+        }""")
+        composer=self.page.locator('#input')
+        composer.fill('the app shows a traceback on start')
+        offer=self.page.locator('#activeSkills .skill-chip-suggestion')
+        offer.wait_for()
+        self.assertIn('empirical-debugging',offer.inner_text())
+        self.page.get_by_role('button',name='Ativar skill empirical-debugging nesta mensagem').click()
+        self.assertEqual(composer.input_value(),'@empirical-debugging the app shows a traceback on start')
+        self.page.wait_for_function('!document.querySelector("#activeSkills .skill-chip-suggestion")')
+        composer.fill('')
+        self.page.wait_for_function('document.getElementById("activeSkills").hidden')
+        self.assertEqual(self.errors,[])
+
     def test_runtime_shows_how_the_model_will_start_with_universal_settings(self):
         self.page.evaluate("""__runtime={...__runtime,context:32768,launch:{model:'C:/models/Inkling-2-Q4_K_S.gguf',projector:'C:/models/mmproj-Inkling-2.gguf',
           context:32768,context_requested:65536,context_limited:true,draft:0,draft_requested:2,draft_off_reason:'Este GGUF não contém MTP.',

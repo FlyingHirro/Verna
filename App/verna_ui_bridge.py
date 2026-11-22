@@ -230,6 +230,28 @@ class Api(WorkspaceFeatures):
         from tools.skills import catalog
         return catalog()
 
+    def sugerir_skills(self, texto):
+        """Skills whose trigger phrases match a draft, minus active and auto-activating ones."""
+        from tools.skills import suggest
+        core = self._cores.get(self.conversation_id_ativa)
+        active = {item['name'] for item in core.active_skills()} if core else set()
+        return [item for item in suggest(texto, exclude=active) if not item['auto']]
+
+    def listar_skills_ativas(self):
+        core = self._cores.get(self.conversation_id_ativa)
+        return core.active_skills() if core else []
+
+    def desativar_skill(self, nome):
+        # History is edited in place; never while that conversation is generating.
+        with self._state_lock:
+            core = self._cores.get(self.conversation_id_ativa)
+            if core is not None and core is self._core_ativo:
+                return {'ok': False, 'active': core.active_skills(),
+                        'error': 'Aguarde a resposta terminar para desativar a skill.'}
+            released = bool(core and core._release_skill(nome))
+            return {'ok': released, 'active': core.active_skills() if core else [],
+                    **({} if released else {'error': f'A skill {nome} não está ativa.'})}
+
     def obter_configuracao_modelo(self):
         from tools.llamacpp_backend.factory import runtime_settings
         return runtime_settings()

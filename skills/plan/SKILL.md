@@ -1,5 +1,6 @@
 ---
-description: Break a goal into ordered, verifiable steps before executing multi-step work.
+description: Use when Hiro asks for a plan or for multi-step work on code, files or tasks: orders the work into verifiable steps and tracks them. For web research use research-planner.
+when: make a plan, plan this, step by step, roadmap, multi-step, faca um plano, planeje, planejar, passo a passo, varias etapas
 ---
 # Planear
 

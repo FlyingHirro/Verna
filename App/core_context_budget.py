@@ -118,7 +118,7 @@ class ContextBudgetMixin:
         for index, group in enumerate(groups):
             if (total > budget and index < len(groups) - 1
                     and not any(m is self._mensagem_tarefa or m.get('_workspace_context')
-                                or m.get('_skill_context') or m.get('_skill_catalog') or m.get('_requested_tools')
+                                or self._skill_holder(m) or m.get('_skill_catalog') or m.get('_requested_tools')
                                 or m.get('_plan_context') or m.get('_execution_context') or m.get('_task_checkpoint') for m in group)):
                 total -= sum(sizes[id(m)] for m in group)
                 references.subtract(id(m) for m in group)

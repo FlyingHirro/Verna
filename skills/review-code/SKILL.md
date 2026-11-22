@@ -1,5 +1,6 @@
 ---
-description: Review implementation changes for concrete bugs, regressions and missing verification.
+description: Use when Hiro asks to review code, a diff, a PR or a change for bugs: finds concrete defects, regressions and missing verification; read-only unless fixes are asked.
+when: review this code, review the code, code review, review my changes, review the diff, pull request, revise o codigo, revisar o codigo, revisao de codigo, revise minhas alteracoes
 ---
 # Revisar código
 

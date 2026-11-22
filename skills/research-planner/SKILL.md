@@ -1,5 +1,6 @@
 ---
-description: Plan and execute a deep-dive research task by searching, fetching multiple sources, and synthesizing the findings into a structured report.
+description: Use when Hiro asks to research, investigate or compare a topic in depth across web sources and wants a cited report. Not for one quick fact or for planning code work.
+when: research, deep dive, investigate, compare sources, literature review, pesquise, pesquisar, pesquisa sobre, investigue, levantamento, estado da arte
 ---
 # Research Planner
 
@@ -8,7 +9,7 @@ Use this skill when Hiro asks to investigate a topic deeply, rather than just fi
 ## Procedure
 
 1. **Define the Scope.** If the request is vague, use `interactive_menu` to clarify specific sub-topics or key questions that must be answered. 
-2. **Generate Search Queries.** Create a list of varied search queries (using `web_search`) designed to uncover different facets of the topic (e. and., historical context, technical details, pros/cons).
+2. **Generate Search Queries.** Create a list of varied search queries (using `web_search`) designed to uncover different facets of the topic (e.g., historical context, technical details, pros/cons).
 3. **Execute Initial Searches.** Run `web_search` with the generated queries. Identify high-quality URLs from the results that look promising for a deep dive.
 4. **Deep Fetch & Extract.** For the most relevant top results:
    - Use `fetch_page` to get the content.

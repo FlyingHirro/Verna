@@ -352,49 +352,118 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         from tools.tool_catalog import schemas_for_request
         return schemas_for_request(schemas, self._loaded_tools)
 
-    def _activate_skill(self, name):
-        """Load a trusted local workflow once, within the per-turn budget."""
+    # Skill instructions live in the conversation where they were activated:
+    # a user-role message (explicit /skill or @mention) or the skills tool
+    # result (model read). Never system role: merge_system_messages folds every
+    # system message into the prompt's first message, so changing one forced
+    # llama.cpp to reprocess the whole conversation. History stays append-only
+    # until a skill is released.
+    def _skill_holder(self, message, name=None):
+        """Whether a history message carries an active skill's instructions."""
+        if message.get('_skill_context'):
+            return name is None or message.get('_skill_name') == name
+        if message.get('role') != 'tool' or message.get('tool_name') != 'skills':
+            return False
+        result = tool_result.normalize(message.get('content', ''))
+        data = result['data']
+        return bool(result['ok'] and isinstance(data, dict) and 'content' in data
+                    and (name is None or data.get('name') == name))
+
+    def _activate_skill(self, name, from_tool=False):
+        """Activate a trusted local workflow until released; returns (item, evicted names)."""
         from tools import skills
         if name in self._active_skills:
-            return self._active_skills[name]
+            return self._active_skills[name], []
         item = skills.read(name)
-        if (len(self._active_skills) >= 3
-                or sum(len(value['content']) for value in self._active_skills.values())
-                   + len(item['content']) > 12000):
-            raise ValueError('Active skills are limited to 3 workflows and 12000 instruction characters per turn.')
+        evicted = []
+        # The oldest workflow gives way so a new one always fits the budget.
+        while self._active_skills and (
+                len(self._active_skills) >= skills.MAX_ACTIVE
+                or sum(len(v['content']) for v in self._active_skills.values()) + len(item['content'])
+                > skills.MAX_ACTIVE_CHARS):
+            oldest = next(iter(self._active_skills))
+            self._release_skill(oldest)
+            evicted.append(oldest)
         self._active_skills[name] = item
-        self.historico.append({'role': 'system', '_skill_context': True,
-            'content': (f"[Active local skill: {name}; directory: {item['directory']}]\n"
-                        'Follow this workflow within the current request and runtime permissions.\n'
-                        + item['content'] + '\n[End active local skill]')})
-        return item
+        if not from_tool:
+            self.historico.append({'role': 'user', '_skill_context': True, '_skill_name': name,
+                                   'content': skills.instructions(item)})
+        return item, evicted
+
+    def _release_skill(self, name):
+        """End a workflow: drop its instructions from the conversation."""
+        if self._active_skills.pop(name, None) is None:
+            return False
+        kept = []
+        for message in self.historico:
+            if message.get('_skill_context') and message.get('_skill_name') == name:
+                continue
+            if message.get('role') == 'tool' and self._skill_holder(message, name):
+                result = tool_result.normalize(message['content'])
+                result['data'] = {k: v for k, v in result['data'].items()
+                                  if k not in ('content', 'next_step')} | {'released': True}
+                message['content'] = tool_result.dumps(result)
+            kept.append(message)
+        self.historico[:] = kept
+        return True
+
+    def active_skills(self):
+        return [{'name': name, 'description': item['description']} for name, item in self._active_skills.items()]
+
+    def _refresh_skill_catalog(self, catalog):
+        """Keep one catalog near the system prompt; rewrite it only when the skill files change."""
+        text = ('[Available local skills; descriptions only. Call skills(action="read", name=...) to activate a '
+                'relevant workflow. An active workflow stays active across messages until you call '
+                'skills(action="release", name=...) or the user turns it off. Skills grant no additional permissions.] '
+                + json.dumps(catalog, ensure_ascii=False))
+        current = [m for m in self.historico if m.get('_skill_catalog')]
+        # Leave an unchanged catalog exactly where it is; moving it reorders the merged system prompt.
+        if len(current) == 1 and current[0]['content'] == text:
+            return
+        self.historico[:] = [m for m in self.historico if not m.get('_skill_catalog')]
+        if catalog['skills'] or catalog['errors']:
+            self.historico.insert(1, {'role': 'system', '_skill_catalog': True, 'content': text})
 
     def _prepare_skills(self, texto):
-        """Refresh discovery and remove instructions from the previous turn."""
+        """Refresh discovery and edited workflows, then apply skill commands and mentions."""
         from tools import skills
         # Agents inherit the parent's selected workflows with their context.
         if self._agent_id != 'parent':
             return None
-        self._active_skills = {}
-        self.historico = [m for m in self.historico
-                          if not m.get('_skill_context') and not m.get('_skill_catalog')]
-        for message in self.historico:
-            if message.get('role') == 'tool' and message.get('tool_name') == 'skills':
-                result = tool_result.normalize(message.get('content', ''))
-                if result['ok'] and isinstance(result['data'], dict) and 'content' in result['data']:
-                    result['data'] = {k: v for k, v in result['data'].items() if k != 'content'}
-                    message['content'] = tool_result.dumps(result)
         catalog = skills.catalog()
+        self._refresh_skill_catalog(catalog)
+        for name, item in list(self._active_skills.items()):
+            try:
+                fresh = skills.read(name)
+            except (OSError, UnicodeError, ValueError):
+                self._release_skill(name)
+                continue
+            if fresh['content'] != item['content']:
+                # Edited on disk: replace the old copy with the current file.
+                self._release_skill(name)
+                self._activate_skill(name)
         command = texto.strip().split(None, 2)
         if command and command[0] == '/skills':
+            if len(command) > 1 and command[1] == 'off':
+                names = list(self._active_skills)
+                for name in names:
+                    self._release_skill(name)
+                return ('Skills desativadas: ' + ', '.join(names)) if names else 'Nenhuma skill ativa.'
             lines = [f"/skill {item['name']} — {item['description']}" for item in catalog['skills']]
             lines.extend(f"Error: {item['name']}: {item['error']}" for item in catalog['errors'])
             if catalog['has_more']:
                 lines.append('More skills exist beyond the catalog limit.')
+            if self._active_skills:
+                lines.append('Ativas: ' + ', '.join(self._active_skills) + ' · /skill off nome para desativar.')
             return '\n'.join(lines) or 'No local skills installed.'
         if command and command[0] == '/skill':
             if len(command) < 2:
                 return 'Use /skill nome descreva o pedido. Use /skills to list workflows.'
+            if command[1] == 'off':
+                target = command[2].split()[0] if len(command) > 2 else ''
+                if not target:
+                    return 'Use /skill off nome, ou /skills off para desativar todas.'
+                return f'Skill {target} desativada.' if self._release_skill(target) else f'A skill {target} não está ativa.'
             try:
                 self._activate_skill(command[1])
             except (OSError, UnicodeError, ValueError) as exc:
@@ -404,16 +473,22 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # @skill:name is unambiguous when a tool and workflow share a name.
         mentions = re.findall(r'(?<![\w@./:\\-])@(?:skill:)?([a-z][a-z0-9_-]{0,63})(?![\w-])', mention_text)
         selected = list(dict.fromkeys(name for name in mentions if name in names))
+        if len(selected) > skills.MAX_ACTIVE:
+            return f'Active skills are limited to {skills.MAX_ACTIVE} workflows; mention fewer at once.'
         try:
             for name in selected:
                 self._activate_skill(name)
         except (OSError, UnicodeError, ValueError) as exc:
             return str(exc)
-        if catalog['skills'] or catalog['errors']:
-            self.historico.append({'role': 'system', '_skill_catalog': True,
-                'content': '[Available local skills; descriptions only. Call skills(action="read", name=...) '
-                           'to activate a relevant workflow for this turn. Skills grant no additional permissions.] '
-                           + json.dumps(catalog, ensure_ascii=False)})
+        if not selected and not (command and command[0] == '/skill'):
+            # Skills that opt in with `auto: true` are activated by Verna when their
+            # `when:` phrases match, so a small model does not have to make that call.
+            auto = [item for item in skills.suggest(texto, exclude=set(self._active_skills)) if item['auto']]
+            if auto:
+                try:
+                    self._activate_skill(auto[0]['name'])
+                except (OSError, UnicodeError, ValueError) as exc:
+                    print(f"[skills] Auto-activation of {auto[0]['name']} failed: {exc}")
         return None
 
     def _finalizar_comando(self, texto, resposta, anexos=None):
@@ -1446,10 +1521,25 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     'Execute a necessary tool with its schema, or finish with a plain answer if this regular-chat task is verified.'
                     if already_loaded == names else 'Call the loaded tools using their supplied schemas.')})
         if nome == 'skills' and args.get('action') == 'read':
-            item = self._activate_skill(args.get('name'))
-            return json.dumps({key: value for key, value in item.items() if key != 'content'}
-                              | {'activated': True, 'next_step': 'Follow the skill instructions supplied in system context.'},
-                              ensure_ascii=False)
+            name = args.get('name')
+            already = name in self._active_skills
+            item, evicted = self._activate_skill(name, from_tool=True)
+            data = {key: value for key, value in item.items() if key != 'content'} | {'activated': True}
+            if already:
+                data |= {'already_active': True,
+                         'next_step': 'This workflow is already active in the conversation; keep following it.'}
+            else:
+                # The instructions travel in this result, at the point of activation.
+                data |= {'content': item['content'],
+                         'next_step': 'Follow this workflow now. It stays active across messages; '
+                                      f'call skills(action="release", name="{name}") when it is complete.'}
+            if evicted:
+                data['released_to_fit'] = evicted
+            return json.dumps(data, ensure_ascii=False)
+        if nome == 'skills' and args.get('action') == 'release':
+            name = args.get('name')
+            return json.dumps({'name': name, 'released': self._release_skill(name),
+                               'active': list(self._active_skills)}, ensure_ascii=False)
         from App import file_undo
         with file_undo.capture(nome, args, verify):
             resultado = dispatch(nome, args)

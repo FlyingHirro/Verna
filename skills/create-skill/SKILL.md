@@ -1,5 +1,6 @@
 ---
-description: Author and install a new local Verna skill from a requested reusable workflow.
+description: Use when Hiro asks to create or edit a Verna skill, or to turn a repeated workflow into one: writes and validates skills/<name>/SKILL.md.
+when: create a skill, new skill, make a skill, edit the skill, turn this into a skill, nova skill, criar skill, crie uma skill, criar uma skill, editar skill, transformar em skill
 ---
 # Criar Skill
 
@@ -14,11 +15,15 @@ reads at most 6000 UTF-8 characters per skill; keep the whole file under that.
    kebab-case, unique against existing skills (`file_ops list` on the skills folder).
 2. Inspect one or two existing skills for style before writing: imperative steps,
    concrete constraints tied to real tools, no YAML beyond the description line.
+   The description is how the model decides to activate the skill, so start it with
+   "Use when ..." and name the situation, not the procedure. If an existing skill
+   covers a nearby case, say in both descriptions which one applies when.
 3. Write the file with `file_ops write`:
 
    ```markdown
    ---
-   description: One line saying when to use this procedure.
+   description: Use when <situation>: <what the workflow does>. (One line.)
+   when: phrase one, phrase two, frase em portugues
    ---
    # <Title>
 
@@ -27,11 +32,16 @@ reads at most 6000 UTF-8 characters per skill; keep the whole file under that.
    3. Verification step: how the result is checked before claiming success.
    ```
 
+   `when:` lists comma-separated phrases (English and Portuguese, no accents
+   needed, at most 24) that Verna matches against Hiro's message to suggest the
+   skill. Pick phrases specific to the situation; single common words cause false
+   suggestions. Add `auto: true` only if Hiro asks for the skill to activate itself
+   on a match.
    Rules the loader enforces: first non-empty lines may form a `---` front-matter
    block whose only required key is `description:` (single line, quotes optional);
    everything after the closing `---` is the body injected into context on
    activation; an empty body or missing description falls back to the first
-   heading (so still include both). Do not add YAML dependencies or extra keys.
+   heading (so still include both). Do not add YAML dependencies or keys beyond description, when and auto.
 4. Prefer one skill per folder (`skills/<name>/SKILL.md`) so auxiliary reference
    files can live next to it and be read via the returned directory path.
 5. Verify without reloading anything by hand: run `tools/skills.py catalog()` in a

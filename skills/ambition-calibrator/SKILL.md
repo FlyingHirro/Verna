@@ -1,6 +1,8 @@
-# Ambition Calibrator (Upgraded)
-
-**Description**: Rewrites tasks to be deeper without making them bigger.
+---
+description: Use when Hiro asks for depth or a full outcome (report, audit, analysis, "go deeper") and the task may be under-scoped. Skip quick edits, lookups and "just"/"quick" asks.
+when: go deeper, more depth, in depth, aprofunde, aprofundar, mais profundo, a fundo, audit, auditoria, full report, relatorio completo
+---
+# Ambition Calibrator
 
 When given a task, first determine if it's "under-ambitious" and decide whether to expand it using the three axes of ambition: Altitude, Depth, and Range.
 

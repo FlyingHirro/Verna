@@ -1,5 +1,6 @@
 ---
-description: Close out a project development/building session: log working lessons and Hiro's stated rules into the project-root VERNA.md database, extract decisions as self-contained notes tagged with the document to update, and check whether the project's master instructions/context need updating.
+description: Use when Hiro wraps up a project/dev session: logs lessons and Hiro's rules in the project's VERNA.md and lists pending doc updates. For an everyday chat use conversation-end.
+when: end the session, wrap up the session, close the session, session closure, encerrar sessao, encerrar a sessao, fechar a sessao, fim da sessao
 ---
 # Session Closure
 

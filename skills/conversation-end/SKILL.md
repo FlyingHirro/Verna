@@ -1,5 +1,6 @@
 ---
-description: Close out a day-to-day chat: analyze the whole conversation for durable facts and preferences, then create or update personal memories via the memory tool automatically.
+description: Use when Hiro wraps up an everyday, non-project chat (that's all, bye, tchau): saves durable facts and preferences to memory. For a project/dev session use session-closure.
+when: that's all for today, thats all for today, wrap up the chat, bye for now, goodbye, encerrar conversa, fim da conversa, tchau, ate amanha, por hoje e so
 ---
 # Conversation End
 
@@ -7,7 +8,7 @@ Use this skill at the end of a day-to-day chat — when Hiro signals the convers
 
 ## Procedure
 
-1. **Review the whole chat.** Read back the conversation's progression — not just the last message. Track what was shared, happened, discovered and how the everything evolved. A fact stated early and reinforced later is stronger than a one-off mention.
+1. **Review the whole chat.** Read back the conversation's progression — not just the last message. Track what was shared, happened, discovered and how everything evolved. A fact stated early and reinforced later is stronger than a one-off mention.
 
 2. **Identify memory candidates.** Extract:
    - **Facts about Hiro**
@@ -38,7 +39,7 @@ Use this skill at the end of a day-to-day chat — when Hiro signals the convers
 - Do not expand scope: this is a closure pass. No new tasks, no tool calls unrelated to memory.
 - If nothing durable was said, say so — an empty report is a valid outcome.
 - Always try to keep facts as detailed as possible.
-- If an event happens multiple times, don't use the same memory; create a new one with a numerical indentifier associated to it.
+- If an event happens multiple times, don't use the same memory; create a new one with a numerical identifier associated with it.
 
 ## Verification
 

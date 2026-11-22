@@ -1,5 +1,6 @@
 ---
-description: Check Gmail for unread emails, read and reply to them as requested, then report exactly which actions were performed.
+description: Use when Hiro asks to check, read, triage or answer email or Gmail: lists unread mail, replies only with approval, and reports what was done.
+when: email, emails, e-mail, e-mails, gmail, inbox, caixa de entrada, unread, nao lidos, check mail, check my mail, responder email
 ---
 # Check Mail
 

@@ -1,5 +1,6 @@
 ---
-description: Create, repair or update a reusable Python tool for Verna, with schema validation, persistence and live reload.
+description: Use when Hiro asks for a tool or capability Verna lacks, or a generated tool fails and needs repair: builds a validated Python tool with live reload.
+when: create a tool, new tool, make a tool, fix the tool, generated tool, nova ferramenta, criar ferramenta, crie uma ferramenta, crie uma tool, criar tool, consertar a ferramenta
 ---
 # Criar ou atualizar uma tool
 

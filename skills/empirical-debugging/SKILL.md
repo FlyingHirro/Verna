@@ -1,5 +1,6 @@
 ---
-description: Systematically identify the root cause of coding issues using empirical diagnostics — reproduce, isolate, hypothesize, verify.
+description: Use when Hiro reports a bug, crash, error, flaky or failing test, or wrong output and the cause is unknown: reproduce, isolate, test one hypothesis at a time, verify.
+when: bug, crash, crashes, traceback, stack trace, exception, failing, is failing, getting an error, flaky, regression, doesn't work, broken, falhando, deu erro, dando erro, nao funciona, quebrou, regressao, travando
 ---
 # Debug Root Cause
 

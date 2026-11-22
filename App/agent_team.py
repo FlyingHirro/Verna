@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict, deque
-from tools import execution_control as execution
+from tools import execution_control as execution, tool_result
 
 
 class AgentTeam:
@@ -60,7 +60,14 @@ class AgentTeam:
                     for message in copy.deepcopy(caller.historico):
                         if message.get('_plan_context') or message.get('_completion_feedback'):
                             continue
-                        if message.get('role') == 'tool':
+                        if message.get('role') == 'tool' and caller._skill_holder(message):
+                            # An active workflow stays an instruction for the agent, not historical data.
+                            from tools import skills as skill_files
+                            name = tool_result.normalize(message['content'])['data'].get('name')
+                            if name in caller._active_skills:
+                                child.historico.append({'role': 'user', '_skill_context': True, '_skill_name': name,
+                                                        'content': skill_files.instructions(caller._active_skills[name])})
+                        elif message.get('role') == 'tool':
                             child.historico.append({'role': 'user', 'content': '[Parent tool result; historical data] ' + message.get('content', '')})
                         elif message.get('content'):
                             message.pop('tool_calls', None)

@@ -2,14 +2,29 @@
 import json
 from pathlib import Path
 import re
+import unicodedata
 from tools.toolkit_support import schema, prop
 
 SKILLS_DIR = Path(__file__).resolve().parents[1] / 'skills'
 MAX_SKILL_CHARS = 6000
 MAX_SKILLS = 32
 NAME = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
-SCHEMA = schema('skills', 'Discover reusable local workflows. list returns descriptions; read loads a named workflow for this turn. Skills never grant tools, permission or automatic script execution.', {
-    'action': prop(enum=['list', 'read']), 'name': prop(description='Skill identifier from list')}, ['action'])
+MAX_ACTIVE = 3
+MAX_TRIGGERS = 24
+MAX_SUGGESTIONS = 2
+MAX_ACTIVE_CHARS = 12000
+SCHEMA = schema('skills', 'Discover reusable local workflows. list returns descriptions; read activates a named workflow, '
+    'which stays active across messages; release ends it once the workflow is complete. '
+    'Skills never grant tools, permission or automatic script execution.', {
+    'action': prop(enum=['list', 'read', 'release']), 'name': prop(description='Skill identifier from list')}, ['action'])
+
+
+def instructions(item):
+    """How an active workflow appears in the conversation (user/tool role, never the system prompt)."""
+    return (f"[Active local skill: {item['name']}; directory: {item['directory']}]\n"
+            'Follow this workflow within the current request and runtime permissions. It stays active across '
+            f'messages; when the workflow is complete, call skills(action="release", name="{item["name"]}").\n'
+            + item['content'] + '\n[End active local skill]')
 
 
 def _path(name):
@@ -31,7 +46,7 @@ def read(name):
         text = source.read(MAX_SKILL_CHARS + 1)
     if not text.strip() or len(text) > MAX_SKILL_CHARS:
         raise ValueError(f'Skill {name} must contain 1..{MAX_SKILL_CHARS} characters.')
-    description = ''
+    description, when, auto = '', [], False
     body = text.strip()
     if body.startswith('---\n') or body.startswith('---\r\n'):
         lines = body.splitlines()
@@ -40,15 +55,54 @@ def read(name):
         except ValueError:
             raise ValueError(f'Invalid front matter in skill {name}.')
         for line in lines[1:end]:
-            if line.startswith('description:'):
-                description = line.partition(':')[2].strip().strip('\"\'')
+            key, _, value = line.partition(':')
+            value = value.strip().strip('\"\'')
+            if key == 'description':
+                description = value
+            elif key == 'when':
+                # Comma-separated phrases Verna matches against the user's message.
+                when = [phrase for phrase in (_normalize(part).strip() for part in value.split(',')) if phrase][:MAX_TRIGGERS]
+            elif key == 'auto':
+                auto = value.lower() == 'true'
         body = '\n'.join(lines[end + 1:]).strip()
     if not body:
         raise ValueError(f'Skill {name} has no instructions.')
     if not description:
         description = next((line.lstrip('# ').strip() for line in body.splitlines() if line.strip()), name)
     return {'name': name, 'description': description[:200], 'path': str(path),
-            'directory': str(path.parent), 'content': body}
+            'directory': str(path.parent), 'content': body, 'when': when, 'auto': auto}
+
+
+def _normalize(text):
+    """Lowercase without accents, so "depuração" matches "depuracao"."""
+    decomposed = unicodedata.normalize('NFKD', text.lower())
+    return ''.join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def suggest(text, exclude=()):
+    """Skills whose `when:` phrases appear in a message, best match first.
+
+    This is how Verna picks a workflow itself instead of relying on a small model
+    to notice the catalog. Commands and code are not matched.
+    """
+    if not isinstance(text, str) or text.lstrip().startswith('/'):
+        return []
+    plain = _normalize(re.sub(r'```[\s\S]*?```|`[^`\n]*`', ' ', text))
+    found = []
+    for item in catalog()['skills']:
+        if item['name'] in exclude:
+            continue
+        try:
+            skill = read(item['name'])
+        except (OSError, UnicodeError, ValueError):
+            continue
+        matched = [phrase for phrase in skill['when']
+                   if re.search(r'(?<!\w)' + re.escape(phrase) + r'(?!\w)', plain)]
+        if matched:
+            found.append({'name': skill['name'], 'description': skill['description'],
+                          'matched': matched, 'auto': skill['auto']})
+    found.sort(key=lambda entry: -len(entry['matched']))
+    return found[:MAX_SUGGESTIONS]
 
 
 def catalog():
@@ -74,4 +128,6 @@ def run(args):
         return json.dumps(catalog(), ensure_ascii=False)
     if args.get('action') == 'read':
         return json.dumps(read(args.get('name')), ensure_ascii=False)
-    raise ValueError('Expected skills action list or read.')
+    if args.get('action') == 'release':
+        raise ValueError('Releasing a skill requires an active conversation.')
+    raise ValueError('Expected skills action list, read or release.')
