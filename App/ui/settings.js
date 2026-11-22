@@ -95,7 +95,7 @@
   sync();
   let readingTop = 0;
   function showSettings(open, focus = true) {
-    if (open && matchMedia('(max-width: 600px)').matches && !document.body.classList.contains('sidebar-collapsed')) el('toggleSidebar').click();
+    if (open && window.vernaIsCompact() && !document.body.classList.contains('sidebar-collapsed')) el('toggleSidebar').click();
     if (open) { refreshModels(); window.dispatchEvent(new Event('verna:settings')); }
     if (open && settings.hidden) readingTop = chat.scrollTop;
     settings.hidden = !open;

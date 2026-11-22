@@ -1,7 +1,7 @@
 /* A quiet editorial layer. All palettes and fonts are available offline. */
 :root {
   --font-display: Georgia, "Palatino Linotype", "Book Antiqua", serif;
-  --ui-font-size: 16px;
+  --ui-font-size: 100%;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -141,6 +141,11 @@ summary:focus-visible, [tabindex]:focus-visible { outline-color: var(--accent); 
 ::selection { background: var(--accent-deep); color: var(--text); }
 ::placeholder { color: var(--text-muted); opacity: .8; }
 .shell { grid-template-columns: 16rem minmax(0, 1fr); }
+/* Compact mode (set by appearance.js when the window is under 37.5rem wide,
+   i.e. 600px at 100% text, 900px at 150%): the rail becomes a slide-over panel,
+   as the 600px media rules below do for the default text size. */
+:root[data-compact="true"] .shell { grid-template-columns: minmax(0, 1fr); }
+:root[data-compact="true"] .rail { position: fixed; inset: 4.4rem auto 0 0; width: min(18rem, calc(100vw - 3rem)); z-index: 85; box-shadow: 12px 0 30px #0006; }
 .rail { background: var(--panel); padding: 1.5rem 1rem 1rem; gap: .75rem; border-right: 1px solid var(--border); }
 .brand-name { font-family: var(--font-display); font-size: 1.65rem; font-weight: 400; letter-spacing: -.04em; }
 .brand { padding-bottom: 1rem; }
@@ -359,9 +364,36 @@ select option:checked { background: var(--accent-deep); color: var(--text); }
   select option::checkmark { color: var(--accent); }
 }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
-@media (max-width: 1000px) {
+/* Header and composer adapt to the room they actually have, measured in rem:
+   the thresholds are their content widths, so they hold at every text size
+   (in-app scale, Windows text scaling) and when the context panel is open. */
+/* Wrapping is the last resort; the steps below keep it on one line until then. */
+.chat-header { container: chat-header / inline-size; flex-wrap: wrap; row-gap: .4rem; }
+.composer-wrap { container: composer / inline-size; }
+.header-identity { min-width: 0; }
+.header-identity > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container chat-header (max-width: 46rem) {
   .header-identity { display: none; }
   .chat-header .page-navigation { margin-right: auto; }
+}
+@container chat-header (max-width: 35rem) {
+  .chat-header .has-icon > .icon-label { display: none; }
+  .chat-header .has-icon { min-width: 2.25rem; }
+}
+@container chat-header (max-width: 27rem) {
+  .chat-header button { padding: .35rem .45rem; }
+  .page-navigation { gap: 0; padding: .1rem; }
+}
+@container composer (max-width: 40rem) {
+  .composer { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) repeat(3, 2.75rem); gap: .35rem; align-items: center; }
+  .composer > .tools-menu-wrap { grid-column: 1; grid-row: 1; }
+  #input { grid-column: 2 / -1; grid-row: 1; min-width: 0; }
+  #screenBtn { grid-column: 3; grid-row: 2; margin: 0; }
+  #voiceBtn { grid-column: 4; grid-row: 2; }
+  #sendBtn { grid-column: 5; grid-row: 2; }
+  #permissionSelect { grid-column: 1 / 3; grid-row: 2; max-width: none; justify-self: start; }
+  .composer:has(#autonomoCancelBtn:not([hidden])) #permissionSelect { display: none; }
+  #autonomoCancelBtn { grid-column: 1 / 3; grid-row: 2; }
 }
 @media (max-width: 800px) {
   .shell { grid-template-columns: 13.75rem minmax(0, 1fr); }
@@ -375,22 +407,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 @media (max-width: 600px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .rail { top: 4.4rem; width: min(18rem, calc(100vw - 3rem)); }
-  .chat-header { padding: .6rem .5rem; gap: .2rem; flex-wrap: wrap; }
-  .chat-header button { font-size: .6875rem; padding: .35rem .45rem; }
-  .page-navigation { gap: 0; padding: .1rem; }
-  .chat-header .has-icon > .icon-label { display: none; }
-  .chat-header .has-icon { min-width: 2.25rem; }
+  .chat-header { padding: .6rem .5rem; flex-wrap: wrap; }
+  .chat-header button { font-size: .6875rem; }
   .chat-scroll { padding-inline: 1rem; }
   .composer-wrap { padding: .65rem .75rem 1rem; }
-  .composer { display: grid; grid-template-columns: 2.75rem minmax(0, 1fr) repeat(3, 2.75rem); gap: .35rem; align-items: center; }
-  .composer > .tools-menu-wrap { grid-column: 1; grid-row: 1; }
-  #input { grid-column: 2 / -1; grid-row: 1; min-width: 0; }
-  #screenBtn { grid-column: 3; grid-row: 2; margin: 0; }
-  #voiceBtn { grid-column: 4; grid-row: 2; }
-  #sendBtn { grid-column: 5; grid-row: 2; }
-  #permissionSelect { grid-column: 1 / 3; grid-row: 2; max-width: none; justify-self: start; }
-  .composer:has(#autonomoCancelBtn:not([hidden])) #permissionSelect { display: none; }
-  #autonomoCancelBtn { grid-column: 1 / 3; grid-row: 2; }
   .settings-page { padding: 1.25rem .75rem; }
   .settings-card { padding: 1rem; }
   #workspaceSettings .rail-settings { grid-template-columns: minmax(0, 1fr); }

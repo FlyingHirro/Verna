@@ -1127,6 +1127,40 @@ $$not rendered$$
         self.assertEqual(self.page.locator('#settingsPageTab').get_attribute('aria-pressed'), 'false')
         self.assertEqual(self.errors, [])
 
+    def header_and_composer_fit(self):
+        return self.page.evaluate("""(() => {
+          const header = document.querySelector('.chat-header'), vw = innerWidth;
+          const offscreen = [...header.children, ...document.querySelector('.composer').children]
+            .filter(e => e.offsetParent).some(e => e.getBoundingClientRect().right > vw + 1);
+          const input = document.querySelector('#input').getBoundingClientRect().width;
+          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+          return {overflow: header.scrollWidth > header.clientWidth + 1 || offscreen, inputRem: input / rem};
+        })()""")
+
+    def test_large_scale_keeps_header_and_composer_inside_a_narrow_window(self):
+        self.page.set_viewport_size({'width': 820, 'height': 900})
+        self.page.evaluate("vernaAppearance.set({scale: '120'})")
+        self.page.wait_for_timeout(100)
+        fit = self.header_and_composer_fit()
+        self.assertFalse(fit['overflow'])
+        self.assertGreaterEqual(fit['inputRem'], 12)
+        # Windows text scaling on top of the in-app scale: 200% root text.
+        self.page.set_viewport_size({'width': 1280, 'height': 900})
+        self.page.evaluate("document.documentElement.style.setProperty('--ui-font-size', '200%')")
+        self.page.wait_for_timeout(100)
+        self.assertFalse(self.header_and_composer_fit()['overflow'])
+
+    def test_compact_layout_follows_window_width_in_text_units(self):
+        self.page.set_viewport_size({'width': 700, 'height': 900})
+        self.page.evaluate("vernaAppearance.set({scale: '100'})")
+        self.assertEqual(self.page.evaluate('vernaIsCompact()'), False)
+        self.page.evaluate("vernaAppearance.set({scale: '120'})")
+        self.assertEqual(self.page.evaluate('vernaIsCompact()'), True)
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.querySelector('.rail')).position"), 'fixed')
+        self.page.evaluate("vernaAppearance.set({scale: '100'})")
+        self.page.set_viewport_size({'width': 590, 'height': 900})
+        self.page.wait_for_function('vernaIsCompact()')
+
     def test_appearance_preferences_apply_persist_and_reset_independently(self):
         self.page.locator('#openSettings').click()
         self.page.locator('#themePreference').select_option('sepia')

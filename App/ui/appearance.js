@@ -28,10 +28,22 @@
     root.dataset.colorScheme = ['light', 'sepia', 'aurora', 'rose'].includes(root.dataset.theme) ? 'light' : 'dark';
     root.dataset.font = preferences.font;
     root.style.setProperty('--font-sans', fonts[preferences.font]);
-    root.style.setProperty('--ui-font-size', `${16 * Number(preferences.scale) / 100}px`);
+    // A percentage multiplies the system/WebView text size instead of replacing it,
+    // so Windows text scaling still applies on top of the in-app scale.
+    root.style.setProperty('--ui-font-size', `${Number(preferences.scale)}%`);
     root.style.setProperty('--conversation-width', {focused:'45rem', balanced:'54rem', wide:'68rem'}[preferences.width]);
+    updateCompact();
     window.dispatchEvent(new Event('verna:appearance'));
   }
+  // Compact layout follows the window width in rem, so larger text switches to
+  // the slide-over rail sooner (600px at 100%, 900px at 150%, 1200px at 200%).
+  function updateCompact() {
+    const root = document.documentElement;
+    const rem = parseFloat(getComputedStyle(root).fontSize) || 16;
+    root.dataset.compact = String(innerWidth / rem <= 37.5);
+  }
+  window.vernaIsCompact = () => document.documentElement.dataset.compact === 'true';
+  addEventListener('resize', updateCompact);
   systemTheme.addEventListener('change', () => { if (preferences.theme === 'system') apply(); });
   window.vernaAppearance = {
     get preferences() { return {...preferences}; },

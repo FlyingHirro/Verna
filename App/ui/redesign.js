@@ -9,14 +9,14 @@
     el('toggleSidebar').setAttribute('aria-expanded', String(!collapsed));
     el('navigationRail').inert = collapsed;
   }
-  sidebar(matchMedia('(max-width: 600px)').matches || read('verna.sidebarCollapsed', false));
+  sidebar(window.vernaIsCompact() || read('verna.sidebarCollapsed', false));
   el('toggleSidebar').onclick = () => {
     const collapsed = !document.body.classList.contains('sidebar-collapsed');
     sidebar(collapsed); save('verna.sidebarCollapsed', collapsed);
     window.dispatchEvent(new Event('verna:layout'));
   };
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && matchMedia('(max-width: 600px)').matches && !document.querySelector('dialog[open]')) {
+    if (event.key === 'Escape' && window.vernaIsCompact() && !document.querySelector('dialog[open]')) {
       sidebar(true); el('toggleSidebar').focus();
     }
   });
