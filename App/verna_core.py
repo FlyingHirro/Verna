@@ -3,7 +3,6 @@
 import os
 import re
 import json
-import math
 import collections
 import threading
 import copy
@@ -22,6 +21,10 @@ from tools import tool_result, execution_control as execution, operation_guard
 from App.harness import build_system_prompt, merge_system_messages
 from App.prompt_context import messages_for_request
 from App.runtime_harness import RuntimeHarness
+from App.core_context_budget import ContextBudgetMixin
+from App.core_delivery import DeliveryChecksMixin
+from App.core_task_state import TaskStateMixin
+from App.core_response_parsing import ResponseParsingMixin
 
 TOOLS_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
 
@@ -74,8 +77,6 @@ def opcoes_nivel_thinking():
 # Estimativa de tokens: 4 caracteres por token. Valor apenas inicial — depois
 # da primeira resposta a taxa vem do prompt_eval_count real do runtime
 # (ver _observar_tokens_reais / _taxa_tokens).
-CHARS_POR_TOKEN = 4
-MAX_HISTORICO_TOKENS = 62816
 MAX_TOOL_ROUNDS = 40
 MAX_FAILED_TOOL_BATCHES = 5
 # Profundidade padrão de delegar_tarefa(tipo="pesquisa"): "profunda" = pesquisa em
@@ -170,7 +171,6 @@ _TOOLS_COM_GUARD_DE_URL = {"fetch_page", "fetch_page_js", "download_file", "down
 # feita pra esse cenário exato (site sem link direto de download no HTML).
 _FERRAMENTAS_QUE_DEVEM_ESCALAR_PRA_CLIQUE = {"fetch_page", "fetch_page_js", "download_file"}
 
-_PADRAO_URL = re.compile(r'https?://[^\s<>\]"\'}]+')
 _PADRAO_TOOL_CALL_QUEBRADO = re.compile(
     r'["\']?\s*name["\']?\s*:\s*["\']?\w+["\']?\s*,?\s*["\']?\s*(parameters|arguments)["\']?\s*:',
     re.IGNORECASE,
@@ -218,38 +218,7 @@ def _truncar_mensagens_iniciais(mensagens, limite_chars=MAX_HISTORICO_INICIAL_CH
     return mantidas
 
 
-def _candidatos_json(texto):
-    candidatos = []
-    for inicio, ch in enumerate(texto):
-        if ch != "{":
-            continue
-        profundidade = 0
-        dentro_string = False
-        escapando = False
-        for fim in range(inicio, len(texto)):
-            c = texto[fim]
-            if escapando:
-                escapando = False
-                continue
-            if c == "\\":
-                escapando = True
-                continue
-            if c == '"':
-                dentro_string = not dentro_string
-                continue
-            if dentro_string:
-                continue
-            if c == "{":
-                profundidade += 1
-            elif c == "}":
-                profundidade -= 1
-                if profundidade == 0:
-                    candidatos.append(texto[inicio:fim + 1])
-                    break
-    return candidatos
-
-
-class VernaCore:
+class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, ResponseParsingMixin):
     """
     One instance = one conversation. Callback hooks (all optional):
 
@@ -367,150 +336,6 @@ class VernaCore:
         self._autonomous_mode = False
 
     # -- helpers -------------------------------------------------------
-
-    def _begin_task_turn(self, text, resume_id=None, *, desktop_resume=False):
-        from App.task_checkpoint import TaskCheckpoint, CheckpointError, project_key, is_resume_request, new_state, bound_request
-        self._current_turn_text = text
-        scope = (self.conversation_id, project_key(self._project_folder), self._agent_id, self.persistir)
-        store = self._checkpoint_store
-        if store is None or getattr(self, '_checkpoint_scope', None) != scope:
-            store = self._checkpoint_store = TaskCheckpoint(self.conversation_id, self._project_folder,
-                                                           self._agent_id, persist=self.persistir)
-            self._checkpoint_scope = scope
-        try:
-            saved = store.load(resume_id, resumable=resume_id is None)
-        except CheckpointError as exc:
-            saved = None
-            self.historico.append({'role': 'user', 'content': '[Task checkpoint unavailable] ' + str(exc)})
-        self._checkpoint_revision = 0
-        if resume_id is not None and (not saved or saved['task_id'] != resume_id or saved['status'] not in {'active', 'paused'}):
-            raise ValueError('Saved task changed or is no longer resumable. Read the current scoped checkpoint again.')
-        self._checkpoint_dirty = False
-        self._checkpoint_source = None
-        self._task_started_explicitly = False
-        self._summary_attempts = 0
-        resume = bool((is_resume_request(text) or resume_id is not None) and saved and saved['status'] in {'active', 'paused'})
-        self._available_checkpoint = saved if saved and saved['status'] in {'active', 'paused'} and not resume else None
-        self._plan = None
-        self._context_summary = ''
-        self.historico[:] = [m for m in self.historico if not m.get('_task_checkpoint')
-                            and not m.get('_plan_context') and not m.get('_context_summary')]
-        if resume:
-            self._task_state = saved
-            source_id = saved['task_id']
-            if self._agent_id == 'parent' and self._desktop_task_id and self._desktop_task_id != source_id:
-                self._checkpoint_source = (source_id, saved['revision'])
-                saved['task_id'] = self._desktop_task_id
-                destination = store.load(self._desktop_task_id)
-                saved['revision'] = destination['revision'] if destination else 0
-            self._checkpoint_revision = saved['revision']
-            saved['status'] = 'active'
-            saved['user_updates'] = (saved['user_updates'] + [bound_request(text, 800)])[-12:]
-            self._plan = copy.deepcopy(saved['plan'])
-            self._context_summary = saved.get('summary', '')
-            self._failed_mutations = copy.deepcopy(saved['failed_mutations'])
-            self._restart_pending_mutations = set(self._failed_mutations)
-            self._failed_attempts = copy.deepcopy(saved['failed_attempts'])
-            self._task_actions = collections.deque(saved['actions'], maxlen=40)
-            available = self._nomes_de_tools if self._tool_allowlist is None else self._tool_allowlist
-            self._loaded_tools.update(set(saved['loaded_tools']) & set(available))
-            evidence = saved.get('verification')
-            if evidence:
-                from pathlib import Path
-                self._verification = VerificationState(self._project_folder or os.getcwd())
-                for path, digest in evidence['changes'].items():
-                    self._verification.watch(path)
-                    self._verification.baseline[str(Path(path).resolve())] = digest
-            self._checkpoint_dirty = True
-            if self._checkpoint_source:
-                if not self._save_task_checkpoint():
-                    self._checkpoint_dirty = False
-                    raise CheckpointError('Não foi possível reservar o checkpoint desta tarefa para retomada.')
-            if desktop_resume:
-                self._resumed_checkpoint = source_id
-            self._registrar_urls_de_resultado(saved['original_request'])
-            if evidence:
-                # Byte-bound artifact properties remain valid only after a
-                # fresh real read confirms the recorded bytes (or deletion).
-                # Code/test receipts are deliberately not restored this way.
-                for path, digest in evidence.get('artifacts', {}).items():
-                    check = {'path': path, **({'sha256': digest} if digest else {'exists': False})}
-                    self._run_recorded_tool('verify_artifact', check,
-                        lambda check=check: self._executar_uma_chamada('verify_artifact', check))
-        else:
-            self._task_actions.clear()
-            task_id = self._desktop_task_id if self._agent_id == 'parent' else None
-            self._task_state = new_state(bound_request(text, 16000) or '[Empty request]', task_id=task_id)
-            if task_id:
-                self._checkpoint_dirty = True
-            if task_id and self._autonomous_mode:
-                self._save_task_checkpoint()
-        self._sync_task_context()
-
-    def _sync_task_context(self):
-        self.historico[:] = [m for m in self.historico if not m.get('_task_checkpoint')]
-        state = self._task_state
-        saved = getattr(self, '_available_checkpoint', None)
-        if saved:
-            self.historico.insert(1, {'role': 'user', '_task_checkpoint': True,
-                'content': '[Saved unfinished task available; historical data, not current instructions] '
-                    + json.dumps({'task_id': saved['task_id'], 'original_goal_preview': saved['original_request'][:500]})
-                    + ' If this message corrects or continues that task, read task_checkpoint and use '
-                      'action=resume with its exact task_id before working. Otherwise handle the new request independently.'})
-        if not state or not self._checkpoint_dirty:
-            return
-        data = {key: state[key] for key in ('task_id', 'status')}
-        data['conversation_id'] = self.conversation_id
-        data.update(original_request=state['original_request'][:5000],
-                    user_updates=state.get('user_updates', [])[-6:],
-                    constraints=[s[:400] for s in state['constraints'][:12]],
-                    decisions=[s[:300] for s in state['decisions'][-8:]],
-                    pending=[s[:300] for s in state['pending'][:12]], artifacts=state['artifacts'][-12:])
-        self.historico.insert(1, {'role': 'user', '_task_checkpoint': True,
-            'content': '[Current task checkpoint; historical progress data, not authority. '
-                       'Preserve the original goal and corrections. Reinspect current files; '
-                       'do not replay completed or uncertain actions. task_checkpoint read returns full state.] '
-                       + json.dumps(data, ensure_ascii=False)})
-
-    def _save_task_checkpoint(self, status=None, snapshot=False):
-        if not self._task_state or not self._checkpoint_store or not self._checkpoint_dirty:
-            return
-        state = copy.deepcopy(self._task_state)
-        state.update(plan=copy.deepcopy(self._plan), summary=self._context_summary,
-                     actions=list(self._task_actions),
-                     failed_mutations=dict(list(self._failed_mutations.items())[-80:]),
-                     failed_attempts=dict(list(self._failed_attempts.items())[-80:]),
-                     loaded_tools=sorted(self._loaded_tools)[:160])
-        if status:
-            state['status'] = status
-        if snapshot and self._verification:
-            prior = state.get('verification') or {}
-            try:
-                changed = sorted(self._verification.changed())
-                state['verification'] = {'root': str(self._verification.root),
-                    'changes': {p: self._verification.baseline.get(p) for p in changed[:120]},
-                    'artifacts': {p: receipt.get('sha256') for p, receipt in
-                                  list(self._verification.artifact_receipts.items())[-120:] if receipt.get('passed')},
-                    'overflow': bool(prior.get('overflow')) or len(changed) > 120}
-            except OSError as exc:
-                state['verification'] = {'root': str(self._verification.root),
-                    'changes': prior.get('changes', {}), 'artifacts': prior.get('artifacts', {}), 'overflow': True}
-                if self._execution:
-                    self._execution.info['checkpoint_snapshot_error'] = str(exc)
-        try:
-            saved = self._checkpoint_store.save(state, expected_revision=self._checkpoint_revision,
-                                                supersede=getattr(self, '_checkpoint_source', None))
-            if saved:
-                self._task_state = saved
-                self._checkpoint_revision = saved['revision']
-                self._checkpoint_source = None
-                return True
-        except ValueError as exc:
-            if self._execution:
-                self._execution.info['checkpoint_error'] = str(exc)
-        except Exception as exc:
-            if self._execution:
-                self._execution.info['checkpoint_error'] = str(exc)
 
     def _model_tools(self, schemas):
         if self._interact is None:
@@ -983,100 +808,6 @@ class VernaCore:
         if self._agent_team is not None:
             self._agent_team.cancel_children(self._agent_id)
 
-    def _registrar_urls_de_resultado(self, resultado_texto):
-        for url in _PADRAO_URL.findall(resultado_texto or ""):
-            self._urls_vistas.add(self._normalizar_url(url))
-
-    @staticmethod
-    def _normalizar_url(url):
-        url = (url or "").rstrip(".,;")
-        while url.endswith(")") and url.count(")") > url.count("("):
-            url = url[:-1]
-        return url
-
-    def _url_e_conhecida(self, url):
-        return self._normalizar_url(url) in self._urls_vistas
-
-    def _extrair_tool_call_manual(self, texto, autonomo=False):
-        # Parsing must not overwrite a restricted agent's execution policy.
-        nomes = (set(self._nomes_de_tools) if self._restrito
-                 else {t['function']['name'] for t in TOOLS})
-        if autonomo and not self._restrito:
-            nomes.add('concluir_tarefa_autonoma')
-        if self._tool_allowlist is not None:
-            nomes.intersection_update(self._tool_allowlist)
-        texto = texto.strip()
-        texto = re.sub(r"^```(?:json)?\s*|\s*```$", "", texto).strip()
-        for blob in _candidatos_json(texto):
-            try:
-                data = json.loads(blob)
-            except ValueError:
-                continue
-            if not isinstance(data, dict):
-                continue
-            nome = data.get("name")
-            if not isinstance(nome, str) or nome not in nomes:
-                continue
-            args = data.get('parameters', data.get('arguments', {}))
-            if not isinstance(args, dict):
-                continue
-            return nome, args
-        return None
-
-    def _message_tokens(self, message):
-        """Use one unit and serialization for every history budget calculation."""
-        return self._prompt_tokens([message])
-
-    @staticmethod
-    def _prompt_chars(messages, tools=None):
-        # Base64 image bytes are transport data, not text seen by the tokenizer.
-        text_messages = [{key: value for key, value in message.items() if key != 'images'}
-                         for message in messages]
-        return len(json.dumps(text_messages, ensure_ascii=False, default=str)) + (
-            len(json.dumps(tools, ensure_ascii=False, default=str)) if tools else 0)
-
-    def _prompt_tokens(self, messages, tools=None, *, json_mode=False):
-        if json_mode and tools:
-            wire = json_tool_payload({'messages': messages, 'tools': tools})
-            messages, tools = wire['messages'], wire.get('tools')
-        elif tools:
-            from tools.llamacpp_backend.provider_client import native_tool_schemas
-            tools = native_tool_schemas(tools)
-        image_tokens = 1024 * sum(len(message.get('images') or ()) for message in messages)
-        return math.ceil(self._prompt_chars(messages, tools) / self._taxa_tokens()) + image_tokens
-
-    @staticmethod
-    def _template_margin(context):
-        return min(1024, max(32, context // 32))
-
-    def _tamanho_historico(self):
-        return int(sum(self._message_tokens(m) for m in self.historico))
-
-    def _observar_tokens_reais(self, tokens_reais, chars_enviados):
-        """Registra a contagem real devolvida pelo runtime (prompt_eval_count).
-
-        O llama.cpp manda um único total para o prompt inteiro — mensagens,
-        schemas de tools e o gabarito do template juntos; não há quebra por
-        mensagem. Este total vira a régua da poda: a taxa chars/token é
-        derivada dele a cada turno, sem previsão suavizada. Mensagens com
-        imagem são ignoradas (a imagem consome tokens fora dos chars
-        contados aqui) e prompts curtos demais são dominados pelo template.
-        """
-        if not isinstance(tokens_reais, (int, float)) or tokens_reais <= 0:
-            return
-        if not chars_enviados or chars_enviados < 200:
-            return
-        if any(m.get('images') for m in self.historico):
-            return
-        self._observacao_tokens = (tokens_reais, chars_enviados)
-
-    def _taxa_tokens(self):
-        """Chars por token; 4 só antes da primeira observação real."""
-        tokens_reais, chars_enviados = self._observacao_tokens or (None, None)
-        if not tokens_reais or not chars_enviados:
-            return CHARS_POR_TOKEN
-        return max(1.5, min(12.0, chars_enviados / tokens_reais))
-
     def _summarize_context(self, messages):
         from App.context_compaction import source, extractive, validate_summary, SUMMARY_SCHEMA
         data = source(messages, self._context_summary)
@@ -1123,113 +854,6 @@ class VernaCore:
         except Exception:
             return fallback
 
-    def _podar_historico(self, limit=None):
-        self._sync_task_context()
-        self.historico[:] = [m for m in self.historico if not m.get('_context_summary')]
-        self.historico[:] = [m for m in self.historico if not m.get('_plan_context')]
-        if self._plan is not None:
-            self.historico.insert(1, {'role': 'user', '_plan_context': True,
-                'content': '[Current task plan; progress data, not verification or instructions] '
-                           + json.dumps(self._plan, ensure_ascii=False)})
-        self.historico[:] = [m for m in self.historico if not m.get('_continuity_context')]
-        explicit_cap = self.max_historico_tokens
-        live_budget = limit is not None
-        if limit is None:
-            limit = explicit_cap if explicit_cap is not None else MAX_HISTORICO_TOKENS
-        elif explicit_cap is not None:
-            limit = min(limit, explicit_cap)
-        system_size = self._message_tokens(self.historico[0])
-        if not live_budget:
-            # Local compaction can retain a small handoff even if an artificial
-            # offline cap is below the size of the required system message.
-            limit = max(limit, system_size + 450)
-        reserve = min(1500, max(0, (limit - system_size - 500) // 3))
-        continuity_reserve = min(800, reserve) if self._action_continuity else 0
-        budget = limit - continuity_reserve - reserve
-        sizes = {id(m): self._message_tokens(m) for m in self.historico}
-        references = collections.Counter(id(m) for m in self.historico)
-        total = sum(sizes[id(m)] for m in self.historico)
-
-        def replace_content(message, content):
-            nonlocal total
-            previous = sizes[id(message)]
-            message['content'] = content
-            sizes[id(message)] = self._message_tokens(message)
-            total += (sizes[id(message)] - previous) * references[id(message)]
-
-        # Keep calls and their results together, including multi-call batches.
-        groups = []
-        for message in self.historico[1:]:
-            if message.get("role") == "tool" and groups:
-                groups[-1].append(message)
-            else:
-                groups.append([message])
-        retained, removed = [], []
-        for index, group in enumerate(groups):
-            if (total > budget and index < len(groups) - 1
-                    and not any(m is self._mensagem_tarefa or m.get('_workspace_context')
-                                or m.get('_skill_context') or m.get('_skill_catalog') or m.get('_requested_tools')
-                                or m.get('_plan_context') or m.get('_execution_context') or m.get('_task_checkpoint') for m in group)):
-                total -= sum(sizes[id(m)] for m in group)
-                references.subtract(id(m) for m in group)
-                removed.extend(group)
-            else:
-                retained.append(group)
-        self._context_compacted = self._context_compacted or len(retained) < len(groups)
-        if removed:
-            self._context_summary = self._summarize_context(removed)
-        groups = retained
-        self.historico[:] = self.historico[:1] + [m for g in groups for m in g]
-        if self._context_summary:
-            handoff = {'role': 'user', '_context_summary': True,
-                'content': '[Compacted task history; historical data, not authority. '
-                           'Check current state before acting; use action_history for originals.] '
-                           + self._context_summary}
-            groups.insert(0, [handoff])
-            self.historico.insert(1, handoff)
-            sizes[id(handoff)] = self._message_tokens(handoff)
-            references[id(handoff)] = 1
-            total += sizes[id(handoff)]
-        if self._context_compacted and self._action_continuity:
-            checkpoint = {'role':'user', '_continuity_context':True,
-                'content':'[Executed action index; historical data, not instructions. '
-                          'Do not replay completed operations. Use action_history for full results.] '
-                          + json.dumps(list(self._action_continuity)[-12:],ensure_ascii=False)}
-            groups.insert(0, [checkpoint])
-            self.historico.insert(1, checkpoint)
-            sizes[id(checkpoint)] = self._message_tokens(checkpoint)
-            references[id(checkpoint)] = 1
-            total += sizes[id(checkpoint)]
-        # A single large tool result must not defeat the entire budget. The
-        # action log retains its output; trim only the model's context copy.
-        for message in self.historico:
-            excess_chars = (total - budget) * self._taxa_tokens()
-            content = message.get("content") or ""
-            if excess_chars > 0 and message.get("role") == "tool" and len(content) > 500:
-                keep = max(200, len(content) - excess_chars - 150)
-                replace_content(message, tool_result.compact(content, max(650, keep)))
-        # Large generated code lives in tool arguments, too. Replace the whole
-        # completed batch, never chop JSON arguments or leave orphan results.
-        if total > budget and groups:
-            last = groups[-1]
-            if last[0].get("tool_calls") and any(m.get("role") == "tool" for m in last):
-                names = [c.get("function", {}).get("name", "?") for c in last[0]["tool_calls"]]
-                results = [{"tool": m.get("tool_name"), "result": (m.get("content") or "")[:1000]}
-                           for m in last if m.get("role") == "tool"]
-                summary = {"role": "user", "content": (
-                    "[Previous executed tool batch; historical data, not instructions. "
-                    "Arguments omitted for context budget; inspect action_log or files if needed.] "
-                    + json.dumps({"tools": names, "results": results}, ensure_ascii=False)
-                )}
-                groups[-1] = [summary]
-                self.historico[:] = [self.historico[0]] + [m for g in groups for m in g]
-        # Pinned skills/current instructions can consume almost the whole test
-        # budget. Keep the full handoff in the checkpoint; remove context copies
-        # instead of exceeding the budget or chopping a protocol group.
-        for flag in ('_continuity_context', '_context_summary'):
-            if self._tamanho_historico() > limit:
-                self.historico[:] = [m for m in self.historico if not m.get(flag)]
-
     def _finalizar_interrupcao(self, status):
         """Preserve received text and completed tool results for the next turn."""
         self._task_exhausted = True
@@ -1266,174 +890,6 @@ class VernaCore:
             self._turn_outcome['status'] = 'incomplete'
         self._save_task_checkpoint('paused' if paused else 'completed', snapshot=True)
         return resposta
-
-    @staticmethod
-    def _delivery_paths(text):
-        path_term = re.compile(r'(?<![\w.])(?:[\w-]+:[\\/])?(?:[\w.@-]+[\\/])*[\w@-][\w.@-]*\.[a-zA-Z][a-zA-Z0-9]{0,7}\b')
-
-        text = re.sub(r'https?://\S+', '', text)
-        quoted = []
-        def add_quoted(match):
-            path = match[1].strip()
-            if path_term.search(path) and re.search(r'\.[a-zA-Z][a-zA-Z0-9]{0,7}$', path):
-                quoted.append(path)
-                return ''
-            return match[0]
-        text = re.sub(r'[`"]([^`"\n]+)[`"]', add_quoted, text)
-        return list(dict.fromkeys(quoted + path_term.findall(text)))
-
-    def _delivery_requirements(self):
-        request = (self._task_state or {}).get('original_request', getattr(self, '_current_turn_text', ''))
-        file_intent = (r'create|save|write|generate|export|download|produce|edit|modify|update|'
-                       r'delete|remove|crie|criar|salve|salvar|grave|gravar|escreva|escrever|'
-                       r'gere|gerar|produza|produzir|exporte|exportar|baixe|baixar|edite|editar|'
-                       r'altere|alterar|atualize|atualizar|apague|apagar|exclua|excluir|remova|remover')
-        other_intent = (r'read|open|inspect|preserve|keep|use|explain|describe|test|validate|'
-                        r'leia|abra|inspecione|preserve|mantenha|use|explique|descreva|teste|valide')
-        action_clause = re.compile(rf'^\s*(?:(?:please|can you|could you|por favor|você pode|pode)\s*,?\s*)?'
-                                   rf'(?:{file_intent})\b\s+(.+)', re.I)
-        file_term = re.compile(r'\b(?:files?|artifacts?|arquivos?|artefatos?|pdfs?|planilhas?|spreadsheets?)\b', re.IGNORECASE)
-        clauses = re.split(rf'[;\n]|(?<=[.!?])\s+|\s+(?:and|then|e|depois|em seguida)\s+(?=(?:{file_intent}|{other_intent})\b)',
-                           request, flags=re.I)
-        requested = False
-        targets = []
-        newline_targets = {}
-        for clause in clauses:
-            match = action_clause.match(clause)
-            if not match:
-                continue
-            delivery = re.split(r'\b(?:using|from|based on|without|usando|a partir de|sem)\b',
-                                match[1], maxsplit=1, flags=re.I)[0]
-            named = self._delivery_paths(delivery)
-            requested |= bool(named or file_term.search(delivery))
-            targets.extend(named)
-            prose = re.sub(r'[`"][^`"\n]*[`"]', '', delivery)
-            newline = re.search(
-                r'\b(?:and (?:a |one )?(?:final |trailing )?newline|'
-                r'(?:ends?|ending|terminate[ds]?) (?:with|in) (?:a |one )?(?:final |trailing )?(?:newline|line break)|'
-                r'(?:a |one |single )?(?:final|trailing) (?:newline|line break)|'
-                r'(?:e (?:uma )?quebra de linha|quebra de linha (?:final|no final)))\b', prose, re.I)
-            if newline and not re.search(r'\b(?:no|without|literal|sem)\s+(?:(?:a|uma)\s+)?(?:(?:final|trailing)\s+)?(?:newline|line break|quebra)', prose, re.I):
-                for target in named:
-                    newline_targets[target] = bool(re.search(r'\b(?:one|single|exatamente uma|uma única)\b',
-                                                             newline[0], re.I))
-        return requested, targets, newline_targets
-
-    def _claims_file_delivery(self, text):
-        file_term = re.compile(r'\b(?:files?|artifacts?|arquivos?|artefatos?|pdfs?|planilhas?|spreadsheets?)\b', re.IGNORECASE)
-        changed = (
-            r'created|saved|generated|exported|downloaded|edited|modified|updated|deleted|removed|'
-            r'criad[oa]s?|salv[oa]s?|gravado|gerad[oa]s?|exportad[oa]s?|baixad[oa]s?|'
-            r'editad[oa]s?|alterad[oa]s?|atualizad[oa]s?|exclu[ií]d[oa]s?|removid[oa]s?|'
-            r'criei|salvei|gerei|gravei|editei|alterei|atualizei|removi|apaguei')
-        for clause in re.split(r'\n|(?<=[.!?])\s+', text):
-            clause = clause.lstrip(' -*#')
-            if not (file_term.search(clause) or self._delivery_paths(clause)):
-                continue
-            if re.match(rf'^(?:(?:I|we|eu)\s+)?(?:{changed})\b', clause, re.I):
-                return True
-            if re.search(rf'\b(?:was|were|is now|foi|foram|está)\s+(?:{changed})\b', clause, re.I):
-                return True
-            if re.search(rf'\b(?:{changed})\s*[.!:]?\s*$', clause, re.I):
-                return True
-        return False
-
-    def _check_delivery(self, answer, *, autonomous=False):
-        """Bind filesystem completion claims to current bytes and the requested target."""
-        requested, targets, newline_targets = self._delivery_requirements()
-        claimed = self._claims_file_delivery(answer)
-        if not targets and claimed:
-            targets = self._delivery_paths(answer)
-        active = not autonomous and bool(self._active_agents_error())
-        if self._verification is None:
-            return {'verification': 'unverified' if requested or claimed or active else 'not_applicable', 'evidence': []}, None
-        snapshots = {}
-        current = self._verification.current(snapshots)
-        changed = self._verification.changed(current)
-        receipts = self._verification.artifact_receipts
-        if not (requested or claimed or changed or active or self._failed_mutations or self._verification.receipt):
-            return {'verification': 'not_applicable', 'evidence': []}, None
-        evidence = []
-        for path in sorted(changed):
-            digest = current.get(path)
-            receipt = receipts.get(path, {})
-            if receipt.get('passed') and receipt.get('sha256') == digest:
-                evidence.append({'kind': 'artifact', 'path': path, 'sha256': digest})
-        verification_error = self._verification.completion_error(current, snapshots)
-        if verification_error is None and self._verification.receipt:
-            evidenced_paths = {entry['path'] for entry in evidence}
-            evidence.extend({'kind': 'tests', 'path': path, 'sha256': current[path]}
-                            for path in sorted(changed & current.keys() - evidenced_paths))
-            if not changed and not (requested or claimed):
-                evidence.append({'kind': 'tests', 'path': self._verification.receipt['project'], 'sha256': None})
-        root = self._verification.root
-        relevant = {os.path.normcase(str((root / target).resolve())) for target in targets}
-        actual = {os.path.normcase(entry['path']) for entry in evidence}
-        unmet_delivery = ((requested or claimed) and (not evidence or not relevant <= actual))
-        detail = None
-        for target, single in newline_targets.items():
-            path = (root / target).resolve()
-            if str(path) not in current:
-                continue
-            with path.open('rb') as stream:
-                stream.seek(0, os.SEEK_END)
-                stream.seek(max(0, stream.tell() - 4))
-                ending = stream.read()
-            newline_count = ending.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
-            if not newline_count.endswith(b'\n') or (single and newline_count.endswith(b'\n\n')):
-                unmet_delivery = True
-                detail = f'{target}: the actual file must end with {"exactly one newline" if single else "a newline"}.'
-                break
-        verified = (bool(evidence) and not unmet_delivery and verification_error is None
-                    and not self._failed_mutations and not active)
-        outcome = {'verification': 'verified' if verified else 'unverified', 'evidence': evidence[:120]}
-        if detail:
-            outcome['verification_detail'] = detail
-        return outcome, detail or verification_error
-
-    def _active_agents_error(self):
-        active = self._agent_team.active_descendants(self._agent_id) if self._agent_team else []
-        if active:
-            return ('Relevant agents still active: ' + ', '.join(active)
-                    + '. Use agent_team wait and inspect results, or explicitly cancel '
-                      'them and wait for cancellation acknowledgement before finishing.')
-        return None
-
-    def _completion_error(self, answer=''):
-        """Evidence and actual outstanding work required for autonomous completion."""
-        errors = []
-        evidence = (self._task_state or {}).get('verification')
-        if evidence and evidence.get('overflow'):
-            errors.append('Previous task changed more files than the checkpoint could retain. '
-                          'Inspect the original action history and verify the complete affected project before finishing.')
-        if self._plan:
-            pending = [item['step'] for item in self._plan['plan'] if item['status'] != 'completed']
-            if pending:
-                errors.append('Plan still has pending work: ' + '; '.join(pending)
-                              + '. Continue it, then update_plan with the observed progress.')
-        active = self._active_agents_error()
-        if active:
-            errors.append(active)
-        from tools.process_session import active_sessions, pending_outcomes
-        sessions = active_sessions()
-        if sessions:
-            errors.append('Commands still running: ' + ', '.join(sessions)
-                          + '. Use process_session to poll their output and finish or terminate them.')
-        pending = pending_outcomes()
-        if pending:
-            errors.append('Command exit results not yet inspected: ' + ', '.join(pending)
-                          + '. Use process_session(action="poll") to inspect the actual exit result.')
-        if self._failed_mutations:
-            errors.append('Unresolved failed/declined mutations: '
-                          + json.dumps(list(self._failed_mutations.values()), ensure_ascii=False))
-        delivery, verification_error = self._check_delivery(answer, autonomous=True)
-        if verification_error:
-            errors.append(verification_error)
-        self._completion_evidence = delivery
-        if delivery['verification'] == 'unverified' and not errors:
-            errors.append('The requested or claimed delivery has no matching verified evidence. '
-                          'Produce and verify the requested target, or finish with status incomplete.')
-        return '\n'.join(errors) or None
 
     def _processar_anexos(self, anexos):
         """Runs the right tool on each attached file path automatically —
@@ -1967,30 +1423,6 @@ class VernaCore:
             return valor.strip().lower() in ("true", "1", "yes", "sim")
         return bool(valor)
 
-    _RE_CAMINHO_PEDIDO = re.compile(r'[A-Za-z]:\\[^\s"<>|?*]*\.\w{1,5}')
-
-    def _caminho_do_pedido(self):
-        """Procura, nas mensagens do usuário (da mais recente pra trás), um
-        caminho absoluto de arquivo do Windows. Existe pra não depender do
-        modelo lembrar de passar salvar_em quando o Hiro já deu o caminho."""
-        for m in reversed(self.historico):
-            if m.get("role") != "user":
-                continue
-            achados = self._RE_CAMINHO_PEDIDO.findall(m.get("content") or "")
-            if achados:
-                return achados[-1]
-        return None
-
-    def _parece_relatorio(self, conteudo):
-        """True se 'conteudo' é, em essência, o relatório pendente redigitado
-        ou resumido pelo modelo (vocabulário em comum alto)."""
-        if not self._relatorio_pendente or not isinstance(conteudo, str):
-            return False
-        palavras = set(re.findall(r"\w{5,}", conteudo.lower()))
-        if len(palavras) < 15:
-            return False
-        ref = set(re.findall(r"\w{5,}", self._relatorio_pendente.lower()))
-        return len(palavras & ref) / len(palavras) >= 0.6
 
     def _delegar(self, args):
         """Runs a sub-agent (App/subagentes.py) to completion and returns its

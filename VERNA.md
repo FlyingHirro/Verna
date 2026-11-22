@@ -213,6 +213,7 @@ Keep this guide compact to leave context room for task history and tool results.
 | Concern | Owning source |
 |---|---|
 | Personality/loop/project injection | App/verna_core.py |
+| Core mixins: budget/delivery/task state/parsing | App/core_context_budget.py, core_delivery.py, core_task_state.py, core_response_parsing.py |
 | Prompt/turn/stream | App/harness.py, App/runtime_harness.py |
 | Context/continuity | App/prompt_context.py, App/context_compaction.py, App/task_checkpoint.py |
 | Desktop | App/verna_ui_bridge.py, App/ui_session.py, App/runtime_services.py, App/ui/ |
