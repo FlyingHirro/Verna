@@ -10,7 +10,7 @@ from tools.toolkit_support import DATA_DIR
 from tools.action_log import redact
 
 DB_PATH = DATA_DIR / 'workspace.sqlite3'
-KINDS = {'project', 'task', 'routine', 'summary', 'setting', 'artifact'}
+KINDS = {'project', 'task', 'routine', 'summary', 'setting', 'artifact', 'session'}
 _MIGRATION_LOCK = threading.Lock()
 
 

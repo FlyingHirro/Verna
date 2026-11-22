@@ -315,6 +315,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._agent_team = None
         self._desktop_task_id = None
         self._project_folder = None
+        self._session_folder = None
         self._project_id = None
         self._agent_id = "parent"
         self._agent_depth = 0
@@ -500,6 +501,13 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             conversation_store.adicionar_mensagem(self.conversation_id, 'user', texto, anexos)
         return self._finalizar(resposta)
 
+    def _working_folder(self):
+        return self._project_folder or self._session_folder or os.getcwd()
+
+    def _permission_workspace(self):
+        from App import cli_sessions
+        return self._project_folder or cli_sessions.trusted_folder(self._session_folder)
+
     def _preparar_toolkit(self, texto):
         started = time.perf_counter()
         self._json_tool_mode = False
@@ -576,7 +584,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self.historico[:] = [m for m in self.historico if not m.get('_execution_context')]
         self.historico.insert(1, {'role': 'system', '_execution_context': True,
             'content': 'Current execution environment (runtime facts): ' + json.dumps({
-                'working_directory': str(Path(self._project_folder or os.getcwd()).resolve()),
+                'working_directory': str(Path(self._working_folder()).resolve()),
                 'python_executable': Path(sys.executable).as_posix(),
                 'platform': sys.platform,
                 'completion_mode': ('Autonomous task: finish with concluir_tarefa_autonoma.' if self._autonomous_mode
@@ -1102,7 +1110,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             mutating = bool(required(nome, args if isinstance(args,dict) else {}) & {'write','execute'})
             with self._tool_state_lock:
                 if self._verification is None and mutating:
-                    self._verification = VerificationState(self._project_folder or os.getcwd())
+                    self._verification = VerificationState(self._working_folder())
                 if self._verification is not None and isinstance(args, dict):
                     if mutating:
                         for key in ('path', 'destination', 'cwd', 'output_path', 'blend_file', 'salvar_em'):
@@ -1514,7 +1522,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     f"{nome} without usable content. {proximo_passo}"
                 )
 
-        decision = permissions.decide(nome, args, self._project_folder, self._permission_level,
+        decision = permissions.decide(nome, args, self._permission_workspace(), self._permission_level,
                                       self._permission_grants)
         if decision == permissions.DENY:
             return tool_result.dumps(permissions.denial_message(nome), 'blocked')
@@ -1839,7 +1847,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return self._finalizar_comando(texto, skill_reply, anexos)
         self._begin_task_turn(texto, resume_id, desktop_resume=resume_id is not None)
         if self._verification is None:
-            self._verification = VerificationState(self._project_folder or os.getcwd())
+            self._verification = VerificationState(self._working_folder())
         texto_autonomo = PREFIXO_AUTONOMO + texto
         if pesquisa_profunda:
             texto_autonomo += (
