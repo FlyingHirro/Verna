@@ -128,6 +128,30 @@ class WorkspaceFeatures:
         threading.Thread(target=worker, daemon=True, name='verna-routine-run').start()
         return {'conversation_id': conversation_id}
 
+    def _learn_from_turn(self, conversation_id, text):
+        """If the message looks like a correction, ask (in the background) for a durable lesson."""
+        from App import learning
+        if not learning.looks_like_correction(text):
+            return
+        page = conversation_store.pagina_mensagens(conversation_id, None, 8).get('items', [])
+        users = [i for i, m in enumerate(page) if m['role'] == 'user']
+        if len(users) < 2:
+            return  # a correction needs an earlier answer to correct
+        previous = next((m['content'] for m in reversed(page[:users[-1]]) if m['role'] == 'assistant'), '')
+        if not previous:
+            return
+        def work():
+            try:
+                lesson = learning.extract(previous, text)
+                item = learning.suggest(lesson, text) if lesson else None
+            except Exception as exc:
+                print(f'[learning] {type(exc).__name__}: {exc}')
+                return
+            if item and self._window:
+                payload = json.dumps({'text': item['text'], 'kind': item['kind']})
+                self._window.evaluate_js(f'window.vernaWorkspace && window.vernaWorkspace.lessonSuggested({payload})')
+        threading.Thread(target=work, name='verna-learning', daemon=True).start()
+
     def _trigger_status(self):
         manager = self._event_triggers
         status = {}
@@ -208,6 +232,8 @@ class WorkspaceFeatures:
                 voice_hook = getattr(self, '_voice_turn_finished', None)
                 if voice_hook:
                     voice_hook(conversation_id, answer)
+                if not routine_id and not autonomous:
+                    self._learn_from_turn(conversation_id, text)
                 # Keep a useful extract without pretending it is a model-authored decision list.
                 summary = store.get('summary', conversation_id) or {}
                 summary.update(last_response=str(answer)[:6000], task_id=task_id,
@@ -465,6 +491,18 @@ class WorkspaceFeatures:
                 rows = [dict(row) for row in conn.execute('SELECT key,value,updated FROM memories ORDER BY updated DESC')]
             rows = [r for r in rows if query in (r['key'] + ' ' + r['value']).casefold()]
             return {'items': rows[offset:offset+30], 'total': len(rows)}
+        if action == 'learning_list':
+            from App import learning
+            return learning.listing()
+        if action == 'learning_approve':
+            from App import learning
+            return learning.approve(args['id'], args.get('text'))
+        if action == 'learning_reject':
+            from App import learning
+            return learning.reject(args['id'])
+        if action == 'learning_remove':
+            from App import learning
+            return learning.remove_preference(args['id'])
         if action == 'memory_save':
             return json.loads(memory.run({'action': 'set', 'key': args['key'], 'value': args['value']}))
         if action == 'memory_delete':

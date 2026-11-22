@@ -30,7 +30,13 @@ def build_system_prompt(personality, tools_directory):
             + '\nApplication source, App/ui, tools, skills and VERNA.md may be read and edited '
               'within explicit user requests, subject to tool confirmation. Use absolute paths '
               'when another project is active. Restart after native code changes. '
-              'tools/generated remains managed through the create-tool skill.')
+              'tools/generated remains managed through the create-tool skill.'
+            + _approved_preferences())
+
+
+def _approved_preferences():
+    from App.learning import preferences_block
+    return preferences_block()
 
 
 def merge_system_messages(messages):

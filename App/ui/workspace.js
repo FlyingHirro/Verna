@@ -70,7 +70,7 @@
   }
   async function open(which) {
     view = which; error(); await refresh();
-    const names = {projects: 'Projetos', memories: 'Memórias', tasks: 'Tarefas', routines: 'Rotinas', artifacts: 'Resultados', voice: 'Voz local'};
+    const names = {projects: 'Projetos', memories: 'Memórias', tasks: 'Tarefas', routines: 'Rotinas', artifacts: 'Resultados', voice: 'Voz local', learning: 'Aprendizado'};
     el('workspaceTitle').textContent = names[which];
     if (!panel.open) panel.showModal();
     await renderCurrent();
@@ -85,6 +85,7 @@
     if (view === 'routines') renderRoutines();
     if (view === 'artifacts') renderArtifacts();
     if (view === 'voice') await renderVoice();
+    if (view === 'learning') await renderLearning();
     for (const d of content.querySelectorAll('details')) d.open = opened.has(d.dataset.id);
   }
   function renderProjects() {
@@ -109,6 +110,28 @@
     form.append(button('Escolher referências', async () => { const selected = await window.pywebview.api.escolher_arquivos(); files.value = [...new Set([...files.value.split('\n').filter(Boolean), ...selected])].join('\n'); }));
     formSubmit(form, 'Salvar projeto', async () => { await call('project_save', {id: p.id, name: name.value, folder: folder.value, instructions: instructions.value, files: files.value.split('\n').map(s => s.trim()).filter(Boolean), archived: !!p.archived}); await refresh(); renderProjectsView(); });
     form.append(button('Voltar', renderProjectsView)); content.append(form);
+  }
+  async function renderLearning() {
+    const data = await call('learning_list');
+    content.append(node('p', 'Quando você corrige a Verna, ela sugere o que aprender. Nada vale sem sua aprovação: fatos viram memórias; preferências entram nas instruções dela.', 'workspace-hint'));
+    content.append(node('h3', `Sugestões (${data.pending.length})`));
+    if (!data.pending.length) content.append(node('p', 'Nenhuma sugestão pendente.', 'workspace-hint'));
+    for (const s of data.pending) {
+      const c = card(s.kind === 'fact' ? 'Fato sobre você' : 'Preferência');
+      const form = node('form', null, 'workspace-form');
+      const text = field(form, 'Texto (pode editar antes de aprovar)', 'text', s.text, 'textarea');
+      if (s.reason) form.append(node('p', 'Motivo: ' + s.reason, 'workspace-hint'));
+      form.append(node('p', 'Sua mensagem: ' + s.source, 'workspace-hint'));
+      formSubmit(form, s.kind === 'fact' ? 'Salvar na memória' : 'Aprovar preferência', async () => { await call('learning_approve', {id: s.id, text: text.value}); toast('Aprendido'); await renderCurrent(); });
+      form.append(button('Descartar', async () => { await call('learning_reject', {id: s.id}); await renderCurrent(); }));
+      c.append(form); content.append(c);
+    }
+    content.append(node('h3', `Preferências aprovadas (${data.preferences.length})`));
+    for (const p of data.preferences) {
+      const c = card(p.text);
+      c.append(button('Remover', async () => { await call('learning_remove', {id: p.id}); toast('Preferência removida'); await renderCurrent(); }));
+      content.append(c);
+    }
   }
   async function renderMemories() {
     const search = node('form', null, 'workspace-form'); const query = field(search, 'Buscar memórias', 'query', memoryQuery);
@@ -395,6 +418,13 @@
   el('closePreview').addEventListener('click', () => { el('resultPreview').hidden = true; document.body.classList.remove('preview-open'); });
   window.vernaWorkspace = {call, refresh, copy, speak, stopSpeech, open, receiveFiles, toast, preview,
     get recording() { return recording; },
+    lessonSuggested(payload) {
+      const notice = toast('A Verna sugere aprender: ' + payload.text, {persistent: true});
+      if (!notice.querySelector('.toast-action')) {
+        const action = button('Revisar', async () => { await open('learning'); });
+        action.classList.add('toast-action'); notice.append(action);
+      }
+    },
     routineFinished(payload) {
       window.dispatchEvent(new Event('verna:request-finished'));
       const notice = toast(payload.title, {persistent:true});
