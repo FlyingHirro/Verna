@@ -4,11 +4,11 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "App"))
 
-from cli import args as cli_args
-from cli import install, print_mode
-from cli.session_types import TurnResult
+
+from App.cli import args as cli_args
+from App.cli import install, print_mode
+from App.cli.session_types import TurnResult
 
 
 class FakeSession:

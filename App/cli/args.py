@@ -1,15 +1,9 @@
 """Command-line argument parsing for the `verna` terminal command."""
 import argparse
+
+from tools import permissions
 from dataclasses import dataclass
 from typing import Literal, Optional, Union
-
-
-def _permission_levels():
-    try:
-        import permissions  # type: ignore
-        return tuple(permissions.LEVELS)
-    except Exception:
-        return None
 
 
 @dataclass
@@ -36,10 +30,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-c", "--continue", dest="continue_latest", action="store_true",
                    help="continue the latest conversation")
     p.add_argument("-r", "--resume", nargs="?", const=True, default=None, metavar="ID",
-                   help="resume a conversation (pick one when no id is given)")
+                   help="resume a conversation (pick one when no id is given; a following word is read as the id, so put the prompt first)")
     p.add_argument("--model", default=None)
     p.add_argument("--effort", default=None)
-    p.add_argument("--permission", default=None, choices=_permission_levels())
+    p.add_argument("--permission", default=None, choices=permissions.LEVELS)
     p.add_argument("--auto", dest="autonomous", action="store_true",
                    help="run the given task autonomously")
     p.add_argument("--install-path", dest="install_path", action="store_true",
