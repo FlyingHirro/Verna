@@ -9,7 +9,9 @@ from pathlib import Path
 RUNTIME_DEFAULTS = {'gpu_layers': 'auto', 'threads': 0, 'batch_size': 1024,
                     'ubatch_size': 1024, 'flash_attention': 'auto',
                     'cache_type_k': 'f16', 'cache_type_v': 'f16', 'draft_mode': 'auto',
-                    'inkling2_cpu_non_loop_experts': False}
+                    'inkling2_cpu_non_loop_experts': False,
+                    # Conversation KV snapshots kept on disk (0 disables); see prompt_cache.py.
+                    'prompt_snapshots': 4}
 GENERATION_DEFAULTS = {'temperature': .7, 'top_k': 40, 'top_p': .9, 'min_p': 0.,
                        'repeat_penalty': 1.12, 'repeat_last_n': 128, 'num_predict': 4096,
                        'thinking_budget': -1}
@@ -111,6 +113,8 @@ def validate(config):
             raise ValueError(f'{key} deve ser um inteiro entre {low} e {high}.')
     if r['ubatch_size'] > r['batch_size']:
         raise ValueError('Microbatch não pode ser maior que o batch.')
+    if type(r['prompt_snapshots']) is not int or not 0 <= r['prompt_snapshots'] <= 16:
+        raise ValueError('Snapshots de conversa: use um inteiro entre 0 e 16.')
     if type(r['inkling2_cpu_non_loop_experts']) is not bool:
         raise ValueError('A opção de offload dos especialistas do Inkling 2 deve ser booleana.')
     if r['gpu_layers'] not in ('auto', 'all') and (type(r['gpu_layers']) is not int or not 0 <= r['gpu_layers'] <= 1000):

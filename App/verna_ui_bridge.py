@@ -211,6 +211,7 @@ class Api(WorkspaceFeatures):
             for core in self._cores.values():
                 core._json_tool_mode = core._native_safe_mode = False
                 core._observacao_tokens = None
+            self.aquecer_prefixo_em_segundo_plano()  # Runs once the send lock below is released.
             return {'ok':True,**result,'thinking':opcoes_nivel_thinking()}
         except (OSError,ValueError,RuntimeError) as exc:
             return {'ok':False,'error':str(exc)}
@@ -340,11 +341,32 @@ class Api(WorkspaceFeatures):
         page = conversation_store.pagina_mensagens(conversation_id)
         return {'mensagens': page.pop('items'), 'history_page': page}
 
+    def aquecer_prefixo_em_segundo_plano(self):
+        """Pre-read the shared prompt start so a new chat's first token comes sooner.
+
+        Skips when no model is loaded (models load on demand; never force VRAM
+        use) or when a reply is being generated. Holds the send lock while it
+        runs, so a message sent meanwhile simply waits and then reuses it.
+        """
+        def run():
+            from tools.llamacpp_backend.factory import runtime_loaded
+            # Brief wait: model selection releases this lock right after starting us.
+            if not runtime_loaded() or not self._envio_lock.acquire(timeout=10):
+                return
+            try:
+                VernaCore(None, persistir=False, nivel_thinking=self.nivel_thinking_atual).aquecer_prefixo()
+            except Exception as exc:  # Warm-up is an optimization only.
+                print(f'[prompt warm-up] skipped: {type(exc).__name__}: {exc}')
+            finally:
+                self._envio_lock.release()
+        threading.Thread(target=run, name='verna-prompt-warmup', daemon=True).start()
+
     def nova_conversa(self):
         from App.ui_session import activate
         novo_id = conversation_store.criar_conversa()
         self.conversation_id_ativa = novo_id
         activate(novo_id)
+        self.aquecer_prefixo_em_segundo_plano()
         return {
             "conversas": self.listar_conversas(),
             "ativa_id": novo_id,
@@ -375,6 +397,8 @@ class Api(WorkspaceFeatures):
             raise ValueError('Cancele ou aguarde as tarefas desta conversa antes de excluí-la.')
         conversation_store.excluir_conversa(conversation_id)
         workspace_store.discard_conversation_undo(conversation_id)
+        from tools.llamacpp_backend.prompt_cache import forget_conversation
+        forget_conversation(conversation_id)  # Its KV snapshot holds the conversation's content.
         self._cores.pop(conversation_id, None)
 
         conversas = self.listar_conversas()

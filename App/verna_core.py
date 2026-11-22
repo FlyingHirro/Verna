@@ -588,6 +588,36 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             'options': {**options, 'num_predict': requested, 'num_ctx': context},
         }
 
+    def aquecer_prefixo(self, timeout=300):
+        """Have llama.cpp read the shared prompt start before the first message.
+
+        Builds exactly what a new conversation's first request starts with
+        (system prompt, runtime context, default tools) plus a one-character
+        probe, asks for a single token and discards it. llama-server keeps the
+        prefix, so the next new conversation reuses ~8k tokens instead of
+        reading them while the user waits. Only meaningful on a fresh,
+        non-persistent core; leaves its history as it was.
+        """
+        saved = list(self.historico)
+        probe = {'role': 'user', 'content': '.'}
+        try:
+            if self._preparar_toolkit('.') is not None:
+                return False
+            self.historico.append(probe)
+            self._mensagem_tarefa = probe
+            payload = self._model_payload(NUM_PREDICT_PADRAO)
+            wire = {**payload, 'stream': False,
+                    'messages': merge_system_messages(messages_for_request(payload['messages'], probe)),
+                    'options': {**payload['options'], 'num_predict': 1}}
+            if self._json_tool_mode and wire.get('tools'):
+                wire = json_tool_payload(wire)
+            with inference_client(timeout=timeout) as client:
+                client.chat(**wire)
+            return True
+        finally:
+            self.historico[:] = saved
+            self._mensagem_tarefa = None
+
     def _consultar_modelo_streaming(
         self, payload: dict[str, Any], timeout: int
     ) -> dict[str, Any]:

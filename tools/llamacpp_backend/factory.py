@@ -69,6 +69,18 @@ def supervisor():
         return _manager
 
 
+def runtime_loaded():
+    """Whether a chat server is already running (never starts one)."""
+    with _lock:
+        manager = _manager
+    if manager is None or manager.current is None:
+        return False
+    try:
+        return bool(manager.driver.alive(manager.current))
+    except Exception:
+        return False
+
+
 def create_client(timeout, client_kwargs=None):
     with _lock:
         client = ManagedClient(supervisor(), configuration(), timeout, client_kwargs)

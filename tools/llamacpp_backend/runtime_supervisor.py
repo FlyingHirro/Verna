@@ -25,6 +25,10 @@ def command(config,profile=None):
         # experts can corrupt long-prompt inference in llama.cpp (#32755).
         args += ['--override-tensor', r'blk\.([0-5]|1[8-9]|2[0-3])\.ffn_.*_exps=CPU']
     if runtime['threads']:args+=['--threads',str(runtime['threads'])]
+    if runtime.get('prompt_snapshots'):
+        from .prompt_cache import SNAPSHOT_DIR
+        SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        args+=['--slot-save-path',str(SNAPSHOT_DIR)]
     if config.get('projector'):args+=['--mmproj',config['projector']]
     draft=p.get('runtime_draft',config.get('default_draft',0))
     if type(draft) is not int or draft<0:raise ValueError('Invalid draft count')

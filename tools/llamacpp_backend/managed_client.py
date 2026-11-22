@@ -32,6 +32,7 @@ class ManagedClient:
         kwargs['model']=chat_profile(self.config)['alias'] if self.config.get('profiles') else kwargs['model']
         with self.supervisor.lease(context,draft,self.check) as descriptor:
             self.check()
+            self._swap_prompt_snapshot(descriptor)
             with (self.client_class or LlamaCppClient)(descriptor['url'],descriptor,timeout=self.timeout,**self.client_kwargs) as client:
                 with self.active_lock:self.active=client
                 try:
@@ -43,6 +44,18 @@ class ManagedClient:
                     else:yield client.chat(**kwargs)
                 finally:
                     with self.active_lock:self.active=None
+    def _swap_prompt_snapshot(self,descriptor):
+        """Save the previous conversation's KV and restore this one's (prompt_cache.py)."""
+        if 'runner_pid' not in descriptor or not self.config.get('profiles'):return
+        from tools import execution_control
+        from .prompt_cache import shared, fingerprint
+        # The measuring client wraps each request in its own scope; the turn's
+        # conversation/agent info lives on an ancestor control.
+        control,info=execution_control.current(),None
+        while control is not None and not info:
+            info=getattr(control,'info',None);control=getattr(control,'parent',None)
+        shared(self.config).before_request(descriptor['url'],fingerprint(self.config,descriptor),
+                                           descriptor['runner_pid'],info)
     def chat(self,**kwargs):
         if kwargs.get('stream'):return self._call(kwargs)
         iterator=self._call(kwargs)
