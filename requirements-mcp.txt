@@ -1,0 +1,2 @@
+# Optional MCP client (v1 API; SDK is imported only when connecting).
+mcp>=1.30,<2

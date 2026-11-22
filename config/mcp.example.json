@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "meu-servidor": {
+      "command": "python",
+      "args": ["C:/caminho/servidor_mcp.py"],
+      "enabled": false
+    },
+    "remoto": {
+      "url": "http://localhost:8000/mcp",
+      "headers": {"Authorization": "Bearer ${MCP_TOKEN}"},
+      "enabled": false,
+      "timeout": 60
+    }
+  }
+}
