@@ -1,0 +1,32 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.verna.remote'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.verna.remote'
+        minSdk 26
+        targetSdk 36
+        versionCode 4
+        versionName '2.1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        release { minifyEnabled false }
+    }
+}
+
+def sharedAssets = layout.buildDirectory.dir('generated/sharedAssets')
+tasks.register('copySharedAssets', Sync) {
+    from('../../App/ui/vendor') {
+        exclude '**/*.ttf', '**/*.woff'
+        into 'vendor'
+    }
+    from('../../App/ui/math.js')
+    into sharedAssets
+}
+android.sourceSets.main.assets.srcDir(sharedAssets.get().asFile)
+tasks.named('preBuild').configure { dependsOn 'copySharedAssets' }

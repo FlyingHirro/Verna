@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <meta name="theme-color" content="#141713">
+  <title>Verna Remote</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <button class="icon-button" id="historyButton" aria-label="Abrir conversas" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h8"/></svg></button>
+      <span class="brand">verna<span>·</span></span>
+      <button id="brand" class="pc-status" aria-label="Conexão com o PC" aria-describedby="connectionText" hidden><i id="connectionDot"></i>PC<span class="sr-only" id="connectionText" role="status"></span></button>
+      <button class="icon-button new-button" id="newButton" aria-label="Nova conversa" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M10 14l1-4 7.5-7.5 3 3L14 13z"/></svg></button>
+    </header>
+
+    <section id="pairView" class="view pair-view">
+      <div class="connection-art" aria-hidden="true"><svg viewBox="0 0 48 48"><rect x="5" y="9" width="28" height="20" rx="3"/><path d="M19 29v7m-7 0h12M15 18l4 4 7-7"/><rect x="30" y="21" width="13" height="20" rx="3"/><path d="M36 36h1"/></svg></div>
+      <h1>Conectar ao computador</h1>
+      <p class="intro">Na Verna do PC, abra Configurações → Celular Android e ative o acesso para ver o endereço e a chave.</p>
+      <form id="pairForm">
+        <label for="address">Endereço do computador</label>
+        <input id="address" type="text" inputmode="url" placeholder="IP ou endereço exibido no PC" required autocomplete="off" autocapitalize="none" spellcheck="false">
+        <label for="secret">Chave de acesso</label>
+        <div class="password-field"><input id="secret" type="password" required placeholder="Cole a chave exibida no PC" autocomplete="off" spellcheck="false"><button id="showSecret" type="button" aria-label="Mostrar chave">Ver</button></div>
+        <button class="primary wide" id="connectButton" type="submit">Conectar</button>
+        <button class="text-button wide" id="cancelAddressChange" type="button" hidden>Cancelar troca de endereço</button>
+      </form>
+      <details class="setup-hint"><summary>Conectar de fora de casa</summary><p>Ligue o Tailscale nos dois dispositivos e use o endereço mostrado na Verna. Para HTTP local, use uma rede de confiança.</p></details>
+    </section>
+
+    <section id="chatView" class="view chat-view" hidden>
+      <div class="thread">
+        <div id="messages" class="messages" tabindex="-1">
+          <div id="welcome" class="welcome">
+            <h1>O que vamos fazer?</h1>
+            <div class="suggestions">
+              <button data-prompt="O que você pode fazer no meu computador?"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>Explorar o que a Verna faz no PC</button>
+              <button data-prompt="Me ajude a planejar uma tarefa para hoje."><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="m8 10 1 1 2-2m2 1h3m-8 6h8"/></svg>Planejar uma tarefa</button>
+            </div>
+          </div>
+          <button id="olderButton" class="text-button" hidden>Carregar mensagens anteriores</button>
+          <div id="messageList"></div>
+          <article id="streamMessage" class="message assistant" hidden><p class="message-label">Verna</p><div id="streamText" class="message-content"></div><details id="thoughtBlock" hidden><summary>Pensamento do modelo</summary><pre id="thoughtText"></pre></details></article>
+        </div>
+        <button class="icon-button latest-button" id="latestButton" aria-label="Ir para as mensagens mais recentes" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg></button>
+      </div>
+      <div class="composer-area">
+        <div id="activity" class="activity" role="status" hidden></div>
+        <div id="recordingStatus" class="activity" role="status" hidden></div>
+        <button type="button" id="activeOptions" class="option-summary" aria-haspopup="dialog" aria-controls="toolsSheet" hidden></button>
+        <form id="messageForm" class="composer">
+          <div id="draftFiles" class="draft-files" hidden></div>
+          <div id="mentions" class="mentions" hidden></div>
+          <div class="composer-row">
+            <button class="icon-button" type="button" id="toolsButton" aria-label="Ferramentas da mensagem" aria-haspopup="dialog" aria-controls="toolsSheet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+            <textarea id="prompt" rows="1" maxlength="60000" placeholder="Mensagem à Verna" aria-label="Mensagem para a Verna"></textarea>
+            <button class="icon-button" type="button" id="voiceButton" aria-label="Ditar" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1m-6 7v3"/></svg>
+              <svg class="stop-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>
+            <button class="icon-button send-button" type="submit" id="sendButton" aria-label="Enviar mensagem" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6l6-6 6 6"/></svg></button>
+            <button class="icon-button send-button" type="button" id="stopButton" aria-label="Interromper resposta" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section id="workspaceView" class="view computer-view" hidden>
+      <div class="section-heading"><h1>Workspace</h1><button class="text-button" id="refreshWorkspace">Atualizar</button></div>
+      <nav class="workspace-nav" aria-label="Workspace" id="workspaceNav">
+        <button type="button" data-pane="tasks">Tarefas</button><button type="button" data-pane="projects">Projetos</button><button type="button" data-pane="files">Resultados</button>
+        <button type="button" id="moreWorkspace" aria-haspopup="dialog" aria-controls="workspaceSheet">Mais <span aria-hidden="true">⌄</span></button>
+      </nav>
+      <div id="workspaceContent"></div>
+    </section>
+    <section id="computerView" class="view computer-view" hidden>
+      <h1>Computador</h1>
+      <div class="section-heading"><h2>Modelo local</h2><button class="text-button" id="refreshComputer">Atualizar</button></div>
+      <div class="card" id="modelsList">Carregando biblioteca…</div>
+      <div class="section-heading" id="legacyTasks"><h2>Atividade recente</h2><span id="taskCount" class="badge">0</span></div>
+      <div id="tasksList"></div><div id="pcHealth"></div>
+      <p id="compatibility" class="subtle" hidden>Atualize a Verna no computador para usar anexos, Workspace e alertas.</p>
+      <button class="text-button connection-settings" id="monitorButton" hidden>Acompanhar em segundo plano</button>
+      <button class="text-button connection-settings" id="connectionSettings">Configurar conexão →</button>
+    </section>
+
+    <nav id="bottomNav" aria-label="Navegação" hidden>
+      <button id="chatTab" class="selected" aria-current="page"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 1-8 8H5l-3 3V11a9 9 0 0 1 18 0z"/></svg>Conversa</button>
+      <button id="workspaceTab" hidden><svg viewBox="0 0 24 24"><path d="M3 8h18v12H3zM8 8V4h8v4M3 12h18"/></svg>Workspace</button>
+      <button id="computerTab"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>Computador</button>
+    </nav>
+  </div>
+
+  <dialog id="toolsSheet" class="sheet" aria-labelledby="toolsTitle">
+    <div class="sheet-heading"><h2 id="toolsTitle">Ferramentas</h2><button class="icon-button" type="button" data-close aria-label="Fechar ferramentas" autofocus>×</button></div>
+    <div class="source-tools" id="composeTools" hidden>
+      <button type="button" id="attachButton"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg>Anexar</button>
+      <button type="button" id="pasteButton"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H6a2 2 0 0 0-2 2v13h16V7a2 2 0 0 0-2-2h-3"/><rect x="9" y="3" width="6" height="5" rx="1"/><path d="M8 12h8m-8 4h6"/></svg>Colar</button>
+      <button type="button" id="screenButton"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>Tela do PC</button>
+    </div>
+    <div class="option-list">
+      <button type="button" class="option-row" id="modeButton" aria-pressed="false"><span>Modo autônomo</span><span class="switch" aria-hidden="true"></span></button>
+      <button type="button" class="option-row" id="deepButton" aria-pressed="false" hidden><span>Pesquisa profunda</span><span class="switch" aria-hidden="true"></span></button>
+      <label class="option-row" id="thinkingRow" hidden><span>Pensamento</span><select id="thinking" aria-label="Pensamento do modelo"><option value="">Padrão do PC</option></select></label>
+    </div>
+  </dialog>
+  <dialog id="actionSheet" class="sheet" aria-labelledby="actionTitle"><div class="sheet-heading"><h2 id="actionTitle"></h2><button class="icon-button" type="button" data-close aria-label="Fechar ações" autofocus>×</button></div><div id="actionList" class="action-list"></div></dialog>
+  <dialog id="workspaceSheet" class="sheet" aria-labelledby="workspaceTitle">
+    <div class="sheet-heading"><h2 id="workspaceTitle">Mais no Workspace</h2><button class="icon-button" type="button" data-close aria-label="Fechar opções do Workspace" autofocus>×</button></div>
+    <div class="action-list">
+      <button type="button" data-pane="inbox" data-short="Entrada">Caixa de entrada</button>
+      <button type="button" data-pane="reminders">Lembretes</button>
+      <button type="button" data-pane="routines">Rotinas</button>
+      <button type="button" data-pane="memory">Memórias</button>
+    </div>
+  </dialog>
+  <dialog id="historySheet" class="sheet" aria-labelledby="historyTitle"><div class="sheet-heading"><h2 id="historyTitle">Suas conversas</h2><button class="icon-button" id="closeHistory" aria-label="Fechar conversas" autofocus>×</button></div><input id="historySearch" type="search" placeholder="Buscar conversa" aria-label="Buscar conversa"><div class="history-filters" id="historyTools" hidden><select id="historyProject" aria-label="Projeto"></select><label><input type="checkbox" id="searchMessages"> Buscar nas mensagens</label></div><button class="text-button new-history" id="newInHistory">+ Nova conversa</button><div id="conversationsList"></div></dialog>
+  <dialog id="connectionSheet" class="sheet"><div class="sheet-heading"><h2>Conexão com o PC</h2><button class="icon-button" id="closeConnection" aria-label="Fechar conexão">×</button></div><p id="savedAddress"></p><p>O computador deve estar ligado e com a Verna aberta. Para acessar de fora de casa, conecte o Tailscale nos dois dispositivos.</p><button class="primary wide" id="reconnectButton">Reconectar</button><button class="wide" id="changeAddress">Trocar endereço</button><button class="danger wide" id="forgetButton">Desconectar e esquecer chave</button></dialog>
+  <dialog id="approvalSheet" class="sheet"><div class="sheet-heading"><h2 id="approvalTitle">Verna precisa de você</h2></div><p id="approvalQuestion"></p><pre id="approvalDetail"></pre><div id="approvalOptions"></div><form id="customAnswerForm" hidden><label for="customAnswer">Sua resposta</label><input id="customAnswer" maxlength="10000"><button class="primary wide">Responder</button></form><div class="approval-actions"><button class="danger" id="approvalNo">Cancelar</button><button class="primary" id="approvalYes">Permitir execução</button></div></dialog>
+  <div id="notice" class="notice" role="alert" hidden></div>
+  <dialog id="detailSheet" class="sheet"><div class="sheet-heading"><h2 id="detailTitle"></h2><button class="icon-button" id="closeDetail" aria-label="Fechar">×</button></div><div id="detailContent"></div></dialog>
+  <script src="vendor/marked.js"></script>
+  <script src="vendor/purify.js"></script>
+  <script src="vendor/highlight.js"></script>
+  <script src="vendor/katex/katex.min.js"></script>
+  <script src="math.js"></script>
+  <script src="workspace.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
