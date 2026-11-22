@@ -5,6 +5,17 @@
 .runtime-card #runtimeModel { font-size: var(--text-xs); margin-top: .5rem; }
 .runtime-state { flex-shrink: 0; border: 1px solid var(--border-strong); border-radius: .4rem; color: var(--text-muted); font-size: var(--text-xs); padding: .35rem .5rem; }
 .runtime-hardware { color: var(--text-muted); font-size: var(--text-xs); padding-bottom: 1.1rem; }
+.runtime-launch { border: 1px solid var(--border-strong); border-radius: .5rem; padding: .75rem 1rem; margin-bottom: 1.1rem; font-size: var(--text-xs); }
+.runtime-launch > summary { cursor: pointer; font-weight: 500; font-size: var(--text-sm); }
+.runtime-launch-note { color: var(--text-muted); margin: .4rem 0 .6rem; }
+.runtime-launch-list { display: grid; grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr); gap: .35rem 1rem; margin: 0; }
+.runtime-launch-list dt { color: var(--text-muted); }
+.runtime-launch-list dd { margin: 0; overflow-wrap: anywhere; }
+.runtime-launch-list dd[data-off] { color: var(--warning); }
+.runtime-launch-command { margin-top: .7rem; }
+.runtime-launch-command summary { cursor: pointer; color: var(--text-muted); }
+.runtime-launch-command pre { margin: .4rem 0 0; padding: .75rem; background: var(--code-bg); border-radius: .35rem; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow-y: auto; }
+.runtime-launch-command code { font-size: var(--text-xs); }
 .runtime-tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--border-strong); margin-inline: -1.25rem; padding-inline: 1.25rem; }
 .runtime-tabs button { background: transparent; color: var(--text-muted); border: 0; border-bottom: 2px solid transparent; padding: .7rem .8rem; font: inherit; font-size: var(--text-xs); cursor: pointer; }
 .runtime-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); }

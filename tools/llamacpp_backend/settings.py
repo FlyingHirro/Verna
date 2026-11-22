@@ -15,8 +15,8 @@ RUNTIME_DEFAULTS = {'gpu_layers': 'auto', 'threads': 0, 'batch_size': 1024,
 GENERATION_DEFAULTS = {'temperature': .7, 'top_k': 40, 'top_p': .9, 'min_p': 0.,
                        'repeat_penalty': 1.12, 'repeat_last_n': 128, 'num_predict': 4096,
                        'thinking_budget': -1}
-MODEL_FIELDS = ('default_context', 'default_draft', 'runtime', 'generation', 'projector',
-                'projector_sha256', 'draft', 'draft_sha256')
+# Files that only work with the GGUF they were built for; they follow the model, not the settings.
+COMPANION_FIELDS = ('projector', 'projector_sha256', 'draft', 'draft_sha256')
 
 
 def chat_profile(config):
@@ -26,7 +26,24 @@ def chat_profile(config):
 
 
 def context_window(config):
+    # One context setting for every model; a model trained on less uses its own limit.
     return min(config.get('default_context', 32768), chat_profile(config).get('context', 1048576))
+
+
+def draft_status(config):
+    """Draft tokens this model will actually use, and why they are off when they are."""
+    tokens = config.get('default_draft', 0)
+    if not tokens or not chat_profile(config).get('model'):
+        return 0, None
+    try:
+        draft_mode(config, tokens)
+    except ValueError as exc:
+        return 0, str(exc)
+    return tokens, None
+
+
+def effective_draft(config):
+    return draft_status(config)[0]
 
 
 def config_path(root):
@@ -50,7 +67,9 @@ def migrate(config):
     result['schema_version'] = 2
     result['profiles'] = {'chat': copy.deepcopy(chat_profile(config))}
     for key in ('production_switched', 'native_validation_complete', 'feature_smoke_verified',
-                'production_approved', 'standalone'):
+                'production_approved', 'standalone',
+                # Settings used to be stored per model; the active set is now the universal one.
+                'model_settings'):
         result.pop(key, None)
     for key in ('selected', 'path', 'experimental'):
         result['profiles']['chat'].pop(key, None)
@@ -104,9 +123,8 @@ def validate(config):
         if type(config.get(key)) is not int or not 1024 <= config[key] <= 65535:
             raise ValueError('Porta do llama.cpp deve estar entre 1024 e 65535.')
     context = config.get('default_context')
-    maximum = min(chat_profile(config).get('context', 1048576), 1048576)
-    if type(context) is not int or not 512 <= context <= maximum:
-        raise ValueError(f'Contexto deve estar entre 512 e {maximum} tokens para este modelo.')
+    if type(context) is not int or not 512 <= context <= 1048576:
+        raise ValueError('Contexto deve estar entre 512 e 1048576 tokens.')
     r = {**RUNTIME_DEFAULTS, **config.get('runtime', {})}
     for key, low, high in [('threads', 0, 1024), ('batch_size', 32, 8192), ('ubatch_size', 32, 8192)]:
         if type(r[key]) is not int or not low <= r[key] <= high:
@@ -119,9 +137,9 @@ def validate(config):
         raise ValueError('A opção de offload dos especialistas do Inkling 2 deve ser booleana.')
     if r['gpu_layers'] not in ('auto', 'all') and (type(r['gpu_layers']) is not int or not 0 <= r['gpu_layers'] <= 1000):
         raise ValueError('Camadas na GPU: use auto, all ou um inteiro entre 0 e 1000.')
-    if r['inkling2_cpu_non_loop_experts'] and (
-        chat_profile(config).get('architecture') != 'inkling2_loop'
-        or (r['gpu_layers'] != 'all' and (type(r['gpu_layers']) is not int or r['gpu_layers'] < 48))
+    # Universal setting: ignored by other architectures, checked only where it applies.
+    if r['inkling2_cpu_non_loop_experts'] and chat_profile(config).get('architecture') == 'inkling2_loop' and (
+        r['gpu_layers'] != 'all' and (type(r['gpu_layers']) is not int or r['gpu_layers'] < 48)
     ):
         raise ValueError('O offload dos especialistas requer Inkling 2 com todas as camadas repetidas na GPU.')
     if r['flash_attention'] not in ('auto', 'on', 'off'):
@@ -134,8 +152,6 @@ def validate(config):
     tokens = config.get('default_draft', 0)
     if type(tokens) is not int or not 0 <= tokens <= 16:
         raise ValueError('Tokens de draft devem ser um inteiro entre 0 e 16.')
-    if chat_profile(config).get('model'):
-        draft_mode(config)
     embedding = config.get('embedding')
     if embedding:
         if type(embedding.get('port')) is not int or not 1024 <= embedding['port'] <= 65535 or embedding['port'] == config['port']:
@@ -153,24 +169,3 @@ def validate(config):
         if key in ('top_k', 'repeat_last_n', 'num_predict') and type(value) is not int:
             raise ValueError(f'{key} deve ser inteiro.')
     return config
-
-
-def remember_model(config):
-    path = chat_profile(config).get('model')
-    if path:
-        config.setdefault('model_settings', {})[str(Path(path).resolve())] = {
-            **{key: copy.deepcopy(config[key]) for key in MODEL_FIELDS if key in config},
-            '_model_sha256': chat_profile(config).get('model_sha256')}
-
-
-def restore_model(config, profile):
-    saved = config.get('model_settings', {}).get(str(Path(profile['model']).resolve()))
-    if saved and saved.get('_model_sha256') != profile.get('model_sha256'):
-        saved = None
-    for key in MODEL_FIELDS:
-        config.pop(key, None)
-    config.update(default_context=min(profile['context'], 32768), default_draft=0,
-                  runtime=copy.deepcopy(RUNTIME_DEFAULTS), generation=copy.deepcopy(GENERATION_DEFAULTS))
-    if saved:
-        config.update({key:copy.deepcopy(saved[key]) for key in MODEL_FIELDS if key in saved})
-    return bool(saved)

@@ -21,6 +21,11 @@ def configuration(root):
         'thinking_values':[False,'low','medium'],'thinking_default':'medium'}}})
 
 
+def factory_profile(config,path):
+    from tools.llamacpp_backend.model_library import profile
+    return profile({**config,'profiles':{}},path)
+
+
 class SettingsTests(unittest.TestCase):
     def test_first_configuration_can_select_directory_runtime_and_model_through_bridge(self):
         from App.verna_ui_bridge import Api
@@ -80,7 +85,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_invalid_numbers_and_runtime_combinations_are_rejected_before_loading(self):
         c=configuration(Path('.'))
-        for key,value in [('default_draft',True),('default_draft',17),('default_context',32769)]:
+        for key,value in [('default_draft',True),('default_draft',17),('default_context',1048577),('default_context',511)]:
             invalid=copy.deepcopy(c);invalid[key]=value
             with self.subTest(key=key,value=value),self.assertRaises(ValueError):settings.validate(invalid)
         for key,value in [('ubatch_size',2048),('gpu_layers',-1),('flash_attention','yes')]:
@@ -123,31 +128,49 @@ class SettingsTests(unittest.TestCase):
                 factory.update_settings({'draft_tokens':4,'generation':{'temperature':.4}})
                 self.assertEqual(factory.configuration()['default_draft'],4)
                 self.assertEqual(factory.configuration()['generation']['temperature'],.4)
-                self.assertIn(str((root/'qwen.gguf').resolve()),factory.configuration()['model_settings'])
+                self.assertNotIn('model_settings',factory.configuration())
 
-    def test_per_model_settings_restore_context_draft_and_companions(self):
-        c=configuration(Path('.'));c['draft']='helper.gguf';settings.remember_model(c)
-        old=copy.deepcopy(c['profiles']['chat'])
-        other={**old,'model':'other.gguf','context':131072}
-        c['profiles']={'chat':other}
-        self.assertFalse(settings.restore_model(c,other))
-        self.assertEqual(c['default_context'],32768)
-        self.assertEqual(c['default_draft'],0)
-        self.assertNotIn('draft',c)
-        c['profiles']={'chat':old}
-        self.assertTrue(settings.restore_model(c,old))
-        self.assertEqual((c['default_context'],c['default_draft'],c['draft']),(8192,2,'helper.gguf'))
+    def test_settings_are_universal_and_only_companion_files_follow_the_model(self):
+        from tests.test_model_library import gguf
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);(root/'a').mkdir();(root/'b').mkdir()
+            first,second=root/'a'/'first.gguf',root/'b'/'second.gguf'
+            gguf(first);gguf(second)
+            (root/'b'/'mmproj-second.gguf').write_bytes(b'projector')
+            c=configuration(root);c['models_directory']=str(root)
+            c['profiles']={'chat':{**factory_profile(c,first)}}
+            c.update(default_context=65536,draft=str(root/'a'/'helper.gguf'),draft_sha256='x',projector='old.gguf',projector_sha256='y')
+            c['runtime']['batch_size']=2048;c['generation']['temperature']=.3
+            c['model_settings']={'stale':{}}
+            target=root/'settings.json'
+            good=Mock();good.lease.return_value=contextlib.nullcontext({})
+            with patch.object(factory,'_config',c),patch.object(factory,'_clients',[]),patch.object(factory,'_manager',None),                  patch.object(factory,'_embedding_manager',None),patch.object(factory,'configuration_path',return_value=target),                  patch.object(factory,'_new_manager',return_value=good):
+                factory.select_model(str(second))
+                saved=factory.configuration()
+            self.assertEqual((saved['default_context'],saved['runtime']['batch_size'],saved['generation']['temperature']),(65536,2048,.3))
+            self.assertNotIn('draft',saved);self.assertNotIn('model_settings',saved)
+            self.assertEqual(Path(saved['projector']).name,'mmproj-second.gguf')
+            # The fixture model is trained on 8192 tokens: the universal 65536 is kept but runs at 8192.
+            self.assertEqual(settings.context_window(saved),8192)
+            good.lease.assert_called_with(8192,0)
+
+    def test_draft_setting_is_kept_but_inactive_on_models_that_cannot_use_it(self):
+        c=configuration(Path('.'))
+        self.assertEqual(settings.draft_status(c),(2,None))
+        c['profiles']['chat']['mtp_layers']=0
+        tokens,reason=settings.draft_status(c)
+        self.assertEqual(tokens,0);self.assertIn('MTP',reason)
+        self.assertEqual(settings.validate(c)['default_draft'],2)
+
+    def test_inkling_expert_offload_is_ignored_on_other_architectures(self):
+        c=configuration(Path('.'));c['runtime'].update(inkling2_cpu_non_loop_experts=True,gpu_layers='auto')
+        settings.validate(c)
+        self.assertNotIn('--override-tensor',command(c))
 
     def test_model_changes_are_blocked_while_a_client_is_open(self):
         client=Mock(cancelled=threading.Event())
         with patch.object(factory,'_clients',[client]):
             with self.assertRaisesRegex(RuntimeError,'Aguarde'):factory.unload_model()
-
-    def test_replacing_weights_at_the_same_path_does_not_reuse_stale_draft_settings(self):
-        c=configuration(Path('.'));c['profiles']['chat']['model_sha256']='old';settings.remember_model(c)
-        replacement={**c['profiles']['chat'],'model_sha256':'new','mtp_layers':0}
-        self.assertFalse(settings.restore_model(c,replacement))
-        self.assertEqual(c['default_draft'],0)
 
     def test_missing_selected_gguf_does_not_disable_the_settings_or_library(self):
         with tempfile.TemporaryDirectory() as d:

@@ -107,7 +107,7 @@ def metadata(model=None):
     return {'thinking_values': profile.get('thinking_values', [False]),
             'thinking_default': profile.get('thinking_default', False),
             'context': context, 'provider': 'llamacpp',
-            'draft_tokens': config.get('default_draft', 0),
+            'draft_tokens': settings.effective_draft(config),
             'model': profile.get('alias', ''), 'model_path': profile.get('model'), 'transport': transport(config),
             'generation': {**settings.GENERATION_DEFAULTS, **config.get('generation', {})}}
 
@@ -137,9 +137,8 @@ def _commit(candidate):
         _manager = None
     manager = _new_manager(candidate)
     try:
-        with manager.lease(candidate['default_context'], candidate.get('default_draft', 0)):
+        with manager.lease(settings.context_window(candidate), settings.effective_draft(candidate)):
             pass
-        settings.remember_model(candidate)
         candidate.pop('model_metadata_error',None)
         settings.save(configuration_path(), candidate)
     except BaseException:
@@ -163,24 +162,24 @@ def select_model(path):
         selected = profile(candidate, path)
         previous = settings.chat_profile(original)
         if previous.get('model') and selected['model'] == str(Path(previous['model']).resolve()) and selected['model_sha256'] == previous.get('model_sha256'):
-            with supervisor().lease(settings.context_window(original), original.get('default_draft', 0)):
+            with supervisor().lease(settings.context_window(original), settings.effective_draft(original)):
                 pass
             return metadata()
-        settings.remember_model(candidate)
         candidate['profiles'] = {'chat': selected}
-        restored = settings.restore_model(candidate, selected) if previous.get('model') else False
-        candidate['default_context'] = min(candidate['default_context'], selected['context'])
-        if not restored:
-            model = Path(path)
-            companions = [model.with_name(model.stem + '-mmproj.gguf')]
-            # Prefer exact pairing; never guess between multiple projectors.
-            siblings = list(model.parent.glob('*mmproj*.gguf'))
-            if len(siblings) == 1:
-                companions += siblings
-            companion = next((p for p in companions if p.is_file()), None)
-            if companion and not candidate.get('projector'):
-                candidate['projector'] = str(companion.resolve())
-                candidate['projector_sha256'] = settings.file_hash(companion)
+        # Runtime, generation, context and draft settings are universal and carry over.
+        # Projector and draft GGUFs only fit the model they were made for, so they follow it.
+        for key in settings.COMPANION_FIELDS:
+            candidate.pop(key, None)
+        model = Path(path)
+        companions = [model.with_name(model.stem + '-mmproj.gguf')]
+        # Prefer exact pairing; never guess between multiple projectors.
+        siblings = list(model.parent.glob('*mmproj*.gguf'))
+        if len(siblings) == 1:
+            companions += siblings
+        companion = next((p for p in companions if p.is_file()), None)
+        if companion:
+            candidate['projector'] = str(companion.resolve())
+            candidate['projector_sha256'] = settings.file_hash(companion)
         return _commit(candidate)
 
 
@@ -204,7 +203,39 @@ def runtime_settings():
                 'embedding_context': config.get('embedding',{}).get('context',2048),
                 'embedding_port': config.get('embedding',{}).get('port',18548),
                 'port': config['port'], 'config_path': str(configuration_path()),
-                'loaded': loaded, 'last_error': (manager.fault if manager else None) or config.get('model_metadata_error')}
+                'loaded': loaded, 'last_error': (manager.fault if manager else None) or config.get('model_metadata_error'),
+                'launch': _launch_plan(config)}
+
+
+def _launch_plan(config):
+    """What the next llama-server start will use for the selected model, from saved settings."""
+    from .runtime_supervisor import command
+    profile = settings.chat_profile(config)
+    if not profile.get('model'):
+        return None
+    runtime = {**settings.RUNTIME_DEFAULTS, **config.get('runtime', {})}
+    context = settings.context_window(config)
+    draft, draft_off = settings.draft_status(config)
+    plan = {'model': profile['model'], 'projector': config.get('projector') or None,
+            'context': context, 'context_requested': config.get('default_context', 32768),
+            'context_limited': context < config.get('default_context', 32768),
+            'draft': draft, 'draft_requested': config.get('default_draft', 0), 'draft_off_reason': draft_off,
+            'draft_mode': settings.draft_mode(config, draft) if draft else None,
+            'draft_model': config.get('draft') or None,
+            'gpu_layers': runtime['gpu_layers'], 'threads': runtime['threads'],
+            'batch_size': runtime['batch_size'], 'ubatch_size': runtime['ubatch_size'],
+            'flash_attention': runtime['flash_attention'],
+            'cache_type_k': runtime['cache_type_k'], 'cache_type_v': runtime['cache_type_v'],
+            'inkling2_experts_on_cpu': bool(runtime['inkling2_cpu_non_loop_experts'] and profile.get('architecture') == 'inkling2_loop'),
+            'command': None}
+    if config.get('executable'):
+        configured = copy.deepcopy(config)
+        settings.chat_profile(configured).update(runtime_context=context, runtime_draft=draft)
+        try:
+            plan['command'] = command(configured)
+        except (KeyError, ValueError) as exc:
+            plan['command_error'] = str(exc)
+    return plan
 
 
 def update_settings(changes):

@@ -194,9 +194,12 @@
       el('runtimeModel').textContent = data.model || 'Nenhum modelo selecionado';
       el('runtimeLoadState').textContent = data.loaded ? 'Carregado' : data.model_path ? 'Sob demanda' : 'Primeira configuração';
       el('runtimeHardware').textContent = (layers > 0 ? number.format(layers) + ' camadas + saída · ' : '') + number.format(cpuThreads) + ' threads de CPU';
-      el('runtimeContext').value = data.context; el('runtimeContext').max = Math.min(1048576, data.max_context);
-      el('runtimeContextLimit').textContent = data.model_path ? 'Modelo suporta até ' + number.format(data.max_context) + ' tokens' : 'O limite será ajustado ao carregar o primeiro GGUF.';
-      el('runtimeDraft').value = data.draft_tokens;
+      // The saved value is universal; a model trained on less runs at its own limit (shown in the launch summary).
+      el('runtimeContext').value = data.launch?.context_requested ?? data.context; el('runtimeContext').max = 1048576;
+      // The track spans this model's range; typing a larger value still saves it for bigger models.
+      sliders.get('runtimeContext').maximum = data.model_path ? Math.min(1048576, data.max_context) : undefined;
+      el('runtimeContextLimit').textContent = data.model_path ? 'Este modelo suporta até ' + number.format(data.max_context) + ' tokens; valores maiores usam esse limite.' : 'Vale para todos os modelos; cada um usa no máximo o próprio limite.';
+      el('runtimeDraft').value = data.launch?.draft_requested ?? data.draft_tokens;
       el('runtimeDraftHint').textContent = data.mtp_layers ? 'MTP integrado detectado: ' + data.mtp_layers + ' camada(s). Não exige arquivo draft separado.' : 'Sem MTP integrado. Selecione um modelo auxiliar compatível para usar draft.';
       for (const [key, id] of Object.entries(runtime)) if (key !== 'gpu_layers') el(id).value = data.runtime[key];
       const gpu = data.runtime.gpu_layers;
@@ -215,10 +218,39 @@
       for (const info of sliders.values()) syncSlider(info);
       status.textContent = data.last_error || '';
       status.setAttribute('role',data.last_error ? 'alert' : 'status');
-      el('runtimeSaveHint').textContent = data.model_path ? 'Ajustes salvos por modelo. Aplicar recarrega e verifica o modelo.' :
+      renderLaunch(data.launch);
+      el('runtimeSaveHint').textContent = data.model_path ? 'Ajustes valem para todos os modelos. Aplicar recarrega e verifica o modelo atual.' :
         'Escolha o executável e o backend na aba Arquivos e servidor, depois aplique os ajustes. Em Modelo local, escolha a pasta e carregue o GGUF.';
       fields.disabled = false;
     } catch (error) { if (current === ticket) { status.textContent = 'Não foi possível carregar os ajustes. ' + String(error); status.setAttribute('role','alert'); retry.hidden = false; } }
+  }
+  const fileName = path => path ? path.split(/[\/]/).pop() : '';
+  function renderLaunch(plan) {
+    el('runtimeLaunch').hidden = !plan;
+    if (!plan) return;
+    const gpu = plan.gpu_layers === 'auto' ? 'Automático (conforme a VRAM)' : plan.gpu_layers === 'all' ? 'Todas as camadas' : `${plan.gpu_layers} camadas`;
+    const rows = [
+      ['Modelo', fileName(plan.model)],
+      ['Projetor de visão', plan.projector ? fileName(plan.projector) : 'Nenhum'],
+      ['Contexto', `${number.format(plan.context)} tokens`, plan.context_limited && `ajuste de ${number.format(plan.context_requested)}; limite deste modelo`],
+      ['Camadas na GPU', gpu],
+      ['Threads de CPU', plan.threads ? String(plan.threads) : 'Automático'],
+      ['Batch / microbatch', `${plan.batch_size} / ${plan.ubatch_size}`],
+      ['Flash Attention', {auto:'Automático', on:'Ligada', off:'Desligada'}[plan.flash_attention] || plan.flash_attention],
+      ['Cache KV (K / V)', `${plan.cache_type_k} / ${plan.cache_type_v}`],
+      plan.draft ? ['Decodificação especulativa', `${plan.draft} tokens · ${plan.draft_mode === 'mtp' ? 'MTP' : 'modelo draft ' + fileName(plan.draft_model)}`]
+        : ['Decodificação especulativa', 'Desligada', plan.draft_off_reason && `${plan.draft_requested} tokens ajustados, inativos: ${plan.draft_off_reason}`, Boolean(plan.draft_off_reason)],
+    ];
+    if (plan.inkling2_experts_on_cpu) rows.push(['Inkling 2', 'Especialistas fora do loop na CPU']);
+    el('runtimeLaunchList').replaceChildren(...rows.flatMap(([label, value, note, off]) => {
+      const dt = document.createElement('dt'), dd = document.createElement('dd');
+      dt.textContent = label; dd.textContent = note ? `${value} (${note})` : value;
+      if (off) dd.dataset.off = '';
+      return [dt, dd];
+    }));
+    const quote = arg => /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+    el('runtimeLaunchCommand').textContent = plan.command ? plan.command.map(quote).join(' ')
+      : plan.command_error || 'Escolha o executável llama-server na aba Arquivos e servidor.';
   }
   function read(values) {
     return Object.fromEntries(Object.entries(values).map(([key,id]) => {

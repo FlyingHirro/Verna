@@ -3,7 +3,7 @@ import threading
 import math
 import httpx
 from .provider_client import LlamaCppClient,ResponseView
-from .settings import chat_profile, context_window
+from .settings import chat_profile, context_window, effective_draft
 
 class ScopedCloser:
     def __init__(self,owner):self.owner=owner
@@ -23,7 +23,7 @@ class ManagedClient:
     def check(self):
         if self.cancelled.is_set():raise TimeoutError('Scoped backend request cancelled')
     def _call(self,kwargs):
-        options={**self.config.get('generation',{}),**(kwargs.get('options') or {})};context=options.get('num_ctx',self.config.get('default_context',32768));draft=options.get('draft_num_predict',self.config.get('default_draft',0))
+        options={**self.config.get('generation',{}),**(kwargs.get('options') or {})};context=options.get('num_ctx',self.config.get('default_context',32768));draft=options.get('draft_num_predict',effective_draft(self.config))
         if type(context) is not int or not 512<=context<=1048576:raise ValueError('Contexto inválido.')
         # Internal helpers with smaller budgets share the configured allocation.
         # Reallocating here unloads/reloads the GGUF on every helper invocation.

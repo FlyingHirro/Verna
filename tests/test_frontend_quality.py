@@ -591,6 +591,23 @@ $$not rendered$$
         self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").at(-1).changes.runtime.gpu_layers'),'auto')
         self.assertEqual(self.errors,[])
 
+    def test_runtime_shows_how_the_model_will_start_with_universal_settings(self):
+        self.page.evaluate("""__runtime={...__runtime,context:32768,launch:{model:'C:/models/Inkling-2-Q4_K_S.gguf',projector:'C:/models/mmproj-Inkling-2.gguf',
+          context:32768,context_requested:65536,context_limited:true,draft:0,draft_requested:2,draft_off_reason:'Este GGUF não contém MTP.',
+          gpu_layers:'all',threads:0,batch_size:1024,ubatch_size:512,flash_attention:'on',cache_type_k:'q8_0',cache_type_v:'q8_0',
+          inkling2_experts_on_cpu:false,command:['C:/llama/llama-server.exe','--model','C:/models/Inkling 2/Inkling-2-Q4_K_S.gguf','-c','32768']}}""")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        launch=self.page.locator('#runtimeLaunchList').inner_text()
+        for expected in ('Inkling-2-Q4_K_S.gguf','mmproj-Inkling-2.gguf','32.768 tokens','65.536','Todas as camadas','1024 / 512','q8_0 / q8_0','não contém MTP'):
+            self.assertIn(expected,launch)
+        # The form edits the universal value, not the model-limited one.
+        self.assertEqual(self.page.locator('#runtimeContext').input_value(),'65536')
+        self.assertEqual(self.page.locator('#runtimeDraft').input_value(),'2')
+        self.assertIn('"C:/models/Inkling 2/Inkling-2-Q4_K_S.gguf"',self.page.locator('#runtimeLaunchCommand').text_content())
+        self.assertIn('todos os modelos',self.page.locator('#runtimeSaveHint').inner_text())
+        self.assertEqual(self.errors,[])
+
     def test_sliders_preserve_exact_context_and_keep_microbatch_within_batch(self):
         self.page.evaluate('__runtime.context=76880')
         self.page.locator('#openSettings').click()
