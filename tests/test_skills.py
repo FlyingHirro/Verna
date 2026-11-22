@@ -60,6 +60,40 @@ class SkillsTests(unittest.TestCase):
             self.assertIn('/skill nome', core.enviar_mensagem('/skill'))
         request.assert_not_called()
 
+    def test_at_mentions_load_workflows_in_first_payload_and_clear_next_turn(self):
+        (self.root/'review-code.md').write_text('---\ndescription: Review code\n---\nREVIEW_MARKER',encoding='utf-8')
+        core=VernaCore(None,persistir=False);seen=[]
+        def respond(payload,timeout):
+            seen.append(json.loads(json.dumps(payload)))
+            return {'message':{'role':'assistant','content':'Done'}}
+        with patch.object(core,'_consultar_com_recuperacao',side_effect=respond),patch('App.verna_core.dispatch') as dispatch:
+            core.enviar_mensagem('@example @review-code @file_ops inspect this')
+            core.enviar_mensagem('A new request')
+        self.assertIn('WORKFLOW_MARKER',json.dumps(seen[0]))
+        self.assertIn('REVIEW_MARKER',json.dumps(seen[0]))
+        self.assertIn('file_ops',[t['function']['name'] for t in seen[0]['tools']])
+        self.assertNotIn('WORKFLOW_MARKER',json.dumps(seen[1]))
+        self.assertNotIn('REVIEW_MARKER',json.dumps(seen[1]))
+        dispatch.assert_not_called()
+
+    def test_skill_mentions_ignore_code_email_urls_and_longer_names(self):
+        core=VernaCore(None,persistir=False)
+        core._preparar_toolkit('user@example `@example` ```\n@example\n``` https://site/@example @example-other')
+        self.assertEqual(core._active_skills,{})
+        core._preparar_toolkit('@skill:example use this workflow')
+        self.assertEqual(list(core._active_skills),['example'])
+
+    def test_at_mention_respects_workflow_budget_and_bridge_lists_metadata_only(self):
+        for i in range(4):(self.root/f'small{i}.md').write_text('Instructions',encoding='utf-8')
+        core=VernaCore(None,persistir=False)
+        with patch.object(core,'_consultar_com_recuperacao') as request:
+            result=core.enviar_mensagem('@small0 @small1 @small2 @small3 perform task')
+        self.assertIn('limited to 3',result);request.assert_not_called()
+        from App.verna_ui_bridge import Api
+        result=Api.__new__(Api).listar_skills()
+        self.assertIn('example',[s['name'] for s in result['skills']])
+        self.assertNotIn('WORKFLOW_MARKER',json.dumps(result))
+
     def test_model_read_activates_once_and_context_budget_is_enforced(self):
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('Use a workflow')
@@ -131,13 +165,13 @@ class SkillsTests(unittest.TestCase):
     def test_active_workflow_survives_context_pruning(self):
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('/skill example perform the task')
-        core.max_historico_chars = core._tamanho_historico() + 100
+        core.max_historico_tokens = core._tamanho_historico() + 100
         core.historico.append({'role':'user','content':'old data '*2000})
         core._mensagem_tarefa = {'role':'user','content':'current request'}
         core.historico.append(core._mensagem_tarefa)
         core._podar_historico()
         self.assertIn('WORKFLOW_MARKER', json.dumps(core.historico))
-        self.assertLessEqual(core._tamanho_historico(), core.max_historico_chars)
+        self.assertLessEqual(core._tamanho_historico(), core.max_historico_tokens)
 
     def test_autonomous_mode_receives_explicit_workflow(self):
         core = VernaCore(None, persistir=False)

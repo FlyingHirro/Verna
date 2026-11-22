@@ -3,7 +3,11 @@
 Skills são procedimentos reutilizáveis, separados da personalidade e da harness.
 
 - `/skills` lista as skills instaladas sem consultar o modelo.
-- `/skill depurar descreva o problema` ativa uma skill para esse pedido.
+- Digite `@` na caixa de mensagem para buscar e selecionar uma skill, junto das
+  ferramentas. `@debug descreva o problema` ativa o procedimento para esse pedido.
+- `/skill debug descreva o problema` também ativa uma skill explicitamente.
+- Quando uma skill e uma ferramenta tiverem o mesmo nome, o menu usa
+  `@skill:nome` para selecionar somente a skill.
 - Também pode pedir normalmente: o modelo vê nomes/descrições e pode chamar
   `skills` com `action="read"` para carregar o procedimento antes de agir.
 
@@ -39,4 +43,10 @@ Skills não concedem ferramentas, não ampliam permissões e não substituem as
 confirmações, testes ou verificação da harness. Para criar/editar pelo chat,
 peça explicitamente e use as ferramentas de arquivo existentes.
 
-Reinicie a Verna uma vez após instalar este suporte para registrar a nova ferramenta.
+Novas skills aparecem ao reabrir o menu `@`; não é preciso reiniciar a aplicação.
+
+A skill `create-tool` cria e atualiza ferramentas Python reutilizáveis. Ative com
+`@create-tool` ou `/skill create-tool descreva a ferramenta`. O procedimento usa
+um script auxiliar com validação e recarga no registro; a antiga ferramenta
+`create_tool` foi removida. Scripts e ferramentas geradas mantêm as confirmações
+normais de execução.

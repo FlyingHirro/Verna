@@ -1,14 +1,6 @@
-"""Create or update a persistent Python tool for Verna after explicit user approval.
+"""Validation and persistence helpers used by the create-tool skill script.
 
-Two actions:
-  - acao="criar":     creates a new generated tool (tools/generated/<name>.py)
-  - acao="atualizar": rewrites an EXISTING generated tool in place and reloads it
-                      in the current session. Fields not provided (description,
-                      parameters, imports, implementation) are kept as they were.
-
-Only tools in tools/generated/ can be updated. Built-in tools are never touched.
-Both actions go through CONFIRM_REQUIRED in verna_core.py, so the user approves
-every create/update (the confirmation modal shows the code that will be saved).
+This module is not a model-callable tool; it exposes no SCHEMA or run().
 """
 
 import ast
@@ -20,74 +12,6 @@ import textwrap
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
-
-SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "create_tool",
-        "description": (
-            "Create a new reusable Python tool, or UPDATE an existing generated "
-            "tool. Use acao='criar' for a new tool. Use acao='atualizar' to fix "
-            "or change a tool that was previously created with create_tool "
-            "(e.g. it returned nothing, raised an error, or needs new behavior): "
-            "send only the fields that change; the rest is kept. ALWAYS use "
-            "create_tool(acao='atualizar') to edit a generated tool — never "
-            "edit its file with write_file. For native tools and shared helpers "
-            "in the tools directory use file_ops to inspect/edit their source; "
-            "this tool manages only tools/generated. Native edits require restarting Verna. "
-            "Provide a snake_case name, the Python body of run(args) as "
-            "'implementation' (put any imports at the top; it MUST return a "
-            "string), and a JSON Schema object in "
-            "'parameters' (use {} or omit it for tools without arguments). "
-            "Always send acao explicitly. For criar, send name, tool_description "
-            "and the COMPLETE non-empty implementation in the SAME call. A schema "
-            "alone does not create a working tool. Only atualizar may "
-            "omit implementation to keep the existing code. "
-            "For a small repair, atualizar accepts function_name plus function_source "
-            "(one complete def with that name), preserving all other functions. "
-            "The user must approve every create/update and every execution."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "acao": {
-                    "type": "string",
-                    "enum": ["criar", "atualizar"],
-                    "description": "REQUIRED: 'criar' for a new tool, 'atualizar' to modify an existing generated tool. If the name already exists, use 'atualizar'.",
-                },
-                "name": {"type": "string", "description": "snake_case tool name (must already exist when acao='atualizar')."},
-                "tool_description": {"type": "string", "description": "What the tool does and when to use it. Required for 'criar'. This name avoids reserved schema keys in the Gemma renderer."},
-                "parameters": {
-                    "type": "object",
-                    "description": (
-                        "JSON Schema of run(args): {\"type\": \"object\", \"properties\": {...}, "
-                        "\"required\": [...]}. Optional for tools with no arguments."
-                    ),
-                },
-                "implementation": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": (
-                        "Complete Python function BODY for run(args: dict) -> str (no 'def' line). "
-                        "Put real import statements at its top, including third-party packages when "
-                        "needed. Read arguments from 'args' and return a string. No TODO, ellipsis "
-                        "(...), XML tags, or placeholder code. Required for 'criar'."
-                    ),
-                },
-                "function_name": {"type": "string", "description": "For atualizar only: name of one existing top-level function to replace."},
-                "function_source": {"type": "string", "description": "For atualizar only: complete Python def matching function_name. Use instead of implementation for a small repair."},
-            },
-            "required": ["acao", "name"],
-            "anyOf": [
-                {
-                    "properties": {"acao": {"enum": ["atualizar"]}},
-                    "required": ["acao"],
-                },
-                {"required": ["tool_description", "implementation"]},
-            ],
-        },
-    },
-}
 
 PASTA_GERADAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "generated")
 _MARCACAO_DE_TOOL_CALL = re.compile(r"</?(?:parameter|tool_call|tools)(?:\s|=|>)", re.IGNORECASE)
@@ -288,10 +212,10 @@ def _montar_modulo(nome, descricao, parametros, imports, implementacao):
     if not implementacao or not ast.parse(implementacao).body:
         raise ValueError(
             "missing executable code in 'implementation'. Nothing was created. "
-            "Retry create_tool with the complete Python body of run(args) in "
+            "Retry the create-tool skill script with the complete Python body of run(args) in "
             "'implementation', including a return statement, together with name, "
             "description and the other tool fields. Imports and a parameter schema "
-            "are not an implementation. Do not edit create_tool to bypass this check."
+            "are not an implementation. Do not edit the validator to bypass this check."
         )
 
     arvore_impl = ast.parse(implementacao)
@@ -429,7 +353,7 @@ def _criar(nome, args):
     if any(t.get("function", {}).get("name") == nome for t in registry.TOOLS):
         return (
             f"Error: a tool named '{nome}' already exists. To change a generated "
-            f"tool, call create_tool with acao='atualizar'; otherwise choose another name."
+            f"tool, use the create-tool skill with acao='atualizar'; otherwise choose another name."
         )
 
     try:
@@ -474,7 +398,7 @@ def _atualizar(nome, args):
     caminho = os.path.join(PASTA_GERADAS, nome + ".py") if re.fullmatch(r"[a-z][a-z0-9_]{1,47}", nome or "") else ""
     if not caminho or not os.path.isfile(caminho):
         if any(t.get("function", {}).get("name") == nome for t in registry.TOOLS):
-            return f"Error: '{nome}' is a built-in tool and cannot be modified with create_tool."
+            return f"Error: '{nome}' is a built-in tool and cannot be modified with the create-tool skill."
         return f"Error: there is no generated tool named '{nome}'. Use acao='criar' to create it."
 
     existente = _ler_existente(caminho)
@@ -542,7 +466,7 @@ def _atualizar(nome, args):
     )
 
 
-def run(args: dict) -> str:
+def manage(args: dict) -> str:
     args = dict(args or {})
     if "tool_description" in args:
         # Keep persisted metadata and older direct callers compatible. Never
