@@ -63,7 +63,7 @@ class TaskStateMixin:
             evidence = saved.get('verification')
             if evidence:
                 from pathlib import Path
-                self._verification = VerificationState(self._project_folder or os.getcwd())
+                self._verification = VerificationState(self._working_folder())
                 for path, digest in evidence['changes'].items():
                     self._verification.watch(path)
                     self._verification.baseline[str(Path(path).resolve())] = digest

@@ -1168,7 +1168,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                         self._restart_pending_mutations.discard(target)
         fingerprint = self._call_fingerprint(nome,args)
         outcome = tool_result.normalize(resultado)
-        if outcome['ok'] and mutating and requer_confirmacao(nome, args, self._project_folder):
+        if outcome['ok'] and mutating and requer_confirmacao(nome, args, self._permission_workspace()):
             self._task_started_explicitly = True
         if self._verification is not None and outcome['ok'] and mutating:
             from pathlib import Path
@@ -1314,21 +1314,22 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         return None
 
     def _project_arguments(self, name, args):
-        if not self._project_folder or not isinstance(args, dict):
+        base = self._project_folder or self._session_folder
+        if not base or not isinstance(args, dict):
             return args
         from pathlib import Path
         args = dict(args)
         if name in {'execute_code', 'run_command', 'run_tests'}:
             key = 'project' if name == 'run_tests' else 'cwd'
-            args.setdefault(key, self._project_folder)
+            args.setdefault(key, base)
         for key in ('path', 'destination', 'cwd', 'reference_path', 'salvar_em', 'arquivo_referencia', 'blend_file', 'output_path', 'blender_path') + (('project',) if name == 'run_tests' else ()):
             value = args.get(key)
             if isinstance(value, str) and value.strip():
                 path = Path(value).expanduser()
                 if not path.is_absolute():
-                    args[key] = str((Path(self._project_folder) / path).resolve())
+                    args[key] = str((Path(base) / path).resolve())
         if name == 'task_progress' and isinstance(args.get('files'), list):
-            args['files'] = [str((Path(self._project_folder) / Path(value).expanduser()).resolve()) for value in args['files']]
+            args['files'] = [str((Path(base) / Path(value).expanduser()).resolve()) for value in args['files']]
         return args
 
     def _call_fingerprint(self, nome, args):
@@ -1401,7 +1402,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if nome == 'verify_artifact' and args.get('exists', True) and isinstance(args.get('path'), str):
             from pathlib import Path
             _, _, newline_targets = self._delivery_requirements()
-            root = Path(self._project_folder or os.getcwd())
+            root = Path(self._working_folder())
             actual = os.path.normcase(str((root / args['path']).resolve()))
             if any(os.path.normcase(str((root / target).resolve())) == actual for target in newline_targets):
                 args = {**args, 'trailing_newline': True}

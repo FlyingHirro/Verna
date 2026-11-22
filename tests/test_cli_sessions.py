@@ -84,6 +84,26 @@ class CliSessionsTests(unittest.TestCase):
         core._session_folder = str(Path.home())
         self.assertIsNone(core._permission_workspace())
 
+    def test_project_arguments_resolve_against_session_folder(self):
+        core = VernaCore(None, persistir=False)
+        core._session_folder = str(self.root)
+        prepared = core._project_arguments('file_ops', {'action': 'read', 'path': 'a.txt'})
+        self.assertEqual(prepared['path'], str((self.root / 'a.txt').resolve()))
+        prepared = core._project_arguments('run_command', {'command': 'dir'})
+        self.assertEqual(prepared['cwd'], str(self.root))
+        core._project_folder = str(self.root / 'p')
+        self.assertEqual(core._project_arguments('run_command', {'command': 'dir'})['cwd'], str(self.root / 'p'))
+
+    def test_agent_child_inherits_session_folder(self):
+        import json
+        from App.agent_team import AgentTeam
+        core = VernaCore(None, persistir=False, tool_allowlist={'load_tools', 'file_ops', 'agent_team'})
+        core._session_folder = str(self.root)
+        team = AgentTeam()
+        with patch('App.agent_team.threading.Thread'):
+            ids = json.loads(team.handle(core, {'action': 'spawn', 'tasks': ['look']}))['agents']
+        self.assertEqual(team.agents[ids[0]]['core']._session_folder, str(self.root))
+
 
 if __name__ == '__main__':
     unittest.main()

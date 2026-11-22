@@ -74,6 +74,7 @@ class AgentTeam:
                             child.historico.append(message)
                     child._desktop_task_id = caller._desktop_task_id
                     child._project_folder = caller._project_folder
+                    child._session_folder = caller._session_folder
                     child._action_conversation_id = caller._action_conversation_id
                     child._parent_execution = execution.current() or caller._execution
                     if child.historico and child.historico[-1].get("tool_calls"):
