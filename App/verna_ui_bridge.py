@@ -77,7 +77,7 @@ class Api(WorkspaceFeatures):
     def controle_celular(self, action='status'):
         """Desktop-only pairing controls; never exposed as remote RPC."""
         if action == 'start':
-            return self._mobile.start()
+            return self._mobile.start(host='0.0.0.0')  # Explicit LAN opt-in from the desktop UI.
         if action == 'start_tailscale':
             return self._mobile.start_tailscale()
         if action == 'stop':

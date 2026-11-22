@@ -12,6 +12,10 @@
         : 'Para usar o Tailscale, conecte-o no Windows e atualize os endereços.';
       el('mobilePairing').hidden = el('mobileDisable').hidden = el('mobileRotate').hidden = !data.enabled;
       el('mobileEnableTailscale').hidden = el('mobileEnable').hidden = data.enabled;
+      // Warn before the LAN choice, and while a non-loopback, non-Tailscale address is live.
+      const lanLive = data.enabled && data.urls.some(url => !url.includes('127.0.0.1')
+        && !(data.tailscale_address && url.includes(data.tailscale_address)));
+      el('mobileLanWarning').hidden = data.enabled && !lanLive;
       el('mobileToken').value = data.token;
       el('mobileToken').type = 'password';
       el('mobileReveal').textContent = 'Mostrar chave';

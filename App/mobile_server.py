@@ -91,7 +91,12 @@ class MobileServer:
             raise OSError(f'Falha ao abrir a porta {port} no IP do Tailscale. '
                           'Confira se o Tailscale continua conectado e se a porta está livre.') from exc
 
-    def start(self, host='0.0.0.0', port=8765):
+    def start(self, host='127.0.0.1', port=8765):
+        """Bind loopback unless the desktop explicitly asks for another address.
+
+        The LAN option binds 0.0.0.0 over plain HTTP: the bearer token is
+        readable by anyone who can sniff that network. Prefer Tailscale.
+        """
         if self.server:
             return self.status()
         if self.path.exists():

@@ -45,6 +45,12 @@ class MobileServerTests(unittest.TestCase):
                                 json=data, headers=headers if headers is not None else
                                 {'Authorization': 'Bearer ' + self.server.token}, timeout=25)
 
+    def test_default_start_binds_loopback_only(self):
+        other = MobileServer(self.api, Path(self.temp.name) / 'other.json')
+        other.start(port=0)
+        self.addCleanup(other.stop)
+        self.assertEqual(other.server.server_address[0], '127.0.0.1')
+
     def message(self, **extra):
         return {'conversation_id': self.cid, 'text': 'Olá', 'request_id': 'request-test-001', **extra}
 
