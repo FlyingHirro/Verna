@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "App/ui/index.html"
+        ],
+        "createdAt": "2026-11-22T14:42:34.708Z",
+        "reason": "Claude (polish pass): .thinking-dots pulse only while .status-indicator.thinking (animation-play-state paused otherwise); idle check in tests/test_frontend_performance.py"
+      }
+    ]
+  }
+}
