@@ -32,6 +32,23 @@ class InferenceMetricsTests(unittest.TestCase):
         self.assertEqual(result['prompt_eval_duration'],250000000)
         self.assertEqual(result['eval_count'],20)
 
+    def test_stream_reports_live_progress_from_per_token_timings(self):
+        events=[{'choices':[{'delta':{'reasoning_content':'hm'}}],
+                 'timings':{'cache_n':900,'prompt_n':100,'predicted_n':5,'predicted_per_second':12.5}},
+                {'choices':[{'delta':{'content':'ok'},'finish_reason':'stop'}]},
+                {'choices':[],'usage':{'prompt_tokens':1000,'completion_tokens':6}}]
+        chunks=list(verna_chunks(events,'fixture'))
+        self.assertEqual(chunks[0]['progress'],{'prompt_tokens':1000,'generated_tokens':5,'tokens_per_second':12.5})
+        self.assertNotIn('progress',chunks[1])
+
+    def test_streaming_request_asks_for_per_token_timings(self):
+        from tools.llamacpp_backend.provider_client import LlamaCppClient
+        runtime={'aliases':['fixture'],'server_alias':'fixture','context':4096,'draft_tokens':0,
+                 'thinking_default':True,'family':'qwen35'}
+        with LlamaCppClient('http://127.0.0.1',runtime) as client:
+            body=client.build_request('fixture',[{'role':'user','content':'Hi'}],stream=True)
+        self.assertTrue(body['timings_per_token'])
+
     def test_complete_keeps_timings_and_does_not_invent_missing_times(self):
         body={'choices':[{'message':{'content':'ok'},'finish_reason':'stop'}],'timings':{'predicted_ms':123}}
         self.assertEqual(normalize_complete(body,'fixture').model_dump()['eval_duration'],123000000)

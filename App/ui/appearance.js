@@ -3,7 +3,7 @@
   const key = 'verna.appearance';
   const defaults = {theme: 'system', font: 'system', scale: '100', width: 'balanced'};
   const choices = {
-    theme: ['system', 'dark', 'light', 'sepia', 'ocean', 'forest', 'amethyst', 'aurora', 'rose'],
+    theme: ['system', 'dark', 'light', 'sepia', 'ocean', 'forest', 'amethyst', 'nord', 'aurora', 'rose'],
     font: ['system', 'humanist', 'serif', 'mono'],
     scale: ['90', '100', '110', '120'],
     width: ['focused', 'balanced', 'wide']

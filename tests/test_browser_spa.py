@@ -1,10 +1,14 @@
 """SPA rendering with routed network requests on the actual worker thread."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
 from unittest.mock import patch
 from tools import browser, execution_control as execution
+from tools.url_guard import validate_public_url
 
 
 class FixtureWorker(browser.BrowserWorker):
@@ -40,6 +44,42 @@ onkeydown="this.setAttribute('aria-expanded','true');this.setAttribute('aria-act
 <body><p>Loading</p><script>
 setTimeout(async()=>{await fetch('/api');document.body.innerHTML='<label>Email<input name="email" type="email"></label><div role="combobox" aria-label="Month"></div><input hidden name="hidden"><button>Create account</button>';},150);
 </script></body></html>''')
+
+
+class BrowserLocalPreviewTests(unittest.TestCase):
+    def test_open_renders_and_captures_a_local_scene(self):
+        class SceneServer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == '/tower.js':
+                    media_type = 'text/javascript'
+                    body = b"document.querySelector('canvas').getContext('2d').fillRect(10, 10, 40, 120); document.title = 'Rendered tower';"
+                else:
+                    media_type = 'text/html'
+                    body = b'<title>Loading</title><canvas></canvas><script src="/tower.js"></script>'
+                self.send_response(200)
+                self.send_header('Content-Type', media_type)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        worker = browser.BrowserWorker()
+        self.addCleanup(worker.close)
+        with ThreadingHTTPServer(('127.0.0.1', 0), SceneServer) as server, TemporaryDirectory() as folder:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f'http://127.0.0.1:{server.server_port}/tower.html'
+                opened = json.loads(worker.call({'action': 'open', 'url': url, 'vision': 'off'}))
+                self.assertEqual(opened['title'], 'Rendered tower')
+                path = Path(folder, 'tower.png')
+                worker.call({'action': 'screenshot', 'session': opened['session'], 'path': str(path)})
+                self.assertTrue(path.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
+                self.assertIsNotNone(validate_public_url(url))
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 class BrowserSpaTests(unittest.TestCase):

@@ -6,7 +6,7 @@ body.ready .rail, body.ready .chat, body.ready .composer { animation: none; }
 .message-content li > p { margin-block: 4px; }
 .message-content li + li { margin-top: 4px; }
 .message-content pre, .message-content table { margin-block: 14px; }
-.message-content blockquote { background: #ffffff03; padding-block: 4px; }
+.message-content blockquote { padding-block: 2px; }
 .message-content hr { border: 0; border-top: 1px solid var(--border-strong); margin-block: 20px; }
 .message-content a { text-underline-offset: 3px; overflow-wrap: anywhere; }
 .msg + .msg { margin-top: 0; }
@@ -28,8 +28,6 @@ body.ready .rail, body.ready .chat, body.ready .composer { animation: none; }
 .preview-open .shell { width: calc(100% - var(--context-width, 420px)); }
 .result-preview > header { align-items: center; flex-wrap: wrap; gap: 8px; }
 .result-preview > header strong { flex: 1; }
-#contextTabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 14px; }
-#contextTabs button[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
 #contextResize { position: absolute; top: 0; left: 0; bottom: 0; width: 6px; cursor: ew-resize; touch-action: none; }
 #contextResize:focus-visible { background: var(--accent-soft); outline-offset: -2px; }
 #resultPreview .execution-panel { padding: 0; max-height: none; border: 0; background: transparent; }

@@ -16,7 +16,7 @@ from tools.inference_support import inference_client, INFERENCE_ERRORS, backend_
 from tools.tool_protocol import json_tool_payload, decode_json_tool_response, validate_arguments, partial_json_response
 from tools.verification import VerificationState
 from tools.run_tests import take_receipt
-from tools.model_config import MODEL as MODELO, TOOL_CREATION_TIMEOUT
+from tools.model_config import MODEL as MODELO, timeout as prazo
 from tools import tool_result, execution_control as execution, operation_guard, permissions
 from App.harness import build_system_prompt, merge_system_messages
 from App.prompt_context import messages_for_request
@@ -373,10 +373,13 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         """Activate a trusted local workflow until released; returns (item, evicted names)."""
         from tools import skills
         if name in self._active_skills:
+            # Touching a workflow again marks it recently used, so a coordinating
+            # skill is not the first to give way when its specialists load.
+            self._active_skills[name] = self._active_skills.pop(name)
             return self._active_skills[name], []
         item = skills.read(name)
         evicted = []
-        # The oldest workflow gives way so a new one always fits the budget.
+        # The least recently used workflow gives way so a new one always fits the budget.
         while self._active_skills and (
                 len(self._active_skills) >= skills.MAX_ACTIVE
                 or sum(len(v['content']) for v in self._active_skills.values()) + len(item['content'])
@@ -732,6 +735,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                                  'a solicitação e as ferramentas ativas. Aumente o contexto nos ajustes do modelo.')
             wire_payload = {**wire_payload, 'options': {**wire_payload['options'],
                 'num_predict': min(wire_payload['options'].get('num_predict', NUM_PREDICT_PADRAO), remaining)}}
+        self._live_context = {'maximum': context, 'next_at': 0.0, 'rate': None}
         with self._runtime_harness.stream(inference_client, wire_payload, timeout,
                 self._cancelar_autonomo, self._stream_id, 'json' if use_json else 'native') as stream:
             try:
@@ -741,8 +745,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 self._interrupted_text = self._stream_text
                 raise
         if 'prompt_eval_count' in body and 'eval_count' in body:
+            rate = self._live_context['rate']
+            if body.get('eval_duration', 0) > 0 and body['eval_count']:
+                rate = body['eval_count'] / (body['eval_duration'] / 1e9)
             self._emit_text('context', used=body['prompt_eval_count'] + body['eval_count'],
-                            maximum=payload.get('options', {}).get('num_ctx'))
+                            maximum=payload.get('options', {}).get('num_ctx'),
+                            **({'rate': rate} if rate else {}))
         self._observar_tokens_reais(body.get('prompt_eval_count'),
                                     self._prompt_chars(wire_payload['messages'], wire_payload.get('tools')))
         if use_json and body.get("done_reason") != "cancelled":
@@ -769,6 +777,18 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         except Exception:
             pass  # A UI failure cannot restart inference or replay tools.
 
+    def _emitir_progresso(self, progress):
+        """Live ctx and tok/s during generation, at most twice a second."""
+        live = getattr(self, '_live_context', None)
+        if live is None or time.monotonic() < live['next_at']:
+            return
+        live['next_at'] = time.monotonic() + .5
+        rate = progress.get('tokens_per_second')
+        if rate:
+            live['rate'] = rate
+        self._emit_text('context', used=progress['prompt_tokens'] + progress['generated_tokens'],
+                        maximum=live['maximum'], **({'rate': rate} if rate else {}))
+
     def _acumular_stream(self, stream, mensagem, chamadas, metadata):
         done = False
         from tools.thought_stream import ThoughtStream
@@ -784,7 +804,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 raise ValueError(str(parte["error"]))
             if parte.get("done"):
                 done = True
-                metadata.update({k: parte[k] for k in ("done_reason", "eval_count", "prompt_eval_count") if k in parte})
+                metadata.update({k: parte[k] for k in ("done_reason", "eval_count", "prompt_eval_count", "eval_duration") if k in parte})
+            elif parte.get("progress"):
+                self._emitir_progresso(parte["progress"])
             delta = parte.get("message")
             if not isinstance(delta, dict):
                 if parte.get('done'):delta = {}
@@ -1703,7 +1725,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             try:
                 corpo = self._consultar_com_recuperacao(
                     self._model_payload(num_predict, criando_tool),
-                    timeout=TOOL_CREATION_TIMEOUT if criando_tool else 1800)
+                    timeout=prazo('tool_creation' if criando_tool else 'chat'))
             except INFERENCE_ERRORS as e:
                 print(f"[inference exceção] {type(e).__name__}: {e}")
                 self._task_exhausted = True
@@ -1852,7 +1874,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             try:
                 corpo = self._consultar_com_recuperacao(
                     self._model_payload(num_predict, criando_tool),
-                    timeout=TOOL_CREATION_TIMEOUT if criando_tool else 2400)
+                    timeout=prazo('tool_creation' if criando_tool else 'autonomous'))
 
             except INFERENCE_ERRORS as e:
                 self._task_exhausted = True

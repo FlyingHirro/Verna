@@ -147,8 +147,8 @@ class ConfigurationTests(unittest.TestCase):
                 response['message'].update(content='', tool_calls=[{'function':{'name':'concluir_tarefa_autonoma','arguments':{'resumo':'READY'}}}])
             with patch.object(core, '_consultar_com_recuperacao', return_value=response) as request:
                 getattr(core, method)('Create a tool for Blender')
-            from tools.model_config import TOOL_CREATION_TIMEOUT
-            self.assertEqual(request.call_args.kwargs['timeout'], TOOL_CREATION_TIMEOUT)
+            from tools.model_config import timeout
+            self.assertEqual(request.call_args.kwargs['timeout'], timeout('tool_creation'))
 
     def test_default_shared_by_core_toolkit_and_vision(self):
         from tools.model_config import MODEL, VISION_MODEL

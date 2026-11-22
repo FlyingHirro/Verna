@@ -41,13 +41,12 @@ button:disabled { opacity: .5; cursor: wait; }
 #workspaceToast { position: fixed; bottom: 100px; left: 50%; transform: translateX(-50%); max-width: 600px; width: max-content; max-width: 85vw; background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 10px; padding: 12px 18px; z-index: 1200; }
 .message-actions { display: flex; gap: 6px; margin-top: 12px; opacity: .65; }
 .message-actions button, .copy-code { font-size: var(--text-xs); padding: 4px 8px; }
-.bubble pre { position: relative; max-width: 100%; white-space: pre; overflow: auto; background: #0d1117; border-radius: 8px; padding: 12px; }
+.bubble pre { position: relative; max-width: 100%; white-space: pre; overflow: auto; border-radius: 8px; padding: 12px; }
 .bubble pre code { white-space: pre; background: transparent; }
 .bubble p { margin: 0 0 10px; }
 .bubble p:last-child { margin-bottom: 0; }
 .bubble table { display: block; max-width: 100%; border-collapse: collapse; overflow-x: auto; margin: 12px 0; }
 .bubble th, .bubble td { border: 1px solid var(--border-strong); padding: 7px 10px; }
-.bubble a { color: #a6b9ff; }
 .bubble ul, .bubble ol { padding-left: 24px; }
 .bubble blockquote { border-left: 3px solid var(--accent); margin-left: 0; padding-left: 12px; color: var(--text-muted); }
 .bubble { min-width: 0; white-space: normal; }

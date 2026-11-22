@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 from tools import execution_control as execution
+from tools.model_config import timeout as model_timeout
 
 
 class StreamSession:
@@ -154,7 +155,7 @@ class RuntimeHarness:
                 owner._restart_pending_mutations = set()
             parent = getattr(owner, '_parent_execution', None) or execution.current()
             control = execution.ExecutionControl(owner._cancelar_autonomo,
-                timeout=float(os.environ.get('VERNA_TASK_TIMEOUT', '1800')), parent=parent)
+                timeout=model_timeout('task'), parent=parent)
             owner._execution = control
             owner._stream_text = ''
             owner._interrupted_text = ''

@@ -1,5 +1,5 @@
 /* Floating controls use the normal inter-message gap, never bubble height. */
-.chat-scroll { gap: 40px; padding-bottom: 48px; }
+.chat-scroll { padding-bottom: 48px; }
 .bubble { position: relative; }
 .message-actions { position: absolute; left: 0; right: auto; bottom: -32px; margin: 0; width: max-content; max-width: min(260px, 100% + 80px); height: 28px; padding: 0 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); transform: translateY(-2px); opacity: 0; transition: opacity 120ms ease, transform 120ms ease; z-index: 8; }
 .msg-user .message-actions { left: auto; right: 0; }
@@ -28,8 +28,9 @@
 #branchRelations { flex: 0 0 auto; max-height: 160px; overflow: auto; width: min(calc(100% - 48px),var(--conversation-width)); margin: 12px auto 0; color: var(--text-muted); font-size: var(--text-xs); }
 #branchRelations summary { cursor: pointer; padding: 6px; }
 #branchRelations button { margin: 5px; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); padding: 7px 10px; border-radius: 7px; cursor: pointer; }
-.activity-subviews { display:flex; gap:6px; margin-bottom:14px; }
-.activity-subviews [aria-pressed=true] { border-color:var(--accent); }
+.activity-subviews { display:inline-flex; gap:.15rem; padding:.2rem; margin-bottom:.9rem; border:1px solid var(--border); border-radius:.6rem; }
+.activity-subviews button { min-height:1.9rem; padding:.3rem .7rem; border:0; border-radius:.45rem; background:transparent; color:var(--text-muted); font-size:var(--text-xs); }
+.activity-subviews [aria-pressed=true] { background:var(--panel-2); color:var(--text); }
 #activityInbox { font-size:var(--text-sm); }
 #activityInbox > p { color:var(--text-muted); line-height:1.6; }
 #activityInbox details { margin:14px 0; }

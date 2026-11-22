@@ -111,6 +111,24 @@
   --danger: #ffb4ca;
   --code-bg: #181320;
 }
+/* Nord: Polar Night surfaces, Snow Storm text, Frost accent. Muted text and the
+   danger tint are lifted from Nord's own values to keep 4.5:1 on every surface. */
+:root[data-theme="nord"] {
+  color-scheme: dark;
+  --bg: #2e3440;
+  --panel: #3b4252;
+  --panel-2: #434c5e;
+  --panel-float: #3b4252ef;
+  --text: #eceff4;
+  --text-muted: #b4bccb;
+  --accent: #88c0d0;
+  --accent-deep: #3f5a6e;
+  --accent-soft: #88c0d018;
+  --border: #eceff414;
+  --border-strong: #eceff42e;
+  --danger: #e3a1a8;
+  --code-bg: #272c36;
+}
 :root[data-theme="aurora"] {
   color-scheme: light;
   --bg: #f1f7fb;
@@ -147,6 +165,9 @@ html { font-size: var(--ui-font-size); }
 body { font-size: var(--text-base); }
 button, input, textarea, select { font-family: var(--font-sans); }
 button { min-height: 2.125rem; }
+/* Zero-specificity theme default: every styled control overrides it; unstyled
+   buttons (settings folders, inbox rows) stop falling back to grey UA chrome. */
+:where(button) { color: var(--text); background: transparent; border: 1px solid var(--border-strong); border-radius: .5rem; padding: .4rem .8rem; font-size: var(--text-sm); cursor: pointer; }
 button:hover { filter: none; }
 ::selection { background: var(--accent-deep); color: var(--text); }
 ::placeholder { color: var(--text-muted); opacity: .8; }
@@ -155,7 +176,7 @@ button:hover { filter: none; }
    i.e. 600px at 100% text, 900px at 150%): the rail becomes a slide-over panel,
    as the 600px media rules below do for the default text size. */
 :root[data-compact="true"] .shell { grid-template-columns: minmax(0, 1fr); }
-:root[data-compact="true"] .rail { position: fixed; inset: 4.4rem auto 0 0; width: min(18rem, calc(100vw - 3rem)); z-index: 85; box-shadow: 12px 0 30px #0006; }
+:root[data-compact="true"] .rail { position: fixed; inset: 4.4rem auto 0 0; height: auto; width: min(18rem, calc(100vw - 3rem)); z-index: 85; box-shadow: 12px 0 30px #0006; }
 .rail { background: var(--panel); padding: 1.5rem 1rem 1rem; gap: .75rem; border-right: 1px solid var(--border); }
 .brand-name { font-family: var(--font-display); font-size: 1.85rem; font-weight: 400; letter-spacing: -.04em; }
 .brand { padding-bottom: 1rem; }
@@ -180,7 +201,7 @@ button:hover { filter: none; }
 .page-navigation button { border-radius: .45rem; color: var(--text-muted); }
 .page-navigation button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); }
 .conversation-view { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
-.chat-scroll { padding: 2rem max(1.5rem, calc((100% - var(--conversation-width)) / 2)) 3rem; gap: 2.5rem; }
+.chat-scroll { padding: 2rem max(1.5rem, calc((100% - var(--conversation-width)) / 2)) 3rem; }
 .bubble { font-size: var(--text-base); line-height: 1.8; }
 .msg-user .bubble { background: var(--panel); border-color: var(--border-strong); padding: .75rem 1rem; border-radius: 1rem 1rem .25rem 1rem; }
 .message-content h1, .message-content h2, .message-content h3 { font-family: var(--font-display); font-weight: 500; letter-spacing: -.025em; }
@@ -259,7 +280,7 @@ button:hover { filter: none; }
 .runtime-file { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .5rem; margin: 1rem 0; }
 .runtime-file label { grid-column: 1 / -1; font-size: var(--text-sm); }
 .runtime-file button { color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: .5rem; padding: .5rem; cursor: pointer; }
-#runtimeStatus, #modelStatus { overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--text-sm); }
+#runtimeStatus { overflow-wrap: anywhere; white-space: pre-wrap; font-size: var(--text-sm); }
 #runtimeModel, #modelMetadata { overflow-wrap: anywhere; }
 #runtimeForm .settings-footer { flex-wrap: wrap; }
 #workspaceSettings .rail-settings { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; max-height: none; overflow: visible; font-size: var(--text-sm); }
@@ -411,7 +432,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 }
 @media (max-width: 600px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
-  .rail { top: 4.4rem; width: min(18rem, calc(100vw - 3rem)); }
+  /* Fixed below the header: it ends at the window edge, so its footer stays reachable. */
+  .rail { top: 4.4rem; height: auto; width: min(18rem, calc(100vw - 3rem)); }
   .chat-header { padding: .6rem .5rem; flex-wrap: wrap; }
   .chat-header button { font-size: var(--text-xs); }
   .chat-scroll { padding-inline: 1rem; }
@@ -426,7 +448,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   .icon-spinning { animation: none; }
 }
 
-#modelsDirectory, #modelMetadata, #modelStatus { overflow-wrap: anywhere; }
+#modelsDirectory, #modelMetadata { overflow-wrap: anywhere; }
 /* Rendered browser observations stay inside their execution card. */
 .browser-visual { margin: 12px 0; display: grid; gap: 8px; min-width: 0; }
 .browser-visual img { display: block; width: 100%; max-height: 420px; object-fit: contain; border: 1px solid var(--border, #555); border-radius: 8px; background: #252832; }

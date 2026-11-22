@@ -37,63 +37,6 @@
     });
   }, {root:settings, rootMargin:'-80px 0px -40% 0px', threshold:0});
   document.querySelectorAll('.settings-card').forEach(card => sectionObserver.observe(card));
-  let models = [];
-  function describeImatrix(info) {
-    if (!info) return 'sem imatrix';
-    const source = info.dataset || info.file;
-    return `imatrix aplicada na quantização${source ? `: ${source}` : ''}${info.chunks ? ` (${info.chunks} chunks)` : ''}${info.companion ? ` · ${info.companion} está nesta pasta` : ''}`;
-  }
-  function describeModel() {
-    const model = models.find(m => m.path === el('localModelSelect').value);
-    el('modelMetadata').textContent = model ? `${model.architecture} · ${model.layers ?? '?'} camadas · contexto máximo ${model.context} · pensamento: ${model.thinking_values?.some(value => value) ? 'detectado no template' : 'não detectado'} · ${describeImatrix(model.imatrix)}` : 'Nenhum GGUF de chat encontrado.';
-  }
-  async function refreshModels() {
-    try {
-      const data = await window.pywebview?.api.listar_modelos?.();
-      if (!data) return;
-      models = data.models;
-      el('modelsDirectory').textContent = data.directory || 'Escolha a pasta que contém seus arquivos GGUF.';
-      el('openModelsDirectory').disabled = !data.directory;
-      el('localModelSelect').replaceChildren(...models.map(m => {
-        const option = document.createElement('option'); option.value = m.path;
-        option.textContent = m.name + ' · ' + m.path.split(/[\\/]/).pop(); option.selected = m.selected; return option;
-      }));
-      if (data.errors.length) el('modelStatus').textContent = `${data.errors.length} arquivo(s) não puderam ser lidos. Verifique a pasta e atualize a lista.`;
-      describeModel();
-    } catch (error) { el('modelStatus').textContent = String(error); }
-  }
-  el('localModelSelect').onchange = describeModel;
-  el('refreshModels').onclick = refreshModels;
-  el('chooseModelsDirectory').onclick = async () => {
-    try { await window.pywebview?.api.escolher_pasta_modelos?.(); await refreshModels(); }
-    catch (error) { el('modelStatus').textContent = String(error); }
-  };
-  el('openModelsDirectory').onclick = () => window.pywebview?.api.abrir_pasta_modelos?.();
-  el('applyModel').onclick = async () => {
-    if (!el('localModelSelect').value) return;
-    el('applyModel').disabled = true; el('modelStatus').textContent = 'Carregando e verificando o modelo…';
-    el('unloadModel').disabled = true;
-    try {
-      const result = await window.pywebview.api.selecionar_modelo(el('localModelSelect').value);
-      if (!result.ok) throw new Error(result.error);
-      await inicializarNivelThinking();
-      await refreshModels();
-      el('modelStatus').textContent = `${result.model} carregado. A escolha foi salva.`;
-      window.dispatchEvent(new Event('verna:modelchange'));
-    } catch (error) { el('modelStatus').textContent = String(error); }
-    finally { el('applyModel').disabled = false; el('unloadModel').disabled = false; }
-  };
-  el('unloadModel').onclick = async () => {
-    el('unloadModel').disabled = el('applyModel').disabled = true;
-    el('modelStatus').textContent = 'Descarregando o modelo…';
-    try {
-      const result = await window.pywebview.api.descarregar_modelo();
-      if (!result.ok) throw new Error(result.error);
-      el('modelStatus').textContent = 'Modelo descarregado. Será carregado novamente ao enviar uma mensagem ou clicar em Carregar modelo.';
-      window.dispatchEvent(new Event('verna:modelchange'));
-    } catch (error) { el('modelStatus').textContent = String(error); }
-    finally { el('unloadModel').disabled = el('applyModel').disabled = false; }
-  };
   function sync() {
     for (const [name, id] of Object.entries(controls)) el(id).value = appearance.preferences[name];
   }
@@ -110,7 +53,7 @@
   let readingTop = 0;
   function showSettings(open, focus = true) {
     if (open && window.vernaIsCompact() && !document.body.classList.contains('sidebar-collapsed')) el('toggleSidebar').click();
-    if (open) { refreshModels(); window.dispatchEvent(new Event('verna:settings')); }
+    if (open) window.dispatchEvent(new Event('verna:settings'));
     if (open && settings.hidden) readingTop = chat.scrollTop;
     settings.hidden = !open;
     view.hidden = open;

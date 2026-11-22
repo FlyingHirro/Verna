@@ -8,7 +8,7 @@ import math
 import json
 from concurrent.futures import Future
 from tools.toolkit_support import schema, prop
-from tools.url_guard import validate_public_url
+from tools.url_guard import loopback_origin, validate_public_url
 from tools import execution_control as execution
 from tools.browser_actions import BrowserActions
 
@@ -17,7 +17,8 @@ SCHEMA = schema("browser", "Interactive visual Chromium browser. Reuse session f
     "screenshot_id": prop(description='click_at: visual.screenshot_id from the latest observe/capture. One use only; observe again after each click.'),
     "x": prop('integer',description='click_at: observed horizontal position in the original viewport screenshot pixels.'),
     "y": prop('integer',description='click_at: observed vertical position in the original viewport screenshot pixels.'),
-    "session": prop(description='REQUIRED except open. Reuse data.session from open.'), "url": prop(),
+    "session": prop(description='REQUIRED except open. Reuse data.session from open.'),
+    "url": prop(description='Plain HTTP(S) URL. For local previews, use localhost, 127.0.0.1 or [::1] with the server port.'),
     "ref": prop(description='Copy controls[].ref, never controls[].id (DOM id). Latest snapshot only; includes the correct iframe.'),
     "selector": prop(description='Observed Playwright/CSS selector. Use frame for a child iframe. Prefer ref for duplicate controls.'),
     "role": prop(description='Accessible role, e.g. button or textbox. Combine with name.'), "name": prop(description='Accessible name for role.'),
@@ -187,13 +188,13 @@ class BrowserWorker(BrowserActions):
             route.continue_()
 
     @staticmethod
-    def _route_web_socket(web_socket):
+    def _route_web_socket(web_socket, preview_origins=()):
         from urllib.parse import urlsplit, urlunsplit
         parts = urlsplit(web_socket.url)
         scheme = {'ws': 'http', 'wss': 'https'}.get(parts.scheme.lower())
         guarded_url = urlunsplit((scheme, parts.netloc, parts.path, parts.query, '')) if scheme else ''
-        if not scheme or validate_public_url(guarded_url):
-            web_socket.close(code=1008, reason='WebSocket destination is not a public WS(S) endpoint.')
+        if not scheme or (loopback_origin(guarded_url) not in preview_origins and validate_public_url(guarded_url)):
+            web_socket.close(code=1008, reason='WebSocket destination is outside the allowed origins.')
             return
         # Live SPAs need their update channels. Playwright forwards both
         # directions automatically unless an on_message handler is installed.

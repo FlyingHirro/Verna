@@ -22,7 +22,7 @@
   }
 
   /* Solid primary actions: the accent shifts one step toward the text color. */
-  :is(#convNewBtn, #applyModel, #saveRuntime, .menu-submit):not(:disabled):not([aria-disabled="true"]):hover {
+  :is(#convNewBtn, #saveRuntime, .menu-submit):not(:disabled):not([aria-disabled="true"]):hover {
     background-image: linear-gradient(var(--hover-solid-tint), var(--hover-solid-tint));
     box-shadow: none;
   }

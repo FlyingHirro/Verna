@@ -41,19 +41,21 @@
         <span class="brand-name">Verna</span>
       </div>
 
-      <div class="project-controls">
-      <label class="project-label" for="projectFilter">Projeto</label>
-      <select id="projectFilter" aria-label="Filtrar por projeto"><option value="all">Todas as conversas</option><option value="">Sem projeto</option></select>
-      <button id="manageProjects" type="button">Gerenciar projetos</button>
-      </div>
       <button class="conv-new-btn" id="convNewBtn" type="button">+ Nova conversa</button>
 
       <input class="conv-search" id="convSearch" type="search" placeholder="Buscar conversa..." aria-label="Buscar conversas" />
 
+      <div class="project-controls">
+      <label class="project-label sr-only" for="projectFilter">Projeto</label>
+      <select id="projectFilter" aria-label="Filtrar por projeto"><option value="all">Todas as conversas</option><option value="">Sem projeto</option></select>
+      <button id="manageProjects" type="button">Gerenciar projetos</button>
+      </div>
+
       <div class="conv-list" id="convList" aria-live="polite"></div>
 
+      <div class="rail-tools">
       <div id="pinnedTools" class="pinned-tools" aria-label="Ferramentas fixadas" hidden></div>
-      <button type="button" id="openToolPanel" title="Todas as ferramentas">Ferramentas <span aria-hidden="true">↗</span></button>
+      <button type="button" id="openToolPanel" title="Todas as ferramentas">Ferramentas</button>
       <details id="toolPanel" class="tool-panel">
       <summary>Atalhos e favoritos</summary>
       <div class="workspace-shortcuts">
@@ -68,8 +70,8 @@
         <button type="button" id="openInbox" title="Resultados e falhas persistentes">Caixa de entrada <span id="inboxCount"></span></button>
       </div>
       </details>
+      </div>
 
-      <button type="button" id="openSettings" aria-controls="settingsPage">Configurações <span aria-hidden="true">↗</span></button>
       <details class="rail-settings" hidden><summary>Workspace e ferramentas</summary>
       <label class="layout-preference" for="workspacePreset">Workspace
         <select id="workspacePreset"><option value="custom">Personalizado</option><option value="focus">Focus</option><option value="development">Development</option><option value="research">Research</option><option value="diagnostics">Diagnostics</option></select>
@@ -79,8 +81,9 @@
       <button type="button" id="openUIDiagnostics">Diagnóstico da interface</button>
       </details>
 
+      <div class="rail-footer">
       <div class="rail-section">
-        <span class="rail-label">Estado</span>
+        <span class="rail-label sr-only">Estado</span>
         <div class="rail-status">
           <div class="status-indicator" id="statusIndicator">
             <span class="dot single-dot"></span>
@@ -92,8 +95,10 @@
             </div>
           </div>
           <span class="rail-value" id="statusText">Ociosa</span>
-          <span class="rail-value" id="contextUsage" title="Tokens medidos na última geração concluída; limite configurado da solicitação">ctx —</span>
+          <span class="rail-value" id="contextUsage" title="Tokens em uso e velocidade de geração, atualizados durante a resposta; limite configurado da solicitação">ctx —</span>
         </div>
+      </div>
+      <button type="button" id="openSettings" aria-controls="settingsPage">Configurações</button>
       </div>
     </aside>
 
@@ -181,26 +186,23 @@
           <h1 id="settingsTitle" tabindex="-1">Configurações</h1>
           <p class="page-intro">Meu cérebro, minha cara e o que eu posso fazer sem perguntar. A aparência muda na hora; os ajustes do modelo valem quando você salva.</p>
           <nav class="settings-jumps" aria-label="Seções das configurações">
-            <button type="button" data-settings-target="modelsTitle">Modelo local</button>
-            <button type="button" data-settings-target="runtimeTitle">Inferência</button>
+            <button type="button" data-settings-target="modelsTitle">Modelo</button>
+            <button type="button" data-settings-target="timeoutsTitle">Prazos</button>
             <button type="button" data-settings-target="mcpTitle">MCP</button>
             <button type="button" data-settings-target="permissionsTitle">Permissões</button>
             <button type="button" data-settings-target="mobileTitle">Celular Android</button>
             <button type="button" data-settings-target="appearanceTitle">Aparência</button>
             <button type="button" data-settings-target="workspaceSettingsTitle">Workspace</button>
           </nav>
-          <section class="settings-card" aria-labelledby="modelsTitle">
-            <header><div><h2 id="modelsTitle">Modelo local</h2><p>Coloque um GGUF na pasta de modelos e selecione abaixo.</p></div></header>
-            <p id="modelsDirectory" class="workspace-hint"></p>
-            <div class="setting-row"><label for="localModelSelect">Modelo de conversa</label><select id="localModelSelect"></select></div>
-            <p id="modelMetadata" class="workspace-hint"></p>
-            <footer class="settings-footer"><button type="button" id="openModelsDirectory">Abrir pasta</button><button type="button" id="chooseModelsDirectory">Escolher pasta</button><button type="button" id="refreshModels">Atualizar lista</button><button type="button" id="applyModel">Carregar modelo</button><button type="button" id="unloadModel">Descarregar modelo</button></footer>
-            <p id="modelStatus" role="status"></p>
-          </section>
-          <section class="settings-card runtime-card" aria-labelledby="runtimeTitle">
-            <header><div><h2 id="runtimeTitle">Inferência do modelo</h2><p id="runtimeModel">Carregando configurações…</p></div><span id="runtimeLoadState" class="runtime-state">Local</span></header>
+          <section class="settings-card runtime-card" aria-labelledby="modelsTitle">
+            <header><div><h2 id="modelsTitle">Modelo e inferência</h2><p id="runtimeModel">Carregando configurações…</p></div><span id="runtimeLoadState" class="runtime-state">Local</span></header>
+            <div class="runtime-model-picker">
+              <div class="setting-row"><label for="localModelSelect">Modelo de conversa</label><select id="localModelSelect"></select></div>
+              <p id="modelMetadata" class="workspace-hint"></p>
+              <div class="runtime-folder"><p id="modelsDirectory" class="workspace-hint"></p><button type="button" id="openModelsDirectory">Abrir pasta</button><button type="button" id="chooseModelsDirectory">Escolher pasta</button><button type="button" id="refreshModels">Atualizar lista</button></div>
+            </div>
             <div id="runtimeHardware" class="runtime-hardware"></div>
-            <details id="runtimeLaunch" class="runtime-launch" open hidden><summary>Como o modelo vai iniciar</summary><p class="runtime-launch-note">Configuração salva. Os ajustes valem para todos os modelos; o projetor de visão e o modelo draft acompanham o GGUF escolhido.</p><dl id="runtimeLaunchList" class="runtime-launch-list"></dl><details class="runtime-launch-command"><summary>Comando do llama-server</summary><pre><code id="runtimeLaunchCommand"></code></pre></details></details>
+            <details id="runtimeLaunch" class="runtime-launch" open hidden><summary>Como o modelo vai iniciar</summary><p id="runtimeLaunchNote" class="runtime-launch-note">Configuração salva. Os ajustes valem para todos os modelos; o projetor de visão e o modelo draft acompanham o GGUF escolhido.</p><dl id="runtimeLaunchList" class="runtime-launch-list"></dl><details class="runtime-launch-command"><summary>Comando do llama-server</summary><pre><code id="runtimeLaunchCommand"></code></pre></details></details>
             <div class="runtime-tabs" role="tablist" aria-label="Ajustes de inferência">
               <button type="button" id="runtimeLoadTab" role="tab" aria-controls="runtimeLoadPanel" aria-selected="true" data-runtime-tab="load">Carregamento</button>
               <button type="button" id="runtimeGenerationTab" role="tab" aria-controls="runtimeGenerationPanel" aria-selected="false" tabindex="-1" data-runtime-tab="generation">Geração</button>
@@ -289,10 +291,22 @@
                   <div class="setting-row"><label for="runtimeEmbeddingContext">Contexto dos embeddings</label><input id="runtimeEmbeddingContext" type="number" min="512" max="32768" required /></div>
                   <div class="setting-row"><label for="runtimeEmbeddingPort">Porta local dos embeddings</label><input id="runtimeEmbeddingPort" type="number" min="1024" max="65535" required /></div>
                 </div>
-                <footer class="settings-footer runtime-footer"><p id="runtimeSaveHint" class="settings-note">Ajustes valem para todos os modelos. Aplicar recarrega e verifica o modelo atual.</p><button type="button" id="reloadRuntime">Recarregar</button><button type="submit" id="saveRuntime">Aplicar e salvar</button></footer>
+                <footer class="settings-footer runtime-footer"><p id="runtimeSaveHint" class="settings-note">Ajustes valem para todos os modelos. Carregar aplica o modelo escolhido com estes ajustes.</p><button type="button" id="discardRuntime" hidden>Descartar ajustes</button><button type="button" id="unloadModel">Descarregar</button><button type="button" id="saveRuntimeOnly" title="Salva sem iniciar o servidor; o modelo carrega com estes ajustes na próxima mensagem">Salvar sem carregar</button><button type="submit" id="saveRuntime">Carregar modelo</button></footer>
               </fieldset>
             </form>
             <p id="runtimeStatus" role="status" aria-live="polite"></p>
+          </section>
+          <section class="settings-card" aria-labelledby="timeoutsTitle">
+            <header><div><h2 id="timeoutsTitle">Prazos de resposta</h2><p>Quanto tempo eu posso pensar antes de desistir. Vale a partir da próxima chamada ao modelo, sem recarregar.</p></div></header>
+            <form id="timeoutsForm">
+              <div class="setting-row"><label for="timeoutTask">Tarefa inteira, com ferramentas (min)</label><input id="timeoutTask" data-timeout="task" type="number" min="1" max="10080" step="1" required /></div>
+              <div class="setting-row"><label for="timeoutChat">Cada chamada no chat (min)</label><input id="timeoutChat" data-timeout="chat" type="number" min="1" max="10080" step="1" required /></div>
+              <div class="setting-row"><label for="timeoutAutonomous">Cada chamada no modo autônomo (min)</label><input id="timeoutAutonomous" data-timeout="autonomous" type="number" min="1" max="10080" step="1" required /></div>
+              <div class="setting-row"><label for="timeoutToolCreation">Cada chamada ao criar uma ferramenta (min)</label><input id="timeoutToolCreation" data-timeout="tool_creation" type="number" min="1" max="10080" step="1" required /></div>
+              <p id="timeoutsNote" class="settings-note">São prazos totais, não de inatividade: valem mesmo enquanto o modelo ainda gera tokens. O prazo da tarefa limita todos os outros.</p>
+              <div class="settings-footer"><button type="button" id="timeoutsReload">Recarregar</button><button type="submit" id="timeoutsSave">Salvar prazos</button></div>
+            </form>
+            <p id="timeoutsStatus" role="status" aria-live="polite"></p>
           </section>
           <section class="settings-card mcp-card" aria-labelledby="mcpTitle">
             <header><div><h2 id="mcpTitle">Servidores MCP</h2><p>Conecte ferramentas de outros aplicativos à Verna.</p></div></header>
@@ -338,7 +352,7 @@
           </section>
           <section class="settings-card" aria-labelledby="appearanceTitle">
             <header><div><h2 id="appearanceTitle">Aparência</h2><p>Tema, fonte e tamanho. Muda na hora, e eu fico bem em qualquer um.</p></div></header>
-            <div class="setting-row"><div><label for="themePreference">Tema</label><p>Acompanhe o sistema ou escolha uma paleta.</p></div><select id="themePreference"><option value="system">Acompanhar sistema</option><option value="dark">Escuro · Grafite</option><option value="light">Claro · Papel</option><option value="sepia">Sépia · Areia</option><option value="ocean">Oceano · Azul profundo</option><option value="forest">Floresta · Verde musgo</option><option value="amethyst">Ametista · Violeta</option><option value="aurora">Aurora · Céu claro</option><option value="rose">Rosa · Pétala</option></select></div>
+            <div class="setting-row"><div><label for="themePreference">Tema</label><p>Acompanhe o sistema ou escolha uma paleta.</p></div><select id="themePreference"><option value="system">Acompanhar sistema</option><option value="dark">Escuro · Grafite</option><option value="light">Claro · Papel</option><option value="sepia">Sépia · Areia</option><option value="ocean">Oceano · Azul profundo</option><option value="forest">Floresta · Verde musgo</option><option value="amethyst">Ametista · Violeta</option><option value="nord">Nord · Ártico</option><option value="aurora">Aurora · Céu claro</option><option value="rose">Rosa · Pétala</option></select></div>
             <div class="setting-row"><div><label for="fontPreference">Fonte padrão</label><p>Textos da interface e das conversas. Código mantém sua própria fonte.</p></div><select id="fontPreference"><option value="system">Sistema · Sem serifa</option><option value="humanist">Humanista · Calibri / Candara</option><option value="serif">Literária · Georgia</option><option value="mono">Técnica · Consolas</option></select></div>
             <div class="setting-row"><div><label for="scalePreference">Escala da interface</label><p>Ajusta textos, controles e o espaçamento principal.</p></div><select id="scalePreference"><option value="90">Compacta · 90%</option><option value="100">Padrão · 100%</option><option value="110">Confortável · 110%</option><option value="120">Ampliada · 120%</option></select></div>
             <div class="setting-row"><div><label for="widthPreference">Largura da conversa</label><p>Linhas mais curtas para leitura ou mais espaço para trabalhar.</p></div><select id="widthPreference"><option value="focused">Focada</option><option value="balanced">Equilibrada</option><option value="wide">Ampla</option></select></div>
@@ -465,5 +479,6 @@
   <script src="skill-chips.js"></script>
   <script src="mobile.js"></script>
   <script src="permissions.js"></script>
+  <script src="timeouts.js"></script>
 </body>
 </html>

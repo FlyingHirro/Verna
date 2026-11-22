@@ -6,13 +6,15 @@ import unicodedata
 from tools.toolkit_support import schema, prop
 
 SKILLS_DIR = Path(__file__).resolve().parents[1] / 'skills'
-MAX_SKILL_CHARS = 6000
+# Sized so a coordinating skill and its specialists keep their full guidance;
+# moving required rules into optional references lowers small-model reliability.
+MAX_SKILL_CHARS = 12000
 MAX_SKILLS = 32
 NAME = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}\Z')
-MAX_ACTIVE = 3
+MAX_ACTIVE = 4
 MAX_TRIGGERS = 24
 MAX_SUGGESTIONS = 2
-MAX_ACTIVE_CHARS = 12000
+MAX_ACTIVE_CHARS = 32000
 SCHEMA = schema('skills', 'Discover reusable local workflows. list returns descriptions; read activates a named workflow, '
     'which stays active across messages; release ends it once the workflow is complete. '
     'Skills never grant tools, permission or automatic script execution.', {

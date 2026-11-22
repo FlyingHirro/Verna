@@ -8,6 +8,7 @@ from pathlib import Path
 from tools import execution_control as execution
 from tools.browser_snapshot import SNAPSHOT
 from tools.toolkit_support import DATA_DIR, result
+from tools.url_guard import loopback_origin
 
 
 TARGET_KEYS = ('ref', 'selector', 'role', 'label', 'placeholder', 'test_id')
@@ -293,8 +294,11 @@ class BrowserActions:
         wait_kind = self._wait_kind(args) if action == 'wait' else None
         if action in {'select_tab','close_tab'} and 'tab' in args and 'tab_id' in args:
             raise ValueError('Supply tab_id or tab, never both.')
+        preview_origin = None
         if action in {'open', 'navigate', 'new_tab'}:
-            error = self._validate_url(args.get('url', ''))
+            url = args.get('url', '')
+            preview_origin = loopback_origin(url)
+            error = None if preview_origin else self._validate_url(url)
             if error:
                 raise ValueError(error)
         if action == 'open':
@@ -308,12 +312,16 @@ class BrowserActions:
                 raise ValueError('8 sessions already open; close a session first')
             context = self.browser.new_context(service_workers='block', accept_downloads=False,
                                                viewport={'width': 1440, 'height': 900})
+            preview_origins = set()
             context.route('**/*', self._route)
+            # Playwright checks the last registered route first. Only an
+            # explicit tool navigation can add a loopback origin to this set.
+            context.route(lambda url: loopback_origin(url) in preview_origins, lambda route: route.continue_())
             if hasattr(context, 'route_web_socket'):
-                context.route_web_socket('**/*', self._route_web_socket)
+                context.route_web_socket('**/*', lambda socket: self._route_web_socket(socket, preview_origins))
             session_id = uuid.uuid4().hex[:12]
             session = {'context': context, 'page': None, 'used': time.monotonic(), 'refs': {}, 'dialogs': [],
-                       'vision': args.get('vision', 'auto')}
+                       'vision': args.get('vision', 'auto'), 'preview_origins': preview_origins}
             context.on('page', lambda page: self._attach_page(session, page))
             session['page'] = context.new_page()
             self.sessions[session_id] = session
@@ -379,6 +387,9 @@ class BrowserActions:
                 if action == 'new_tab':
                     page = context.new_page()
                     page.set_default_timeout(self._remaining())
+                preview_origins = session['preview_origins']
+                if preview_origin:
+                    preview_origins.add(preview_origin)
                 try:
                     page.goto(args['url'], wait_until='domcontentloaded', timeout=self._remaining())
                     session['page'] = page

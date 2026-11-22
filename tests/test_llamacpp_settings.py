@@ -154,6 +154,107 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(settings.context_window(saved),8192)
             good.lease.assert_called_with(8192,0)
 
+    def _library(self, root):
+        from tests.test_model_library import gguf
+        (root/'a').mkdir();(root/'b').mkdir()
+        first,second=root/'a'/'first.gguf',root/'b'/'second.gguf'
+        gguf(first);gguf(second,extra={'qwen2.block_count':40,'qwen2.context_length':131072})
+        (root/'b'/'mmproj-second.gguf').write_bytes(b'projector')
+        c=configuration(root);c['models_directory']=str(root);c['default_draft']=0
+        c['profiles']={'chat':{**factory_profile(c,first)}}
+        return c,first,second
+
+    def _patched(self, stack, c, target, manager, running=None):
+        """Isolate the factory; returns the _new_manager mock (one call = one server start)."""
+        for name,value in (('_config',c),('_clients',[]),('_manager',running),('_embedding_manager',None)):
+            stack.enter_context(patch.object(factory,name,value))
+        stack.enter_context(patch.object(factory,'configuration_path',return_value=target))
+        return stack.enter_context(patch.object(factory,'_new_manager',return_value=manager))
+
+    def test_new_model_and_its_load_settings_apply_in_one_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c,first,second=self._library(root);target=root/'settings.json'
+            running=Mock();good=Mock();good.lease.return_value=contextlib.nullcontext({})
+            with contextlib.ExitStack() as stack:
+                start=self._patched(stack,c,target,good,running)
+                factory.update_settings({'expected_model':str(first),'model':str(second),'context':65536,
+                                         'runtime':{'gpu_layers':20,'batch_size':512,'ubatch_size':256}})
+                saved=factory.configuration()
+            # The previous server stops once and the new model starts once, already with the new settings.
+            running.close.assert_called_once();start.assert_called_once()
+            good.lease.assert_called_once_with(65536,0)
+            self.assertEqual(settings.chat_profile(saved)['model'],str(second.resolve()))
+            self.assertEqual((saved['runtime']['gpu_layers'],saved['runtime']['batch_size']),(20,512))
+            self.assertEqual(Path(saved['projector']).name,'mmproj-second.gguf')
+            self.assertEqual(settings.chat_profile(json.loads(target.read_text()))['model'],str(second.resolve()))
+
+    def test_files_chosen_with_a_new_model_override_its_detected_companions(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c,first,second=self._library(root);target=root/'settings.json'
+            chosen=root/'b'/'vision.gguf';chosen.write_bytes(b'other projector')
+            good=Mock();good.lease.return_value=contextlib.nullcontext({})
+            with contextlib.ExitStack() as stack:
+                self._patched(stack,c,target,good)
+                factory.update_settings({'model':str(second),'projector':str(chosen)})
+                self.assertEqual(factory.configuration()['projector'],str(chosen.resolve()))
+
+    def test_save_without_loading_persists_and_stops_the_stale_server(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c,first,second=self._library(root);target=root/'settings.json'
+            running=Mock();fresh=Mock()
+            with contextlib.ExitStack() as stack:
+                start=self._patched(stack,c,target,fresh,running)
+                factory.update_settings({'model':str(second),'context':16384,'load':False})
+                start.assert_not_called();running.close.assert_called_once()
+                self.assertIsNone(factory._manager)
+                self.assertEqual(factory.configuration()['default_context'],16384)
+                self.assertEqual(settings.chat_profile(json.loads(target.read_text()))['model'],str(second.resolve()))
+                with self.assertRaisesRegex(ValueError,'load'):factory.update_settings({'load':'yes'})
+
+    def test_loading_unchanged_settings_reuses_the_running_server(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c,first,second=self._library(root);target=root/'settings.json'
+            running=Mock();running.lease.return_value=contextlib.nullcontext({})
+            with contextlib.ExitStack() as stack:
+                start=self._patched(stack,c,target,Mock(),running)
+                snapshot=factory.runtime_settings()
+                factory.update_settings({'expected_model':str(first),'model':str(first),'context':snapshot['launch']['context_requested'],
+                                         'runtime':snapshot['runtime'],'generation':snapshot['generation'],'port':snapshot['port']})
+            start.assert_not_called();running.close.assert_not_called();running.lease.assert_called_once()
+            self.assertFalse(target.exists())
+
+    def test_preview_describes_an_unloaded_model_without_hashing_saving_or_loading(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c,first,second=self._library(root);target=root/'settings.json'
+            with contextlib.ExitStack() as stack:
+                start=self._patched(stack,c,target,Mock())
+                with patch.object(settings,'file_hash',side_effect=AssertionError('hashed')):
+                    preview=factory.preview_settings({'model':str(second),'context':200000,'expected_model':'stale','load':True})
+                    invalid=factory.preview_settings({'model':str(second),'runtime':{'batch_size':64,'ubatch_size':128}})
+                start.assert_not_called()
+                self.assertEqual(settings.chat_profile(factory.configuration())['model'],str(first))
+            self.assertFalse(target.exists())
+            self.assertEqual((preview['model_layers'],preview['max_context']),(40,131072))
+            self.assertEqual(Path(preview['projector']).name,'mmproj-second.gguf')
+            self.assertEqual((preview['launch']['context'],preview['launch']['context_requested']),(131072,200000))
+            self.assertIsNone(preview['error'])
+            self.assertIn('Microbatch',invalid['error'])
+
+    def test_first_setup_can_choose_runtime_and_model_in_one_apply(self):
+        from tests.test_model_library import gguf
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);model=root/'first.gguf';gguf(model)
+            server,backend=root/'llama-server.exe',root/'ggml.dll'
+            for binary in (server,backend):binary.write_bytes(b'fixture')
+            c=settings.migrate({'host':'127.0.0.1','port':18547,'models_directory':str(root),'runtime_logs_root':str(root)})
+            good=Mock();good.lease.return_value=contextlib.nullcontext({})
+            with contextlib.ExitStack() as stack:
+                start=self._patched(stack,c,root/'settings.json',good)
+                with self.assertRaisesRegex(ValueError,'executável'):factory.update_settings({'model':str(model)})
+                factory.update_settings({'expected_model':None,'model':str(model),'executable':str(server),'backend':str(backend)})
+                start.assert_called_once()
+                self.assertEqual(settings.chat_profile(factory.configuration())['model'],str(model.resolve()))
+
     def test_draft_setting_is_kept_but_inactive_on_models_that_cannot_use_it(self):
         c=configuration(Path('.'))
         self.assertEqual(settings.draft_status(c),(2,None))

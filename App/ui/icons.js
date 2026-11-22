@@ -15,7 +15,9 @@
     search: ['M19 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM17 15l5 5'],
     paperclip: ['m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7L13 2', 'm6 15 8-8'],
     compass: ['M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z', 'm16 8-3 5-5 3 3-5Z'],
-    code: ['m8 6-6 6 6 6M16 6l6 6-6 6M14 3l-4 18']
+    code: ['m8 6-6 6 6 6M16 6l6 6-6 6M14 3l-4 18'],
+    folder: ['M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z'],
+    star: ['m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z']
   };
   function create(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -56,7 +58,8 @@
     ['toggleSidebar', 'panel', 'Alternar navegação', true],
     ['openExecution', 'activity', 'Atividade'],
     ['openInference', 'cpu', 'Inferência'],
-    ['openSettings', 'settings', 'Configurações'],
+    ['openSettings', 'settings', 'Configurações', true],
+    ['manageProjects', 'folder', 'Gerenciar projetos', true],
     ['convNewBtn', 'plus', 'Nova conversa'],
     ['openToolPanel', 'grid', 'Ferramentas'],
     ['openCommands', 'search', 'Comandos (Ctrl+K)', true],

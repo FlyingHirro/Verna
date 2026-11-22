@@ -36,9 +36,10 @@ O cabeçalho é opcional e lê três chaves de uma linha cada, sem YAML:
   qualquer canal (desktop, celular, Discord). Desligado por padrão.
 
  O catálogo mostra até 32 skills e relata arquivos inválidos.
-Cada arquivo aceita até 6.000 caracteres UTF-8. Até três skills, somando 12.000
+Cada arquivo aceita até 12.000 caracteres UTF-8. Até quatro skills, somando 32.000
 caracteres de instruções, podem estar ativas ao mesmo tempo; ativar outra libera a
-mais antiga. Arquivos novos/alterados são descobertos no próximo pedido ou chamada
+usada há mais tempo (ler de novo uma skill ativa a marca como recente, então uma
+skill coordenadora como `threejs-game-director` não sai antes das especialistas). Arquivos novos/alterados são descobertos no próximo pedido ou chamada
 de ferramenta; não exigem reinstalação. Uma skill ativa editada no disco é
 substituída pela versão nova no próximo pedido.
 

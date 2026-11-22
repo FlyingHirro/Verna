@@ -125,6 +125,28 @@ class LlamaCppThinkingTests(unittest.TestCase):
         self.assertNotIn('THINKING MODE IS ON',requests[0]['messages'][0]['content'])
         self.assertEqual(result['message']['thinking'], ''.join(thoughts))
 
+    def test_context_and_speed_update_while_the_model_is_still_thinking(self):
+        text = []
+        events = [{'choices': [{'delta': {'reasoning_content': 'step '}}],
+                   'timings': {'cache_n': 4000, 'prompt_n': 400, 'predicted_n': n, 'predicted_per_second': 8.0}}
+                  for n in (1, 2)]
+        events += [{'choices': [{'delta': {'content': 'done'}, 'finish_reason': 'stop'}]},
+                   {'choices': [], 'usage': {'prompt_tokens': 4400, 'completion_tokens': 3}}]
+
+        def factory(**kwargs):
+            body = ''.join('data: ' + json.dumps(e) + '\n\n' for e in events) + 'data: [DONE]\n\n'
+            return LlamaCppClient('http://127.0.0.1', RUNTIME,
+                                  transport=httpx.MockTransport(lambda r: httpx.Response(200, text=body)))
+
+        core = VernaCore(None, persistir=False, on_texto=text.append)
+        with patch('App.verna_core.inference_client', side_effect=factory):
+            core._consultar_modelo_streaming({'model': 'fixture', 'messages': core.historico,
+                'think': True, 'options': {'num_ctx': 32768}}, timeout=5)
+        live = [e for e in text if e['kind'] == 'context']
+        # First live update arrives with the first thought, not after the call ends.
+        self.assertEqual((live[0]['used'], live[0]['maximum'], live[0]['rate']), (4401, 32768, 8.0))
+        self.assertEqual(live[-1]['used'], 4403)
+
     def test_old_gemma_template_prefills_native_channel_and_is_idempotent(self):
         template = """{%- if add_generation_prompt -%}
 {%- if ns.prev_message_type != 'tool_response' and ns.prev_message_type != 'tool_call' -%}

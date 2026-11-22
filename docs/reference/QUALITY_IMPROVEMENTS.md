@@ -99,7 +99,11 @@ Os dez itens foram implementados no núcleo, nas ferramentas e na interface.
 - `VERNA_MODEL`: padrão `VernaGem2-MTP-QAT`, preservando o modelo anterior do núcleo.
 - `VERNA_VISION_MODEL`: usa o modelo principal quando não informado.
 - `VERNA_EMBED_MODEL`: padrão `nomic-embed-text`.
-- `VERNA_TASK_TIMEOUT`: prazo total da tarefa em segundos; padrão `1800`.
+- Prazos de resposta, em segundos. Ajustáveis em Configurações › Prazos de resposta, valendo na próxima chamada ao modelo sem reiniciar; a variável de ambiente, quando definida, tem prioridade e trava o campo:
+  - `VERNA_TASK_TIMEOUT`: prazo total da tarefa, ferramentas incluídas; padrão `3600`. Limita todos os outros.
+  - `VERNA_CHAT_TIMEOUT`: cada chamada ao modelo no chat; padrão `3600`.
+  - `VERNA_AUTONOMOUS_TIMEOUT`: cada chamada no modo autônomo; padrão `12000`.
+  - `VERNA_TOOL_CREATION_TIMEOUT`: cada chamada ao criar uma ferramenta; padrão `1800`.
 - `VERNA_DATA_DIR`: continua controlando a pasta de dados. A telemetria fica em `ollama-requests.sqlite3` (nome histórico), com retenção das últimas 5.000 chamadas, sem prompts, respostas ou credenciais.
 As configurações são lidas ao iniciar o processo. Reinicie a Verna para carregar as alterações.
 ## Contrato de resultados

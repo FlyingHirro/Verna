@@ -270,8 +270,8 @@ Low-chroma neutrals tinted toward each theme's hue, with a single desaturated ac
 - **Code Well** (`code-bg`): fenced code blocks.
 - **Danger** (`danger`): the full-access permission level, recording state, approval errors. Pale pink on dark themes, crimson on light ones.
 
-### The eight palettes
-All define the same 13 tokens in `App/ui/appearance.css`; full values for the six not listed in the frontmatter are in `.impeccable/design.json`.
+### The nine palettes
+All define the same 13 tokens in `App/ui/appearance.css`; full values for the six not listed in the frontmatter are in `.impeccable/design.json`, and Nord's are in `appearance.css` only.
 
 | Theme (UI label) | Scheme | bg | accent |
 |---|---|---|---|
@@ -281,13 +281,14 @@ All define the same 13 tokens in `App/ui/appearance.css`; full values for the si
 | ocean · Azul profundo | dark | `#101d2a` | `#79cced` |
 | forest · Verde musgo | dark | `#14221c` | `#a4d49a` |
 | amethyst · Violeta | dark | `#201a2b` | `#d2b1f2` |
+| nord · Ártico | dark | `#2e3440` | `#88c0d0` |
 | aurora · Céu claro | light | `#f1f7fb` | `#246581` |
 | rose · Pétala | light | `#fcf4f5` | `#984466` |
 
 `appearance.js` sets `data-theme` and `data-color-scheme` on `<html>` before first paint. Per-scheme extras key off `data-color-scheme` (light syntax-highlight colors, diff colors) or `data-theme`.
 
 ### Named Rules
-**The Token-Only Rule.** New UI uses the 13 semantic tokens and nothing else for surface, text, border and accent. A hex literal in a component is a bug in seven of the eight themes.
+**The Token-Only Rule.** New UI uses the 13 semantic tokens and nothing else for surface, text, border and accent. A hex literal in a component is a bug in eight of the nine themes.
 
 **The One Accent Rule.** Each theme has exactly one accent. Status hues (success, warning, error, diff) are the only other chromatic colors, and they appear only to report state, never to decorate.
 

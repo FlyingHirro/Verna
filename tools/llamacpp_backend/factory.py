@@ -64,7 +64,7 @@ def supervisor():
             config = configuration()
             _require_runtime(config)
             if not settings.chat_profile(config).get('model'):
-                raise ValueError('Escolha e carregue um GGUF em Configurações → Modelo local.')
+                raise ValueError('Escolha e carregue um GGUF em Configurações → Modelo e inferência.')
             _manager = _new_manager(config)
         return _manager
 
@@ -119,18 +119,43 @@ def _idle():
 
 def _require_runtime(config):
     if not config.get('executable') or not config.get('backend'):
-        raise ValueError('Escolha o executável llama-server e o backend de GPU em Configurações → Runtime e aplique os ajustes.')
+        raise ValueError('Escolha o executável llama-server e o backend de GPU em Configurações → Modelo e inferência → Arquivos e servidor.')
 
 
-def _commit(candidate):
-    """Validate/load once, then persist. Failure retains the previous configuration."""
+def _same(first, second):
+    volatile = ('model_metadata_error',)
+    return {k: v for k, v in first.items() if k not in volatile} == {k: v for k, v in second.items() if k not in volatile}
+
+
+def _commit(candidate, load=True):
+    """Validate, then load once and persist. Failure retains the previous configuration.
+
+    load=False persists without starting a server; a running one no longer matches
+    the saved settings, so it is stopped and the next message starts the new one.
+    """
     global _manager, _embedding_manager, _config
     settings.validate(candidate)
     _idle()
-    if not settings.chat_profile(candidate).get('model'):
+    original = configuration()
+    has_model = bool(settings.chat_profile(candidate).get('model'))
+    if not settings.chat_profile(original).get('model'):
         _require_runtime(candidate)
-        settings.save(configuration_path(), candidate)
-        _config = candidate
+    unchanged = _same(candidate, settings.migrate(original))
+    if unchanged and has_model and load:
+        # Nothing changed: make sure it is running, without a restart.
+        with supervisor().lease(settings.context_window(original), settings.effective_draft(original)):
+            pass
+        return metadata()
+    if not has_model or not load:
+        if not unchanged:
+            settings.save(configuration_path(), candidate)
+            if _manager is not None:
+                _manager.close()
+                _manager = None
+            if _embedding_manager is not None and candidate.get('embedding') != original.get('embedding'):
+                _embedding_manager.close()
+                _embedding_manager = None
+            _config = candidate
         return metadata()
     if _manager is not None:
         _manager.close()
@@ -139,7 +164,7 @@ def _commit(candidate):
     try:
         with manager.lease(settings.context_window(candidate), settings.effective_draft(candidate)):
             pass
-        candidate.pop('model_metadata_error',None)
+        candidate.pop('model_metadata_error', None)
         settings.save(configuration_path(), candidate)
     except BaseException:
         manager.close()
@@ -152,59 +177,36 @@ def _commit(candidate):
 
 
 def select_model(path):
-    from .model_library import profile
-    with _lock:
-        original = configuration()
-        _idle()
-        candidate = settings.migrate(original)
-        if not settings.chat_profile(original).get('model'):
-            _require_runtime(original)
-        selected = profile(candidate, path)
-        previous = settings.chat_profile(original)
-        if previous.get('model') and selected['model'] == str(Path(previous['model']).resolve()) and selected['model_sha256'] == previous.get('model_sha256'):
-            with supervisor().lease(settings.context_window(original), settings.effective_draft(original)):
-                pass
-            return metadata()
-        candidate['profiles'] = {'chat': selected}
-        # Runtime, generation, context and draft settings are universal and carry over.
-        # Projector and draft GGUFs only fit the model they were made for, so they follow it.
-        for key in settings.COMPANION_FIELDS:
-            candidate.pop(key, None)
-        model = Path(path)
-        companions = [model.with_name(model.stem + '-mmproj.gguf')]
-        # Prefer exact pairing; never guess between multiple projectors.
-        siblings = list(model.parent.glob('*mmproj*.gguf'))
-        if len(siblings) == 1:
-            companions += siblings
-        companion = next((p for p in companions if p.is_file()), None)
-        if companion:
-            candidate['projector'] = str(companion.resolve())
-            candidate['projector_sha256'] = settings.file_hash(companion)
-        return _commit(candidate)
+    """Load a GGUF with the saved (universal) settings; kept for the mobile companion."""
+    return update_settings({'model': path})
+
+
+def _snapshot(config):
+    """Settings and model capabilities the UI shows for a configuration."""
+    profile = settings.chat_profile(config)
+    return {'model': profile.get('alias', ''), 'model_path': profile.get('model'),
+            'model_layers': profile.get('layers'), 'cpu_threads': os.cpu_count() or 1,
+            'context': settings.context_window(config), 'max_context': profile.get('context', 1048576),
+            'draft_tokens': config.get('default_draft', 0), 'mtp_layers': profile.get('mtp_layers', 0),
+            'runtime': {**settings.RUNTIME_DEFAULTS, **config.get('runtime', {})},
+            'generation': {**settings.GENERATION_DEFAULTS, **config.get('generation', {})},
+            'projector': config.get('projector', ''), 'draft_model': config.get('draft', ''),
+            'executable': config.get('executable', ''), 'backend': config.get('backend', ''),
+            'embedding_model': config.get('embedding', {}).get('model', ''),
+            'embedding_context': config.get('embedding', {}).get('context', 2048),
+            'embedding_port': config.get('embedding', {}).get('port', 18548),
+            'port': config['port'], 'config_path': str(configuration_path()),
+            'launch': _launch_plan(config)}
 
 
 def runtime_settings():
-    """Small UI snapshot; no loading or hashing."""
+    """Small UI snapshot of the saved configuration; no loading or hashing."""
     with _lock:
         config = configuration()
-        profile = settings.chat_profile(config)
         manager = _manager
         loaded = bool(manager and manager.current and manager.driver.alive(manager.current))
-        context = settings.context_window(config)
-        return {'model': profile.get('alias', ''), 'model_path': profile.get('model'),
-                'model_layers': profile.get('layers'), 'cpu_threads': os.cpu_count() or 1,
-                'context': context, 'max_context': profile.get('context', 1048576),
-                'draft_tokens': config.get('default_draft', 0), 'mtp_layers': profile.get('mtp_layers', 0),
-                'runtime': {**settings.RUNTIME_DEFAULTS, **config.get('runtime', {})},
-                'generation': {**settings.GENERATION_DEFAULTS, **config.get('generation', {})},
-                'projector': config.get('projector', ''), 'draft_model': config.get('draft', ''),
-                'executable': config.get('executable', ''), 'backend': config.get('backend', ''),
-                'embedding_model': config.get('embedding',{}).get('model',''),
-                'embedding_context': config.get('embedding',{}).get('context',2048),
-                'embedding_port': config.get('embedding',{}).get('port',18548),
-                'port': config['port'], 'config_path': str(configuration_path()),
-                'loaded': loaded, 'last_error': (manager.fault if manager else None) or config.get('model_metadata_error'),
-                'launch': _launch_plan(config)}
+        return {**_snapshot(config), 'loaded': loaded,
+                'last_error': (manager.fault if manager else None) or config.get('model_metadata_error')}
 
 
 def _launch_plan(config):
@@ -238,58 +240,113 @@ def _launch_plan(config):
     return plan
 
 
-def update_settings(changes):
-    with _lock:
-        candidate = settings.migrate(configuration())
-        allowed = {'context', 'draft_tokens', 'runtime', 'generation', 'projector', 'draft_model', 'executable', 'backend', 'port',
-                   'embedding_model', 'embedding_context', 'embedding_port', 'expected_model'}
-        if not isinstance(changes, dict) or set(changes) - allowed:
-            raise ValueError('Configuração desconhecida.')
-        if 'expected_model' in changes and changes['expected_model'] != settings.chat_profile(candidate).get('model'):
-            raise ValueError('O modelo mudou. Recarregue as configurações antes de aplicar.')
-        for key, value in changes.items():
-            if key == 'expected_model':
+def _companion_projector(model):
+    """The vision projector shipped with a GGUF: exact name, or the only mmproj beside it."""
+    companions = [model.with_name(model.stem + '-mmproj.gguf')]
+    # Prefer exact pairing; never guess between multiple projectors.
+    siblings = list(model.parent.glob('*mmproj*.gguf'))
+    if len(siblings) == 1:
+        companions += siblings
+    return next((p for p in companions if p.is_file()), None)
+
+
+_FIELDS = {'model', 'context', 'draft_tokens', 'runtime', 'generation', 'projector', 'draft_model', 'executable', 'backend',
+           'port', 'embedding_model', 'embedding_context', 'embedding_port', 'expected_model'}
+
+
+def _candidate(changes, digest=True):
+    """The configuration these changes produce. digest=False (previews) never hashes files."""
+    hash_of = settings.file_hash if digest else (lambda path: None)
+    candidate = settings.migrate(configuration())
+    if not isinstance(changes, dict) or set(changes) - _FIELDS:
+        raise ValueError('Configuração desconhecida.')
+    current = settings.chat_profile(candidate).get('model')
+    if 'expected_model' in changes and changes['expected_model'] != current:
+        raise ValueError('O modelo mudou. Recarregue as configurações antes de aplicar.')
+    target = changes.get('model')
+    if target and (not current or Path(target).resolve() != Path(current).resolve()):
+        from .model_library import profile
+        candidate['profiles'] = {'chat': profile(candidate, target, digest)}
+        candidate.pop('model_metadata_error', None)
+        # Runtime, generation, context and draft settings are universal and carry over.
+        # Projector and draft GGUFs only fit the model they were made for, so they follow it;
+        # files chosen in these same changes still apply below.
+        for key in settings.COMPANION_FIELDS:
+            candidate.pop(key, None)
+        companion = _companion_projector(Path(target))
+        if companion:
+            candidate['projector'] = str(companion.resolve())
+            candidate['projector_sha256'] = hash_of(companion)
+    for key, value in changes.items():
+        if key in ('expected_model', 'model', 'embedding_context', 'embedding_port'):
+            continue
+        elif key == 'embedding_model':
+            if not value:
+                candidate.pop('embedding', None)
                 continue
-            elif key == 'embedding_model':
-                if not value:
-                    candidate.pop('embedding', None)
-                    continue
+            path = Path(value).expanduser().resolve(strict=True)
+            if str(path) != candidate.get('embedding', {}).get('model'):
+                from .model_library import metadata as inspect
+                if inspect(path)['kind'] != 'embedding':
+                    raise ValueError('Escolha um GGUF de embeddings.')
+                candidate.setdefault('embedding', {}).update(model=str(path), alias=path.stem,
+                    model_sha256=hash_of(path), legacy_aliases=[])
+        elif key in ('runtime', 'generation'):
+            defaults = settings.RUNTIME_DEFAULTS if key == 'runtime' else settings.GENERATION_DEFAULTS
+            if not isinstance(value, dict) or set(value) - set(defaults):
+                raise ValueError('Parâmetro desconhecido em ' + key)
+            candidate[key].update(value)
+        elif key in ('projector', 'draft_model', 'executable', 'backend'):
+            target_key = 'draft' if key == 'draft_model' else key
+            if value:
                 path = Path(value).expanduser().resolve(strict=True)
-                if str(path) != candidate.get('embedding',{}).get('model'):
-                    from .model_library import metadata as inspect
-                    if inspect(path)['kind'] != 'embedding':
-                        raise ValueError('Escolha um GGUF de embeddings.')
-                    candidate.setdefault('embedding',{}).update(model=str(path), alias=path.stem,
-                        model_sha256=settings.file_hash(path), legacy_aliases=[])
-            elif key in ('embedding_context', 'embedding_port'):
-                continue
-            elif key in ('runtime', 'generation'):
-                defaults = settings.RUNTIME_DEFAULTS if key == 'runtime' else settings.GENERATION_DEFAULTS
-                if not isinstance(value, dict) or set(value) - set(defaults):
-                    raise ValueError('Parâmetro desconhecido em ' + key)
-                candidate[key].update(value)
-            elif key in ('projector', 'draft_model', 'executable', 'backend'):
-                target = 'draft' if key == 'draft_model' else key
-                if value:
-                    path = Path(value).expanduser().resolve(strict=True)
-                    if not path.is_file():
-                        raise ValueError('Escolha um arquivo: ' + str(path))
-                    if target in ('projector', 'draft') and path.suffix.lower() != '.gguf':
-                        raise ValueError('Escolha um arquivo GGUF.')
-                    if str(path) != candidate.get(target):
-                        candidate[target], candidate[target + '_sha256'] = str(path), settings.file_hash(path)
-                elif target in ('projector', 'draft'):
-                    candidate.pop(target, None)
-                    candidate.pop(target + '_sha256', None)
-                else:
-                    raise ValueError('O executável e backend não podem ficar vazios.')
+                if not path.is_file():
+                    raise ValueError('Escolha um arquivo: ' + str(path))
+                if target_key in ('projector', 'draft') and path.suffix.lower() != '.gguf':
+                    raise ValueError('Escolha um arquivo GGUF.')
+                if str(path) != candidate.get(target_key):
+                    candidate[target_key], candidate[target_key + '_sha256'] = str(path), hash_of(path)
+            elif target_key in ('projector', 'draft'):
+                candidate.pop(target_key, None)
+                candidate.pop(target_key + '_sha256', None)
             else:
-                candidate[{'context':'default_context', 'draft_tokens':'default_draft'}.get(key, key)] = value
-        if candidate.get('embedding'):
-            for key in ('embedding_context', 'embedding_port'):
-                if key in changes:
-                    candidate['embedding'][key.removeprefix('embedding_')] = changes[key]
-        return _commit(candidate)
+                raise ValueError('O executável e backend não podem ficar vazios.')
+        else:
+            candidate[{'context': 'default_context', 'draft_tokens': 'default_draft'}.get(key, key)] = value
+    if candidate.get('embedding'):
+        for key in ('embedding_context', 'embedding_port'):
+            if key in changes:
+                candidate['embedding'][key.removeprefix('embedding_')] = changes[key]
+    return candidate
+
+
+def update_settings(changes):
+    """Apply a model choice and its settings together: one validation, at most one load.
+
+    changes['load'] (default True) starts the server now; False only saves.
+    """
+    with _lock:
+        if not isinstance(changes, dict):
+            raise ValueError('Configuração desconhecida.')
+        load = changes.get('load', True)
+        if type(load) is not bool:
+            raise ValueError('load deve ser verdadeiro ou falso.')
+        return _commit(_candidate({k: v for k, v in changes.items() if k != 'load'}), load)
+
+
+def preview_settings(changes):
+    """How the model would start with these unsaved changes. Never loads, saves or hashes."""
+    with _lock:
+        if not isinstance(changes, dict):
+            raise ValueError('Configuração desconhecida.')
+        candidate = _candidate({k: v for k, v in changes.items() if k not in ('expected_model', 'load')}, digest=False)
+        snapshot = _snapshot(candidate)
+        try:
+            settings.validate(candidate)
+            snapshot['error'] = None
+        except ValueError as exc:
+            snapshot['error'] = str(exc)
+        return snapshot
 
 
 def set_models_directory(directory):

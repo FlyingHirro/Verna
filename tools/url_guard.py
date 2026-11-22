@@ -11,6 +11,25 @@ _REDIRECT_CODES = {301, 302, 303, 307, 308}
 _MAX_REDIRECTS = 8
 
 
+def loopback_origin(url):
+    """Return the HTTP(S) origin for localhost or a literal loopback address."""
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        if (parsed.scheme not in {'http', 'https'} or not host
+                or parsed.username is not None or parsed.password is not None):
+            return None
+        if host != 'localhost':
+            address = ipaddress.ip_address(host)
+            if not address.is_loopback or '%' in host:
+                return None
+            host = str(address)
+        port = parsed.port
+        return parsed.scheme, host, port if port is not None else (443 if parsed.scheme == 'https' else 80)
+    except ValueError:
+        return None
+
+
 def validate_public_url(url):
     """Return an explanation when URL targets a local/non-public address."""
     try:

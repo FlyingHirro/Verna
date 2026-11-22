@@ -144,6 +144,19 @@ class Api(WorkspaceFeatures):
         from tools import permissions
         return {'level': permissions.set_level(level)}
 
+    def obter_prazos(self):
+        """Desktop settings only: answer time limits, their source and defaults."""
+        from tools import model_config
+        return model_config.timeout_settings()
+
+    def salvar_prazos(self, values):
+        """Desktop settings only; applies to the next model call."""
+        from tools import model_config
+        try:
+            return {'ok': True, 'timeouts': model_config.save_timeouts(values)}
+        except (OSError, ValueError) as exc:
+            return {'ok': False, 'error': str(exc)}
+
     def configurar_mcp(self, action='get', config=None, server=None):
         """Desktop settings only. Models cannot edit the MCP server configuration."""
         from tools import mcp_client
@@ -261,15 +274,26 @@ class Api(WorkspaceFeatures):
             return {'ok':False, 'error':'Aguarde a geração terminar.'}
         try:
             from tools.llamacpp_backend.factory import update_settings
+            # One call carries the model choice and how it loads (changes['model'], changes['load']).
             result = update_settings(changes)
             for core in self._cores.values():
                 core._json_tool_mode = core._native_safe_mode = False
                 core._observacao_tokens = None
-            return {'ok':True, **result}
+            if result.get('model_path') and (not isinstance(changes, dict) or changes.get('load', True)):
+                self.aquecer_prefixo_em_segundo_plano()  # Runs once the send lock below is released.
+            return {'ok':True, **result, 'thinking':opcoes_nivel_thinking()}
         except (OSError, ValueError, RuntimeError) as exc:
             return {'ok':False, 'error':str(exc)}
         finally:
             self._envio_lock.release()
+
+    def previsualizar_configuracao_modelo(self, changes):
+        """Model capabilities and launch plan for unsaved choices; never loads or saves."""
+        try:
+            from tools.llamacpp_backend.factory import preview_settings
+            return {'ok':True, **preview_settings(changes)}
+        except (OSError, ValueError, RuntimeError, UnicodeError) as exc:
+            return {'ok':False, 'error':str(exc)}
 
     def escolher_arquivo_modelo(self, kind):
         filters = {'projector':('Projetor de visão (*.gguf)',), 'draft_model':('Modelo draft (*.gguf)',),

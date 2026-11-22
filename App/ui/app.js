@@ -4,7 +4,9 @@ window.vernaUI = {
     if (payload.kind === 'context') {
       const used = payload.used, max = payload.maximum;
       if (Number.isFinite(used) && Number.isFinite(max) && max > 0) {
-        const label = `ctx ${used}/${max} | ${(100 * used / max).toFixed(1)}%`;
+        const rate = Number.isFinite(payload.rate) && payload.rate > 0 ? ` | ${payload.rate.toFixed(1)} tok/s` : '';
+        const label = `ctx ${used}/${max} | ${(100 * used / max).toFixed(1)}%${rate}`;
+        if (rate) window.vernaExperience?.liveRate(payload.rate);
         contextUsage.set(conversaAtivaId, label);
         document.getElementById('contextUsage').textContent = label;
       }

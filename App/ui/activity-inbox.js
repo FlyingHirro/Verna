@@ -3,7 +3,7 @@
   const el=id=>document.getElementById(id), node=(tag,text)=>Object.assign(document.createElement(tag),{textContent:text});
   const slot=el('contextActivity'),panel=document.createElement('section');panel.id='activityInbox';panel.hidden=true;
   const nav=document.createElement('nav');nav.className='activity-subviews';nav.setAttribute('aria-label','Visualização de atividade');
-  const execution=node('button','Execução'),inbox=node('button','Caixa de entrada');execution.type=inbox.type='button';nav.append(execution,inbox);slot.prepend(nav);slot.append(panel);
+  const execution=node('button','Execução'),inbox=node('button','Caixa de entrada');execution.type=inbox.type='button';nav.append(execution,inbox);execution.setAttribute('aria-pressed','true');inbox.setAttribute('aria-pressed','false');slot.prepend(nav);slot.append(panel);
   let ticket=0,timer=null;
   function choose(show){window.dispatchEvent(new Event('verna:operation-close'));panel.hidden=!show;el('executionPanel').hidden=show;execution.setAttribute('aria-pressed',String(!show));inbox.setAttribute('aria-pressed',String(show));if(show)refresh();}
   window.addEventListener('verna:activity-operation',()=>{panel.hidden=true;execution.setAttribute('aria-pressed','false');inbox.setAttribute('aria-pressed','false');});

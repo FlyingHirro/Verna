@@ -3,9 +3,10 @@
 :root[data-color-scheme=light] { --diff-added: #21643e; --diff-removed: #a12d3b; }
 .result-preview:not([hidden]) { display: flex; flex-direction: column; overflow: hidden; }
 .result-preview > header { flex: 0 0 auto; margin-bottom: 14px; }
-#contextTabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; flex: 0 0 auto; padding: 4px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg); margin-bottom: 18px; }
-#contextTabs button { min-width: 0; padding: 9px 3px; font-size: var(--text-xs); border: 1px solid transparent; background: transparent; color: var(--text-muted); border-radius: 7px; }
-#contextTabs button[aria-selected=true] { color: var(--text); background: var(--accent-soft); border-color: var(--border-strong); box-shadow: 0 1px 5px #0002; }
+#contextTabs { display: flex; gap: 0; flex: 0 0 auto; overflow-x: auto; scrollbar-width: none; padding: 0; border: 0; border-bottom: 1px solid var(--border-strong); border-radius: 0; background: none; margin: 0 0 1rem; }
+#contextTabs button { flex: 1 0 auto; min-width: 0; min-height: 2.25rem; margin-bottom: -1px; padding: .55rem .4rem; font-size: var(--text-xs); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-muted); }
+#contextTabs button:hover { color: var(--text); box-shadow: none; }
+#contextTabs button[aria-selected=true] { color: var(--text); background: transparent; border-bottom-color: var(--accent); box-shadow: none; }
 #resultPreview > [role=tabpanel] { min-height: 0; overflow: auto; flex: 1; padding-right: 3px; scrollbar-gutter: stable; }
 .inspector-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .inspector-heading h3 { font-size: var(--text-md); margin: 0; }

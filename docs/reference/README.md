@@ -19,9 +19,10 @@ python -m venv .venv
 ```
 
 O chat, a visão, os agentes e os embeddings da memória usam llama.cpp.
-Em **Configurações → Modelo local**, escolha o GGUF; em **Inferência do modelo**,
+Em **Configurações → Modelo e inferência**, escolha o GGUF e, no mesmo cartão,
 ajuste contexto, draft/MTP, geração, GPU, cache KV, projetor e embeddings.
-**Aplicar e salvar** carrega e verifica os ajustes antes de persistir a escolha.
+**Carregar modelo** carrega o modelo escolhido com esses ajustes, uma única vez,
+e só então persiste a escolha; **Salvar sem carregar** guarda tudo para a próxima mensagem.
 Uma falha preserva a configuração anterior e permite outra tentativa sem reiniciar.
 
 As preferências ficam em `config/llamacpp.json`, fora dos logs de execução.
@@ -52,16 +53,19 @@ do Google.
 
 ### Escolher um modelo
 
-Em **Configurações → Modelo local**, use **Escolher pasta** para apontar para
+Em **Configurações → Modelo e inferência**, use **Escolher pasta** para apontar para
 seus GGUFs (subpastas também são pesquisadas), ou **Abrir pasta** para adicionar
-arquivos à biblioteca atual. Clique em **Atualizar lista**, escolha o modelo e
-clique em **Carregar modelo**. A escolha fica salva para a próxima abertura.
+arquivos à biblioteca atual. Clique em **Atualizar lista** e escolha o modelo.
+Escolher não carrega nada: camadas, limite de contexto, MTP, projetor detectado e
+o comando de **Como o modelo vai iniciar** passam a mostrar uma prévia desse GGUF,
+para ajustar o carregamento antes. A escolha fica salva para a próxima abertura.
 Não é necessário editar JSON nem calcular hashes manualmente.
 
-**Inferência do modelo** organiza os ajustes em **Carregamento**, **Geração** e
-**Arquivos e servidor**. Use os sliders ou digite um valor exato ao lado.
-O offload da GPU acompanha as camadas do GGUF, incluindo a saída, com opções
-**Automático** e **Usar máximo**. Os ajustes entram em vigor em **Aplicar e salvar**.
+Os ajustes ficam em **Carregamento**, **Geração** e **Arquivos e servidor**.
+Use os sliders ou digite um valor exato ao lado. O offload da GPU acompanha as
+camadas do GGUF escolhido, incluindo a saída, com opções **Automático** e
+**Usar máximo**. **Carregar modelo** aplica modelo e ajustes juntos;
+**Descartar ajustes** volta ao que está salvo.
 
 A biblioteca lê arquitetura, camadas, contexto e template do GGUF. Pensamento é
 inferido do template; o runtime usa o parser nativo do llama.cpp. Isso não garante

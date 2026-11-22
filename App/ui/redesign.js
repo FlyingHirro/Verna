@@ -25,6 +25,22 @@
     el('openToolPanel').setAttribute('aria-expanded', String(el('toolPanel').open));
   };
   el('toolPanel').addEventListener('toggle', () => el('openToolPanel').setAttribute('aria-expanded', String(el('toolPanel').open)));
+  // The tool list is a popover over the conversation list: it closes when the
+  // choice is made, on Escape (focus returns to its trigger) or a click elsewhere.
+  const closeTools = (refocus = false) => {
+    if (!el('toolPanel').open) return;
+    el('toolPanel').open = false;
+    if (refocus) el('openToolPanel').focus();
+  };
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.rail-tools')) closeTools();
+  });
+  el('toolPanel').addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.stopPropagation(); closeTools(true); }
+  });
+  el('toolPanel').addEventListener('click', event => {
+    if (event.target.closest('.tool-shortcut > button:first-child')) closeTools();
+  });
   el('openToolPanel').setAttribute('aria-controls', 'toolPanel');
   el('openToolPanel').setAttribute('aria-expanded', 'false');
   let pinned = read('verna.pinnedTools', []);
@@ -46,8 +62,9 @@
     const key = source.dataset.workspace || source.id;
     const wrap = document.createElement('div'); wrap.className = 'tool-shortcut'; source.before(wrap); wrap.append(source);
     source.title ||= `Abrir ${source.textContent}`;
-    const pin = node('button', '☆'); pin.type = 'button'; pin.className = 'pin-tool';
+    const pin = document.createElement('button'); pin.type = 'button'; pin.className = 'pin-tool';
     pin.title = `Fixar ou desafixar ${source.textContent}`; pin.setAttribute('aria-label', pin.title);
+    pin.append(window.vernaIcons?.create('star') || document.createTextNode('☆'));
     pin.onclick = () => { pinned = pinned.includes(key) ? pinned.filter(k => k !== key) : [...pinned, key]; save('verna.pinnedTools', pinned); renderPins(); };
     wrap.append(pin);
   }
@@ -61,7 +78,7 @@
     el('openExecution').setAttribute('aria-expanded', String(!el('executionPanel').hidden));
   };
   el('executionHistory').onclick = () => el('openActions').click();
-  let started = null, elapsed = null, firstThought = null, snapshot = {}, cancelRequested = false;
+  let started = null, elapsed = null, firstThought = null, snapshot = {}, cancelRequested = false, liveRate = null;
   const pending = new Map();
   let eventSequence = 0;
   function eventCard(title) {
@@ -119,7 +136,8 @@
         }
       } else eventCard(`${payload.nome} · Resultado sem identificador de chamada`);
     },
-    generationStart() { started = performance.now(); cancelRequested = false; elapsed = firstThought = null; eventCard('Solicitação enviada · Pensando'); },
+    generationStart() { started = performance.now(); cancelRequested = false; elapsed = firstThought = liveRate = null; eventCard('Solicitação enviada · Pensando'); },
+    liveRate(rate) { liveRate = rate; if (el('inferencePanel').open) renderMetrics(); },
     cancelRequested() { cancelRequested = true; eventCard('Interrupção solicitada ao backend'); },
     firstThought() { if (started !== null && firstThought === null) firstThought = (performance.now() - started) / 1000; },
     generationEnd(state) {
@@ -148,7 +166,7 @@
       ['Primeiro trecho de pensamento', firstThought === null ? 'Indisponível' : `${firstThought.toFixed(2)} s após envio`],
       ['Última chamada ao modelo', last ? `${last.model} · ${last.status} · ${(last.duration_ms / 1000).toFixed(2)} s` : 'Indisponível'],
       ['Tokens de entrada / saída', last ? `${last.prompt_eval_count ?? '—'} / ${last.eval_count ?? '—'}` : 'Indisponível'],
-      ['Tokens por segundo', rate == null ? 'Sem medição de geração nesta chamada' : rate.toFixed(2)], ['Janela de contexto', context == null ? 'Sem modelo configurado' : `${context} tokens${runtime.loaded === false ? ' (configurada)' : ''}`],
+      ['Tokens por segundo', started !== null && liveRate != null ? `${liveRate.toFixed(2)} (ao vivo)` : rate == null ? 'Sem medição de geração nesta chamada' : rate.toFixed(2)], ['Janela de contexto', context == null ? 'Sem modelo configurado' : `${context} tokens${runtime.loaded === false ? ' (configurada)' : ''}`],
       ['Tempo até primeiro token', last?.first_token_ms == null ? 'Indisponível' : `${last.first_token_ms.toFixed(0)} ms`],
       ['RAM do sistema', `${gib(memory.ram_used)} / ${gib(memory.ram_total)}`],
       ['VRAM dedicada do sistema', `${gib(memory.vram_used)} / ${gib(memory.vram_total)}`],

@@ -33,6 +33,16 @@ def timing_metadata(body):
         result['prompt_cached_tokens'] = cached
     return result
 
+def live_progress(event):
+    """Running counts from llama-server's per-token timings, or None."""
+    timings=event.get('timings') or {}
+    counts=[timings.get(k) for k in ('cache_n','prompt_n','predicted_n')]
+    if not all(type(v) is int and v>=0 for v in counts):return None
+    progress={'prompt_tokens':counts[0]+counts[1],'generated_tokens':counts[2]}
+    rate=timings.get('predicted_per_second')
+    if isinstance(rate,(int,float)) and rate>0:progress['tokens_per_second']=rate
+    return progress
+
 def messages_to_openai(messages):
     out=[];pending=[]
     for turn,original in enumerate(messages):
@@ -118,7 +128,11 @@ def verna_chunks(events,model):
         message={'role':'assistant','content':delta.get('content') or ''}
         reasoning=delta.get('reasoning_content') or delta.get('reasoning')
         if reasoning:message['thinking']=reasoning
-        if message['content'] or reasoning:yield {'model':model,'done':False,'message':message}
+        if message['content'] or reasoning:
+            chunk={'model':model,'done':False,'message':message}
+            progress=live_progress(event)
+            if progress:chunk['progress']=progress
+            yield chunk
         reason=choice.get('finish_reason')
         if reason is not None:
             if finished:raise StreamProtocolError('Duplicate finish marker')

@@ -30,7 +30,7 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(skills.read('folder')['directory'], str(folder))
         self.file.write_text('UPDATED_WORKFLOW', encoding='utf-8')
         self.assertEqual(skills.read('example')['content'], 'UPDATED_WORKFLOW')
-        for content in ('', 'x'*6001, '---\nmissing delimiter'):
+        for content in ('', 'x'*(skills.MAX_SKILL_CHARS+1), '---\nmissing delimiter'):
             self.file.write_text(content, encoding='utf-8')
             self.assertTrue(skills.catalog()['errors'])
             with self.assertRaises(ValueError): skills.read('example')
@@ -94,11 +94,11 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(list(core._active_skills),['example'])
 
     def test_at_mention_respects_workflow_budget_and_bridge_lists_metadata_only(self):
-        for i in range(4):(self.root/f'small{i}.md').write_text('Instructions',encoding='utf-8')
+        for i in range(skills.MAX_ACTIVE+1):(self.root/f'small{i}.md').write_text('Instructions',encoding='utf-8')
         core=VernaCore(None,persistir=False)
         with patch.object(core,'_consultar_com_recuperacao') as request:
-            result=core.enviar_mensagem('@small0 @small1 @small2 @small3 perform task')
-        self.assertIn('limited to 3',result);request.assert_not_called()
+            result=core.enviar_mensagem(' '.join(f'@small{i}' for i in range(skills.MAX_ACTIVE+1))+' perform task')
+        self.assertIn(f'limited to {skills.MAX_ACTIVE}',result);request.assert_not_called()
         from App.verna_ui_bridge import Api
         result=Api.__new__(Api).listar_skills()
         self.assertIn('example',[s['name'] for s in result['skills']])
@@ -111,13 +111,29 @@ class SkillsTests(unittest.TestCase):
         again = tool_result.payload(core._executar_uma_chamada('skills', {'action':'read','name':'example'}))
         self.assertIn('WORKFLOW_MARKER', first['content'])
         self.assertTrue(again['already_active']);self.assertNotIn('content', again)
+        # Three large workflows fill the character budget; a fourth makes the oldest two give way.
+        size = (skills.MAX_ACTIVE_CHARS - 100) // 3
+        self.assertLessEqual(size, skills.MAX_SKILL_CHARS)
+        for i in range(4):
+            (self.root/f'large{i}.md').write_text('x'*size, encoding='utf-8')
         for i in range(3):
-            (self.root/f'large{i}.md').write_text('x'*5900, encoding='utf-8')
-        core._activate_skill('large0')
-        core._activate_skill('large1')
-        _, evicted = core._activate_skill('large2')
+            core._activate_skill(f'large{i}')
+        _, evicted = core._activate_skill('large3')
         self.assertEqual(evicted, ['example', 'large0'])
-        self.assertEqual(list(core._active_skills), ['large1', 'large2'])
+        self.assertEqual(list(core._active_skills), ['large1', 'large2', 'large3'])
+
+    def test_reactivating_a_workflow_keeps_it_from_giving_way_first(self):
+        core = VernaCore(None, persistir=False)
+        limit = skills.MAX_ACTIVE
+        for i in range(limit+1):
+            (self.root/f'small{i}.md').write_text(f'Workflow {i}', encoding='utf-8')
+        for i in range(limit):
+            core._activate_skill(f'small{i}')
+        core._activate_skill('small0')  # the coordinator is used again
+        _, evicted = core._activate_skill(f'small{limit}')
+        self.assertEqual(evicted, ['small1'])
+        self.assertIn('small0', core._active_skills)
+        self.assertEqual(sum('Workflow 0' in str(m.get('content')) for m in core.historico), 1)
 
     def test_catalog_reaches_model_without_loading_instruction_bodies(self):
         core = VernaCore(None, persistir=False)
@@ -145,15 +161,16 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(core._active_skills, {})
         self.assertTrue(any(m.get('tool_call_id') == 'skill-call' for m in core.historico))
 
-    def test_fourth_skill_releases_oldest_and_edited_file_replaces_active_copy(self):
+    def test_extra_skill_releases_oldest_and_edited_file_replaces_active_copy(self):
         core = VernaCore(None, persistir=False)
-        for i in range(4):
+        limit = skills.MAX_ACTIVE
+        for i in range(limit+1):
             (self.root/f'small{i}.md').write_text(f'Workflow {i}', encoding='utf-8')
-        for i in range(3):
+        for i in range(limit):
             core._activate_skill(f'small{i}')
-        _, evicted = core._activate_skill('small3')
+        _, evicted = core._activate_skill(f'small{limit}')
         self.assertEqual(evicted, ['small0'])
-        self.assertEqual(list(core._active_skills), ['small1', 'small2', 'small3'])
+        self.assertEqual(list(core._active_skills), [f'small{i}' for i in range(1, limit+1)])
         self.assertNotIn('Workflow 0', json.dumps(core.historico))
         core._preparar_toolkit('/skill example first request')
         self.file.write_text('UPDATED_WORKFLOW', encoding='utf-8')

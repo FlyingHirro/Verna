@@ -111,7 +111,10 @@ class LlamaCppClient:
         if format=='json':body['response_format']={'type':'json_object'}
         elif isinstance(format,dict):body['response_format']={'type':'json_schema','json_schema':{'name':'verna_response','strict':True,'schema':copy.deepcopy(format)}}
         elif format not in (None,''):raise ValueError('Unsupported response format')
-        if stream:body['stream_options']={'include_usage':True}
+        if stream:
+            body['stream_options']={'include_usage':True}
+            # Per-chunk timings let the UI show context use and speed while a long thought runs.
+            body['timings_per_token']=True
         return body
     def chat(self,**kwargs):
         body=self.build_request(**kwargs);model=kwargs['model']

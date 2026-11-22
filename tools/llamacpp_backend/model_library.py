@@ -115,9 +115,16 @@ def catalog(config):
         if item['imatrix']:item['imatrix']={**item['imatrix'],'companion':_companion(item['imatrix'],Path(item['path']),imatrices)}
     return {'directory':str(root),'models':items,'errors':errors}
 
-def profile(config,path):
+def profile(config,path,digest=True):
+    """Chat profile for a GGUF. digest=False reads only its header (previews), never hashing weights."""
     resolved=Path(path).resolve()
-    item=next((m for m in catalog(config)['models'] if m['path']==str(resolved)),None)
+    if digest:
+        item=next((m for m in catalog(config)['models'] if m['path']==str(resolved)),None)
+    else:
+        info=metadata(resolved)
+        item={**info,'path':str(resolved)} if info['kind']=='chat' and info['template'] else None
     if item is None:raise ValueError('Escolha um GGUF de chat válido da pasta de modelos.')
-    with resolved.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
-    return {k:v for k,v in {**item,'model':str(resolved),'model_sha256':digest,'alias':resolved.stem}.items() if k not in ('selected','path')}
+    sha=None
+    if digest:
+        with resolved.open('rb') as f:sha=hashlib.file_digest(f,'sha256').hexdigest()
+    return {k:v for k,v in {**item,'model':str(resolved),'model_sha256':sha,'alias':resolved.stem}.items() if k not in ('selected','path')}

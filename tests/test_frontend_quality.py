@@ -11,6 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 BRIDGE = r'''
 window.__calls = [];
+window.__timeouts = {task:{seconds:3600,source:'default',variable:'VERNA_TASK_TIMEOUT',default:3600},
+  chat:{seconds:3600,source:'env',variable:'VERNA_CHAT_TIMEOUT',default:3600},
+  autonomous:{seconds:12000,source:'default',variable:'VERNA_AUTONOMOUS_TIMEOUT',default:12000},
+  tool_creation:{seconds:1800,source:'saved',variable:'VERNA_TOOL_CREATION_TIMEOUT',default:1800}};
 window.__attachmentMeta = {};
 window.__contextActivity = {task:null,plan:null,changes:[],browsers:[],next_before:null};
 window.__tasks = [];
@@ -26,6 +30,8 @@ window.pywebview = {api:{
   listar_skills:async()=>({skills:[{name:'research',description:'Pesquisar e verificar fontes'},{name:'review-code',description:'Revisar código com foco em falhas'}],errors:[]}),
   obter_configuracao_modelo:async()=>structuredClone(__runtime),
   salvar_configuracao_modelo:async changes=>{__calls.push({action:'runtime_save',changes});__runtime={...__runtime,...changes};return {ok:true};},
+  obter_prazos:async()=>structuredClone(__timeouts),
+  salvar_prazos:async values=>{__calls.push({action:'timeouts_save',values});for(const [k,v] of Object.entries(values))__timeouts[k]={...__timeouts[k],seconds:v,source:'saved'};return {ok:true,timeouts:structuredClone(__timeouts)};},
   escolher_arquivo_modelo:async kind=>{__calls.push({action:'runtime_file',kind});return 'C:/models/helper.gguf';},
   listar_ferramentas:async()=>[{name:'spotify',description:'Buscar e controlar músicas'},{name:'file_ops',description:'Ler e editar arquivos'},{name:'web_search',description:'Pesquisar na web'}],
   escolher_arquivos:async()=>{__calls.push({action:'attach_picker'});return [];},
@@ -37,6 +43,7 @@ window.pywebview = {api:{
   descarregar_modelo:async()=>{__calls.push({action:'model_unload'});return {ok:true,unloaded:true};},
   listar_modelos:async()=>({directory:'C:/models',errors:[],models:[{path:'C:/models/qwen.gguf',name:'Qwen',architecture:'qwen35',layers:65,context:32768,thinking_values:[false,true],selected:true}]}),
   selecionar_modelo:async(path)=>{__calls.push({action:'model_select',path});return {ok:true,model:'Qwen'};},
+  previsualizar_configuracao_modelo:async changes=>{__calls.push({action:'runtime_preview',changes});return {ok:true,...structuredClone(__runtime),...(window.__preview||{})};},
   abrir_pasta_modelos:async()=>true,
   status_inferencia:async()=>({model:'fixture',backend:'llamacpp',engine:'configured',requests:[{model:'fixture',status:'ok',duration_ms:1500,prompt_eval_count:100,eval_count:20,eval_duration:1e9,first_token_ms:250}]}),
   workspace:async(action,args)=>{
@@ -503,12 +510,89 @@ $$not rendered$$
     def test_model_selector_loads_metadata_and_applies_selection(self):
         self.page.locator('#openSettings').click()
         self.page.wait_for_function('document.getElementById("localModelSelect").options.length === 1')
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
         self.assertIn('65 camadas',self.page.locator('#modelMetadata').inner_text())
-        self.page.locator('#applyModel').click()
-        self.page.wait_for_function('document.getElementById("modelStatus").textContent.includes("escolha foi salva")')
-        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="model_select")[0].path'),'C:/models/qwen.gguf')
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("verificadas e salvas")')
+        saved=self.page.evaluate('__calls.find(c=>c.action==="runtime_save").changes')
+        self.assertEqual((saved['model'],saved['load']),('C:/models/qwen.gguf',True))
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="model_select").length'),0)
         self.page.screenshot(path=str(ROOT/'.runtime/model-selector.png'),full_page=True)
         self.assertEqual(self.errors,[])
+
+    def test_choosing_another_model_previews_it_and_loads_it_once_with_pending_settings(self):
+        self.page.evaluate("""() => {
+            pywebview.api.listar_modelos = async () => ({directory:'C:/models', errors:[], models:[
+              {path:'C:/models/qwen.gguf',name:'Qwen',architecture:'qwen35',layers:65,context:262144,thinking_values:[false,true],selected:true},
+              {path:'C:/models/big.gguf',name:'Big',architecture:'gemma4',layers:94,context:131072,thinking_values:[true],selected:false}]});
+            window.__preview = {model:'big', model_path:'C:/models/big.gguf', model_layers:94, max_context:131072, mtp_layers:0,
+              projector:'C:/models/mmproj-big.gguf', draft_model:'', error:null,
+              launch:{model:'C:/models/big.gguf', projector:'C:/models/mmproj-big.gguf', context:131072, context_requested:200000,
+                      context_limited:true, draft:0, draft_requested:2, draft_off_reason:'Este GGUF não contém MTP.', gpu_layers:40,
+                      threads:0, batch_size:1024, ubatch_size:1024, flash_attention:'auto', cache_type_k:'f16', cache_type_v:'f16',
+                      command:['llama-server','--model','C:/models/big.gguf']}};
+        }""")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("localModelSelect").options.length === 2 && !document.getElementById("runtimeFields").disabled')
+        # Load settings first, then the model: neither order loses the other.
+        self.page.locator('#runtimeContext').fill('200000')
+        self.page.locator('#runtimeGpuAuto').uncheck()
+        self.page.locator('#runtimeGpu').fill('40')
+        self.page.locator('#localModelSelect').select_option('C:/models/big.gguf')
+        self.assertIn('94 camadas', self.page.locator('#modelMetadata').inner_text())
+        self.page.wait_for_function('document.getElementById("runtimeGpuRange").max === "95"')
+        self.assertIn('131.072', self.page.locator('#runtimeContextLimit').inner_text())
+        self.assertIn('Prévia', self.page.locator('#runtimeLaunchNote').inner_text())
+        self.assertIn('big.gguf', self.page.locator('#runtimeLaunchList').inner_text())
+        self.assertEqual(self.page.locator('#runtimeProjector').input_value(), 'C:/models/mmproj-big.gguf')
+        self.assertEqual(self.page.locator('#saveRuntime').inner_text(), 'Carregar este modelo')
+        preview = self.page.evaluate('__calls.filter(c=>c.action==="runtime_preview").at(-1).changes')
+        self.assertEqual((preview['model'], preview['context'], preview['runtime']['gpu_layers']), ('C:/models/big.gguf', 200000, 40))
+        self.assertNotIn('projector', preview)  # the backend detects the new model's companions
+        self.page.locator('.runtime-card').screenshot(path=str(ROOT/'.runtime/model-preview.png'))
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="runtime_save"||c.action==="model_select").length'), 0)
+        # Reopening settings neither resets the pending model nor the edits.
+        self.page.locator('#chatPageTab').click()
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.assertEqual(self.page.locator('#localModelSelect').input_value(), 'C:/models/big.gguf')
+        self.assertEqual(self.page.locator('#runtimeContext').input_value(), '200000')
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('__calls.some(c=>c.action==="runtime_save")')
+        saves = self.page.evaluate('__calls.filter(c=>c.action==="runtime_save").map(c=>c.changes)')
+        self.assertEqual(len(saves), 1)
+        self.assertEqual((saves[0]['model'], saves[0]['expected_model'], saves[0]['load']), ('C:/models/big.gguf', 'C:/models/qwen.gguf', True))
+        self.assertEqual((saves[0]['context'], saves[0]['runtime']['gpu_layers'], saves[0]['projector']), (200000, 40, 'C:/models/mmproj-big.gguf'))
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="model_select").length'), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_settings_can_be_saved_without_loading(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        self.page.locator('#runtimeContext').fill('16384')
+        self.page.locator('#saveRuntimeOnly').click()
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("próxima mensagem")')
+        saved = self.page.evaluate('__calls.find(c=>c.action==="runtime_save").changes')
+        self.assertEqual((saved['load'], saved['context']), (False, 16384))
+        self.assertEqual(self.errors, [])
+
+    def test_timeouts_load_in_minutes_respect_env_and_save_seconds(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("timeoutTask").value === "60"')
+        self.assertEqual(self.page.locator('#timeoutAutonomous').input_value(), '200')
+        self.assertTrue(self.page.locator('#timeoutChat').is_disabled())
+        self.assertIn('VERNA_CHAT_TIMEOUT', self.page.locator('#timeoutsStatus').inner_text())
+        self.page.locator('#timeoutTask').fill('90')
+        self.page.locator('#timeoutsSave').click()
+        self.page.wait_for_function('document.getElementById("timeoutsStatus").textContent.includes("Prazos salvos")')
+        saved = self.page.evaluate('__calls.find(c=>c.action==="timeouts_save").values')
+        self.assertEqual(saved, {'task': 5400, 'autonomous': 12000, 'tool_creation': 1800})
+        self.assertIn('limitado', self.page.locator('#timeoutsStatus').inner_text())  # autonomous 200 min > task 90 min
+        self.page.evaluate("pywebview.api.salvar_prazos=async()=>({ok:false,error:'Prazo inválido para task'})")
+        self.page.locator('#timeoutsSave').click()
+        self.page.wait_for_function('document.getElementById("timeoutsStatus").textContent.includes("Prazo inválido")')
+        self.assertTrue(self.page.locator('#timeoutsSave').is_enabled())
+        self.assertEqual(self.errors, [])
 
     def test_runtime_settings_save_values_files_and_display_load_errors(self):
         self.page.locator('#openSettings').click()
@@ -552,6 +636,43 @@ $$not rendered$$
         self.assertEqual(saved['embedding_model'], '')
         self.assertEqual(saved['executable'], 'C:/runtime/llama-server.exe')
         self.assertEqual(saved['backend'], 'C:/runtime/ggml-vulkan.dll')
+        self.assertEqual(self.errors, [])
+
+    def test_tool_popover_closes_pins_and_rail_footer_stays_reachable(self):
+        panel, trigger = self.page.locator('#toolPanel'), self.page.locator('#openToolPanel')
+        is_open = lambda: panel.evaluate('e=>e.open')
+        trigger.click()
+        self.assertTrue(is_open())
+        self.assertEqual(trigger.get_attribute('aria-expanded'), 'true')
+        box, rail = panel.bounding_box(), self.page.locator('#navigationRail').bounding_box()
+        self.assertLessEqual(box['y'] + box['height'], trigger.bounding_box()['y'])
+        self.assertGreaterEqual(box['x'], rail['x'])
+        pin = self.page.locator('.tool-shortcut').nth(1).locator('.pin-tool')
+        pin.click()
+        self.assertEqual(pin.get_attribute('aria-pressed'), 'true')
+        self.assertTrue(is_open())
+        self.assertIn('Memórias', self.page.locator('#pinnedTools').inner_text())
+        self.page.keyboard.press('Escape')
+        self.assertFalse(is_open())
+        self.assertTrue(trigger.evaluate('e=>e===document.activeElement'))
+        trigger.click()
+        self.page.locator('#chatScroll').click(position={'x': 40, 'y': 40})
+        self.assertFalse(is_open())
+        trigger.click()
+        self.page.locator('.tool-shortcut > button').first.click()
+        self.assertFalse(is_open())
+        self.page.keyboard.press('Escape')
+        self.page.evaluate('vernaContext.resize(420);vernaContext.open("activity")')
+        self.assertFalse(self.page.locator('#contextTabs').evaluate('e=>e.scrollWidth > e.clientWidth'))
+        self.assertEqual(len({round(b.bounding_box()['y']) for b in self.page.locator('#contextTabs button').all()}), 1)
+        self.assertEqual(self.page.locator('.activity-subviews button').first.get_attribute('aria-pressed'), 'true')
+        self.page.keyboard.press('Escape')
+        self.page.set_viewport_size({'width': 600, 'height': 700})
+        self.page.wait_for_function("getComputedStyle(document.querySelector('.rail')).position === 'fixed'")
+        if self.page.locator('#navigationRail').evaluate('e=>e.inert'):
+            self.page.locator('#toggleSidebar').click()
+        gear = self.page.locator('#openSettings').bounding_box()
+        self.assertLessEqual(gear['y'] + gear['height'], 700)
         self.assertEqual(self.errors, [])
 
     def test_runtime_file_picker_and_mobile_layout(self):
@@ -743,16 +864,18 @@ $$not rendered$$
         self.assertEqual(self.errors, [])
 
     def test_settings_can_unload_model_and_display_failure(self):
+        self.page.evaluate('__runtime.loaded=true')
         self.page.locator('#openSettings').click()
         self.page.wait_for_function('document.getElementById("localModelSelect").options.length === 1')
+        self.page.wait_for_function('!document.getElementById("unloadModel").disabled')
         self.page.locator('#unloadModel').click()
-        self.page.wait_for_function('document.getElementById("modelStatus").textContent.includes("Modelo descarregado")')
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("Modelo descarregado")')
         self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="model_unload").length'), 1)
         self.page.evaluate("pywebview.api.descarregar_modelo=async()=>({ok:false,error:'Geração ativa'})")
         self.page.locator('#unloadModel').click()
-        self.page.wait_for_function('document.getElementById("modelStatus").textContent.includes("Geração ativa")')
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("Geração ativa")')
         self.assertFalse(self.page.locator('#unloadModel').is_disabled())
-        self.assertFalse(self.page.locator('#applyModel').is_disabled())
+        self.assertFalse(self.page.locator('#saveRuntime').is_disabled())
         self.assertEqual(self.errors, [])
 
     def test_thinking_is_visible_and_collapsible_during_generation(self):
@@ -1027,6 +1150,11 @@ $$not rendered$$
         self.page.evaluate("__finish('Done')")
         self.page.wait_for_function("!document.body.classList.contains('busy')")
         self.assertIn('120/4096', self.page.locator('#contextUsage').inner_text())
+
+    def test_live_context_shows_generation_speed(self):
+        self.start_generation()
+        self.page.evaluate("vernaUI.onTexto({kind:'context',used:130,maximum:4096,rate:7.25,conversation_id:1,ui_request_id:activeTextGeneration})")
+        self.assertEqual(self.page.locator('#contextUsage').inner_text(), 'ctx 130/4096 | 3.2% | 7.3 tok/s')
 
     def test_failed_generation_clears_preview(self):
         self.start_generation()
