@@ -411,6 +411,51 @@ class LocalHostTests(unittest.TestCase):
             self.assertIs(self.answers.get(timeout=5), False)
             self.assertLess(time.monotonic() - started, 4)
 
+    def test_confirm_timeout_raises_operation_stopped(self):
+        from tools import execution_control
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        errors = queue.Queue()
+
+        def run(cid, *args, **kw):
+            try:
+                kw['channel'].confirm('task-1', cid, 'write_file', {})
+                errors.put(None)
+            except execution_control.OperationStopped as exc:
+                errors.put(exc.status)
+            return 'done'
+
+        self.engine._run_desktop_task.side_effect = run
+        with patch.object(local_host, 'APPROVAL_TIMEOUT', 0.3):
+            self.message(client['client_id'])
+            confirm = stream.next('confirm')['data']
+            self.assertEqual(errors.get(timeout=5), 'timeout')
+        stream.next('confirm_closed', where=lambda d: d['id'] == confirm['id'])
+
+    def test_disconnect_cancels_running_task(self):
+        self.release.clear()
+        self.addCleanup(self.release.set)
+        with patch.object(local_host, 'DISCONNECT_GRACE', 0.2):
+            client = self.session()
+            stream = self.stream(client['client_id'])
+            self.assertEqual(self.message(client['client_id']).status_code, 202)
+            time.sleep(0.5)
+            self.engine.cancelar_modo_autonomo.assert_not_called()  # Connected: keeps running.
+            stream.close()
+            end = time.monotonic() + 5
+            while not self.engine.cancelar_modo_autonomo.called and time.monotonic() < end:
+                time.sleep(0.05)
+            self.engine.cancelar_modo_autonomo.assert_called_with(self.calls[0]['cid'])
+
+    def test_attachment_only_message_uses_english_prompt(self):
+        attachment = self.folder / 'notes.txt'
+        attachment.write_text('x', encoding='utf-8')
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        self.assertEqual(self.message(client['client_id'], text='', attachments=[str(attachment)]).status_code, 202)
+        stream.next('finished')
+        self.assertEqual(self.calls[0]['text'], 'Take a look at this attachment.')
+
     def test_closed_stream_declines_pending_confirm(self):
         with patch.object(local_host, 'DISCONNECT_GRACE', 0.2):
             client = self.session()

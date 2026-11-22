@@ -130,12 +130,15 @@ class ClientChannel:
             self.host.deliver(self.client, pending['kind'], payload)
         threading.Thread(target=self._watch, args=(pending,), name='verna-host-approval', daemon=True).start()
         try:
-            return execution.wait(pending['event'], APPROVAL_TIMEOUT)
+            answered = execution.wait(pending['event'], APPROVAL_TIMEOUT)
         finally:
             with self.host.condition:
                 self.pending.pop(pending['id'], None)
                 pending['event'].set()  # Stops the watcher; late answers get 409.
                 self.host.deliver(self.client, pending['kind'] + '_closed', {'id': pending['id']})
+        if not answered:  # Nobody answered in time: stop the task, like the desktop dialog.
+            raise execution.OperationStopped('timeout')
+        return True
 
     def _watch(self, pending):
         while not pending['event'].is_set():
@@ -438,12 +441,7 @@ class LocalHost:
         if method == 'POST' and path == '/v1/message':
             return self.send(data)
         if method == 'POST' and path == '/v1/cancel':
-            client = self.client(data.get('client_id'))
-            client.channel.decline_all()
-            ok = False
-            if client.conversation_id is not None:
-                ok = bool(self.engine.cancelar_modo_autonomo(client.conversation_id))
-            return 200, {'ok': ok}
+            return 200, {'ok': self.cancel_client(self.client(data.get('client_id')))}
         if method == 'POST' and path == '/v1/confirm':
             client = self.client(data.get('client_id'))
             answers = {'yes': True, 'conversation': 'conversation', 'no': False}
@@ -537,6 +535,24 @@ class LocalHost:
         return {'client_id': client.id, 'conversation_id': cid, 'folder': folder,
                 'project': {'id': project['id'], 'name': project.get('name', '')} if project else None}
 
+    def cancel_client(self, client):
+        """Decline the client's pending approval/menu and cancel its conversation's task."""
+        client.channel.decline_all()
+        if client.conversation_id is None:
+            return False
+        return bool(self.engine.cancelar_modo_autonomo(client.conversation_id))
+
+    def _watch_request(self, client, request_id):
+        """A turn whose client went away is cancelled so it never holds the shared queue."""
+        while True:
+            with self.condition:
+                if client.running != request_id or self.closing:
+                    return
+            if client.gone():
+                self.cancel_client(client)
+                return
+            time.sleep(min(0.25, max(0.02, DISCONNECT_GRACE / 4)))
+
     def ensure_conversation(self, client):
         with self.condition:
             if client.conversation_id is not None:
@@ -580,7 +596,7 @@ class LocalHost:
         def run():
             try:
                 result = self.engine._run_desktop_task(
-                    cid, text if text.strip() else 'Dá uma olhada nesse anexo.', attachments, deep, autonomous,
+                    cid, text if text.strip() else 'Take a look at this attachment.', attachments, deep, autonomous,
                     ui_request_id=request_id, thinking=thinking, permission_level=permission,
                     channel=client.channel, working_folder=client.folder, origin=self.owner)
                 outcome = getattr(getattr(self.engine, '_cores', {}).get(cid), '_turn_outcome', None)
@@ -594,6 +610,8 @@ class LocalHost:
                                                   'status': status})
 
         threading.Thread(target=run, name='verna-host-turn', daemon=True).start()
+        threading.Thread(target=self._watch_request, args=(client, request_id), name='verna-host-watch',
+                         daemon=True).start()
         return 202, {'request_id': request_id, 'conversation_id': cid}
 
     def set_model(self, data):
