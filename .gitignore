@@ -3,6 +3,9 @@ __pycache__/
 *.py[cod]
 .cache/
 .runtime/
+config/llamacpp.json
+config/mcp.json
+config/mcp.json.tmp
 .toolkit-qa/
 .pytest_cache/
 
@@ -27,5 +30,10 @@ client_secret*.json
 *_token.json
 *credentials*.json
 .codex/
+.playwright-cli/
 .agents/
 searxng/settings.yml
+
+# Local scratch and agent attachments
+.codex-attachments/
+blocked.txt
