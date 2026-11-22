@@ -1092,7 +1092,7 @@ $$not rendered$$
         welcome.wait_for(state='visible')
         self.assertEqual(welcome.locator('[data-prompt]').count(), 3)
         welcome.locator('[data-prompt]').first.click()
-        self.assertIn('plano de ação', self.page.locator('#input').input_value())
+        self.assertIn('pasta de Downloads', self.page.locator('#input').input_value())
         self.assertEqual(self.page.locator('.msg').count(), 0)
         self.assertFalse(self.page.evaluate("document.body.classList.contains('busy')"))
         self.page.locator('#input').fill('Keep my draft')

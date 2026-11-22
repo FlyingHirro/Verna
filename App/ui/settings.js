@@ -125,15 +125,14 @@
   welcome.setAttribute('aria-labelledby', 'welcomeTitle');
   welcome.innerHTML = `
     <div class="welcome-emblem" aria-hidden="true"><span class="theme-logo welcome-logo"></span></div>
-    <p class="eyebrow">UM NOVO COMEÇO</p>
-    <h1 id="welcomeTitle">O que vamos<br><em>criar hoje?</em></h1>
-    <p class="welcome-description">Uma ideia, uma pergunta, um próximo passo.<br>Vamos encontrar o caminho juntos.</p>
+    <h1 id="welcomeTitle">Fala, Hiro.<br><em>O que é pra hoje?</em></h1>
+    <p class="welcome-description">Pergunta rápida, arquivo pra mexer ou tarefa longa pra eu tocar sozinha.<br>Tudo roda aqui no seu PC, e o que for arriscado eu pergunto antes.</p>
     <div class="welcome-prompts" aria-label="Ideias para começar">
-      <button type="button" data-prompt="Me ajude a transformar uma ideia em um plano de ação."><span aria-hidden="true">↗</span><strong>Dar forma a uma ideia</strong><small>Do primeiro rascunho ao próximo passo</small></button>
-      <button type="button" data-prompt="Quero pesquisar um assunto. Me ajude a definir o foco e comparar fontes."><span aria-hidden="true">◎</span><strong>Explorar um assunto</strong><small>Novas perspectivas, boas referências</small></button>
-      <button type="button" data-prompt="Me ajude a entender e melhorar um código. Vou compartilhar o contexto."><span aria-hidden="true">⌘</span><strong>Construir algo novo</strong><small>Uma mão para o seu próximo projeto</small></button>
+      <button type="button" data-prompt="Dá uma olhada na minha pasta de Downloads e me propõe uma organização. Não move nada antes de eu aprovar."><span aria-hidden="true">↗</span><strong>Organizar uma pasta</strong><small>Eu proponho, você aprova, aí eu mexo</small></button>
+      <button type="button" data-prompt="Resume no que a gente estava trabalhando nas últimas conversas e o que ficou pendente."><span aria-hidden="true">◎</span><strong>Retomar de onde parei</strong><small>Eu lembro, você não precisa</small></button>
+      <button type="button" data-prompt="Quero revisar um código. Vou te passar o arquivo; me diz o que está errado antes de mexer em qualquer coisa."><span aria-hidden="true">⌘</span><strong>Revisar um código</strong><small>Eu leio antes de opinar</small></button>
     </div>
-    <p class="welcome-footnote">Escolha um ponto de partida ou escreva com suas palavras.</p>`;
+    <p class="welcome-footnote">Ou escreve do seu jeito. Eu me viro.</p>`;
   ['arrowUp', 'compass', 'code'].forEach((name, index) => {
     welcome.querySelectorAll('.welcome-prompts button > span')[index].replaceChildren(window.vernaIcons.create(name));
   });

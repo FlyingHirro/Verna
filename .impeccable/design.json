@@ -1,0 +1,975 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-22T13:55:41.627830+00:00",
+  "title": "Design System: Verna",
+  "extensions": {
+    "colorMeta": {
+      "bg": {
+        "role": "neutral",
+        "displayName": "Graphite Ground",
+        "canonical": "#181b20",
+        "oklch": "oklch(22.1% 0.011 260.7)",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#232529",
+          "#3f4247",
+          "#5e6167",
+          "#7f8289",
+          "#a2a5ab",
+          "#c6c9ce",
+          "#eceff3"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Rail Slate",
+        "canonical": "#1e2229",
+        "oklch": "oklch(25.1% 0.015 261.7)",
+        "tonalRamp": [
+          "#090b0f",
+          "#22252a",
+          "#3f4248",
+          "#5d6169",
+          "#7e838b",
+          "#a1a5ad",
+          "#c5c9d0",
+          "#ebeff4"
+        ]
+      },
+      "panel-2": {
+        "role": "neutral",
+        "displayName": "Raised Slate",
+        "canonical": "#282e38",
+        "oklch": "oklch(30.0% 0.020 260.6)",
+        "tonalRamp": [
+          "#080b10",
+          "#21252c",
+          "#3d424b",
+          "#5b626c",
+          "#7c838e",
+          "#9fa5b0",
+          "#c4c9d2",
+          "#eaeff6"
+        ]
+      },
+      "panel-float": {
+        "role": "neutral",
+        "displayName": "Floating Glass",
+        "canonical": "#20252eef",
+        "oklch": "oklch(26.3% 0.018 262.2)",
+        "tonalRamp": [
+          "#090b10",
+          "#22252b",
+          "#3e424a",
+          "#5c616b",
+          "#7d838d",
+          "#a0a5af",
+          "#c5c9d2",
+          "#ebeff6"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Bone Text",
+        "canonical": "#e9e7e2",
+        "oklch": "oklch(92.8% 0.007 88.6)",
+        "tonalRamp": [
+          "#0c0b09",
+          "#262522",
+          "#43423f",
+          "#63615d",
+          "#84827e",
+          "#a6a5a1",
+          "#cac9c6",
+          "#efeeeb"
+        ]
+      },
+      "text-muted": {
+        "role": "neutral",
+        "displayName": "Fog Text",
+        "canonical": "#aaaeb9",
+        "oklch": "oklch(75.1% 0.016 269.9)",
+        "tonalRamp": [
+          "#0a0b0f",
+          "#23252b",
+          "#3f4249",
+          "#5e616a",
+          "#7f828c",
+          "#a2a5ae",
+          "#c6c9d1",
+          "#eceef5"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Lamplight Periwinkle",
+        "canonical": "#acbafa",
+        "oklch": "oklch(80.1% 0.092 274.6)",
+        "tonalRamp": [
+          "#060820",
+          "#1c2143",
+          "#363e6a",
+          "#535d92",
+          "#737eb6",
+          "#97a2d5",
+          "#bcc7f3",
+          "#e4edff"
+        ]
+      },
+      "accent-deep": {
+        "role": "primary",
+        "displayName": "Deep Periwinkle",
+        "canonical": "#343d60",
+        "oklch": "oklch(36.9% 0.062 272.1)",
+        "tonalRamp": [
+          "#070a1a",
+          "#1e243a",
+          "#39405d",
+          "#565f83",
+          "#7681a6",
+          "#9aa4c5",
+          "#bfc8e6",
+          "#e6eeff"
+        ]
+      },
+      "accent-soft": {
+        "role": "primary",
+        "displayName": "Accent Wash",
+        "canonical": "#acbafa15",
+        "oklch": "oklch(80.1% 0.092 274.6)",
+        "tonalRamp": [
+          "#060820",
+          "#1c2143",
+          "#363e6a",
+          "#535d92",
+          "#737eb6",
+          "#97a2d5",
+          "#bcc7f3",
+          "#e4edff"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#ffffff12",
+        "oklch": "oklch(100.0% 0.000 89.9)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "border-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong",
+        "canonical": "#ffffff25",
+        "oklch": "oklch(100.0% 0.000 89.9)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "danger": {
+        "role": "error",
+        "displayName": "Danger",
+        "canonical": "#ffb4b4",
+        "oklch": "oklch(84.1% 0.088 19.1)",
+        "tonalRamp": [
+          "#1c0204",
+          "#3e1719",
+          "#633133",
+          "#8a4d4e",
+          "#ae6e6f",
+          "#ce9393",
+          "#eebaba",
+          "#ffe2e1"
+        ]
+      },
+      "code-bg": {
+        "role": "neutral",
+        "displayName": "Code Well",
+        "canonical": "#12161d",
+        "oklch": "oklch(19.9% 0.015 261.6)",
+        "tonalRamp": [
+          "#090b0f",
+          "#22252a",
+          "#3e4249",
+          "#5d616a",
+          "#7e838b",
+          "#a1a5ad",
+          "#c5c9d0",
+          "#ebeff4"
+        ]
+      },
+      "paper-bg": {
+        "role": "neutral",
+        "displayName": "Graphite Ground (Papel)",
+        "canonical": "#faf9f6",
+        "oklch": "oklch(98.2% 0.004 91.4)",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#252523",
+          "#434240",
+          "#62615f",
+          "#838280",
+          "#a6a5a3",
+          "#cac9c7",
+          "#efeeed"
+        ]
+      },
+      "paper-panel": {
+        "role": "neutral",
+        "displayName": "Rail Slate (Papel)",
+        "canonical": "#f1f0ed",
+        "oklch": "oklch(95.5% 0.004 91.4)",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#252523",
+          "#434240",
+          "#62615f",
+          "#838280",
+          "#a6a5a3",
+          "#cac9c7",
+          "#efeeed"
+        ]
+      },
+      "paper-panel-2": {
+        "role": "neutral",
+        "displayName": "Raised Slate (Papel)",
+        "canonical": "#e7e7e5",
+        "oklch": "oklch(92.7% 0.003 106.5)",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#252524",
+          "#424241",
+          "#616160",
+          "#828281",
+          "#a5a5a3",
+          "#c9c9c8",
+          "#eeeeed"
+        ]
+      },
+      "paper-panel-float": {
+        "role": "neutral",
+        "displayName": "Floating Glass (Papel)",
+        "canonical": "#ffffffed",
+        "oklch": "oklch(100.0% 0.000 89.9)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "paper-text": {
+        "role": "neutral",
+        "displayName": "Bone Text (Papel)",
+        "canonical": "#292d37",
+        "oklch": "oklch(29.7% 0.019 268.0)",
+        "tonalRamp": [
+          "#090b10",
+          "#22252c",
+          "#3e424b",
+          "#5d616c",
+          "#7e828d",
+          "#a1a5af",
+          "#c5c9d2",
+          "#ebeef6"
+        ]
+      },
+      "paper-text-muted": {
+        "role": "neutral",
+        "displayName": "Fog Text (Papel)",
+        "canonical": "#5e6370",
+        "oklch": "oklch(50.0% 0.022 268.9)",
+        "tonalRamp": [
+          "#090b10",
+          "#22252c",
+          "#3e424c",
+          "#5c616d",
+          "#7d828f",
+          "#a0a5b0",
+          "#c5c9d3",
+          "#ebeef7"
+        ]
+      },
+      "paper-accent": {
+        "role": "primary",
+        "displayName": "Ink Indigo (Papel)",
+        "canonical": "#4e5ea3",
+        "oklch": "oklch(50.2% 0.111 272.0)",
+        "tonalRamp": [
+          "#050725",
+          "#19214a",
+          "#323d72",
+          "#4d5c9c",
+          "#6c7ec1",
+          "#91a2de",
+          "#b7c7fc",
+          "#dfedff"
+        ]
+      },
+      "paper-accent-deep": {
+        "role": "primary",
+        "displayName": "Deep Periwinkle (Papel)",
+        "canonical": "#e4e7f5",
+        "oklch": "oklch(93.0% 0.019 276.3)",
+        "tonalRamp": [
+          "#0a0b10",
+          "#23252c",
+          "#40414a",
+          "#5e616c",
+          "#7f828d",
+          "#a2a4af",
+          "#c7c9d2",
+          "#eceef6"
+        ]
+      },
+      "paper-accent-soft": {
+        "role": "primary",
+        "displayName": "Accent Wash (Papel)",
+        "canonical": "#4e5ea310",
+        "oklch": "oklch(50.2% 0.111 272.0)",
+        "tonalRamp": [
+          "#050725",
+          "#19214a",
+          "#323d72",
+          "#4d5c9c",
+          "#6c7ec1",
+          "#91a2de",
+          "#b7c7fc",
+          "#dfedff"
+        ]
+      },
+      "paper-border": {
+        "role": "neutral",
+        "displayName": "Hairline (Papel)",
+        "canonical": "#292d3715",
+        "oklch": "oklch(29.7% 0.019 268.0)",
+        "tonalRamp": [
+          "#090b10",
+          "#22252c",
+          "#3e424b",
+          "#5d616c",
+          "#7e828d",
+          "#a1a5af",
+          "#c5c9d2",
+          "#ebeef6"
+        ]
+      },
+      "paper-border-strong": {
+        "role": "neutral",
+        "displayName": "Hairline Strong (Papel)",
+        "canonical": "#292d3730",
+        "oklch": "oklch(29.7% 0.019 268.0)",
+        "tonalRamp": [
+          "#090b10",
+          "#22252c",
+          "#3e424b",
+          "#5d616c",
+          "#7e828d",
+          "#a1a5af",
+          "#c5c9d2",
+          "#ebeef6"
+        ]
+      },
+      "paper-danger": {
+        "role": "error",
+        "displayName": "Danger (Papel)",
+        "canonical": "#ad3549",
+        "oklch": "oklch(51.2% 0.155 15.0)",
+        "tonalRamp": [
+          "#250002",
+          "#4c0013",
+          "#761a2c",
+          "#a33446",
+          "#ca5866",
+          "#e9828b",
+          "#ffacb3",
+          "#ffd7dc"
+        ]
+      },
+      "paper-code-bg": {
+        "role": "neutral",
+        "displayName": "Code Well (Papel)",
+        "canonical": "#efefec",
+        "oklch": "oklch(95.1% 0.004 106.5)",
+        "tonalRamp": [
+          "#0b0b0a",
+          "#252524",
+          "#424240",
+          "#61615f",
+          "#828280",
+          "#a5a5a3",
+          "#c9c9c7",
+          "#eeeeed"
+        ]
+      },
+      "status-success": {
+        "role": "status",
+        "displayName": "Status Success",
+        "canonical": "#8fc9ae",
+        "oklch": "oklch(78.8% 0.071 164.2)",
+        "tonalRamp": [
+          "#001007",
+          "#072c1f",
+          "#204c3a",
+          "#3a6d57",
+          "#5b8f78",
+          "#83b19b",
+          "#add4c1",
+          "#d7f8e7"
+        ]
+      },
+      "status-warning": {
+        "role": "status",
+        "displayName": "Status Warning",
+        "canonical": "#dcc28b",
+        "oklch": "oklch(82.3% 0.077 85.4)",
+        "tonalRamp": [
+          "#130900",
+          "#312301",
+          "#513f15",
+          "#745e2d",
+          "#967f4e",
+          "#b7a378",
+          "#d9c7a2",
+          "#fcedce"
+        ]
+      },
+      "status-error": {
+        "role": "status",
+        "displayName": "Status Error",
+        "canonical": "#ed9d9d",
+        "oklch": "oklch(77.5% 0.096 19.5)",
+        "tonalRamp": [
+          "#1d0103",
+          "#3f1518",
+          "#652f31",
+          "#8d4b4c",
+          "#b26c6c",
+          "#d29291",
+          "#f1b9b8",
+          "#ffe1e0"
+        ]
+      },
+      "diff-added": {
+        "role": "status",
+        "displayName": "Diff Added",
+        "canonical": "#a8dec0",
+        "oklch": "oklch(85.5% 0.070 160.2)",
+        "tonalRamp": [
+          "#001006",
+          "#0b2c1d",
+          "#244b38",
+          "#3e6d54",
+          "#5f8f75",
+          "#86b099",
+          "#afd3bf",
+          "#d9f7e6"
+        ]
+      },
+      "diff-removed": {
+        "role": "status",
+        "displayName": "Diff Removed",
+        "canonical": "#f3b8b8",
+        "oklch": "oklch(83.6% 0.069 18.6)",
+        "tonalRamp": [
+          "#180405",
+          "#391b1c",
+          "#5c3536",
+          "#825253",
+          "#a67373",
+          "#c69897",
+          "#e7bebd",
+          "#ffe5e4"
+        ]
+      }
+    },
+    "themes": {
+      "source": "App/ui/appearance.css :root[data-theme] blocks, with refinement.css text-muted overrides for light and sepia",
+      "palettes": {
+        "dark": {
+          "bg": "#181b20",
+          "panel": "#1e2229",
+          "panel-2": "#282e38",
+          "panel-float": "#20252eef",
+          "text": "#e9e7e2",
+          "text-muted": "#aaaeb9",
+          "accent": "#acbafa",
+          "accent-deep": "#343d60",
+          "accent-soft": "#acbafa15",
+          "border": "#ffffff12",
+          "border-strong": "#ffffff25",
+          "danger": "#ffb4b4",
+          "code-bg": "#12161d"
+        },
+        "light": {
+          "bg": "#faf9f6",
+          "panel": "#f1f0ed",
+          "panel-2": "#e7e7e5",
+          "panel-float": "#ffffffed",
+          "text": "#292d37",
+          "text-muted": "#5e6370",
+          "accent": "#4e5ea3",
+          "accent-deep": "#e4e7f5",
+          "accent-soft": "#4e5ea310",
+          "border": "#292d3715",
+          "border-strong": "#292d3730",
+          "danger": "#ad3549",
+          "code-bg": "#efefec"
+        },
+        "sepia": {
+          "bg": "#f5efe4",
+          "panel": "#ece3d4",
+          "panel-2": "#e3d8c6",
+          "panel-float": "#faf5ecf5",
+          "text": "#423a30",
+          "text-muted": "#685a4a",
+          "accent": "#86603c",
+          "accent-deep": "#e8d8bf",
+          "accent-soft": "#86603c12",
+          "border": "#5a43351a",
+          "border-strong": "#5a433536",
+          "danger": "#a13742",
+          "code-bg": "#eae0d0"
+        },
+        "ocean": {
+          "bg": "#101d2a",
+          "panel": "#162636",
+          "panel-2": "#203449",
+          "panel-float": "#182c3fef",
+          "text": "#e1edf6",
+          "text-muted": "#a2bacd",
+          "accent": "#79cced",
+          "accent-deep": "#25475e",
+          "accent-soft": "#79cced18",
+          "border": "#c3e5ff16",
+          "border-strong": "#c3e5ff32",
+          "danger": "#ffb6bc",
+          "code-bg": "#0b1520"
+        },
+        "forest": {
+          "bg": "#14221c",
+          "panel": "#1b2c24",
+          "panel-2": "#293e32",
+          "panel-float": "#1d3027ef",
+          "text": "#e5eee3",
+          "text-muted": "#a8bfae",
+          "accent": "#a4d49a",
+          "accent-deep": "#354e36",
+          "accent-soft": "#a4d49118",
+          "border": "#d5f3d816",
+          "border-strong": "#d5f3d832",
+          "danger": "#ffb9ae",
+          "code-bg": "#101b15"
+        },
+        "amethyst": {
+          "bg": "#201a2b",
+          "panel": "#2a2338",
+          "panel-2": "#392f49",
+          "panel-float": "#2c243cef",
+          "text": "#eee7f7",
+          "text-muted": "#bfb0d1",
+          "accent": "#d2b1f2",
+          "accent-deep": "#4b3864",
+          "accent-soft": "#d2b1f218",
+          "border": "#ecd5ff16",
+          "border-strong": "#ecd5ff32",
+          "danger": "#ffb4ca",
+          "code-bg": "#181320"
+        },
+        "aurora": {
+          "bg": "#f1f7fb",
+          "panel": "#e6f0f5",
+          "panel-2": "#d8e7ef",
+          "panel-float": "#f5fbffef",
+          "text": "#203844",
+          "text-muted": "#516c7b",
+          "accent": "#246581",
+          "accent-deep": "#cce2ed",
+          "accent-soft": "#24658112",
+          "border": "#254c641c",
+          "border-strong": "#254c6438",
+          "danger": "#a93448",
+          "code-bg": "#e3eef4"
+        },
+        "rose": {
+          "bg": "#fcf4f5",
+          "panel": "#f4e6e9",
+          "panel-2": "#ecd8df",
+          "panel-float": "#fff7f8ef",
+          "text": "#462d38",
+          "text-muted": "#795764",
+          "accent": "#984466",
+          "accent-deep": "#efd5e0",
+          "accent-soft": "#98446612",
+          "border": "#703c531c",
+          "border-strong": "#703c5338",
+          "danger": "#a32e43",
+          "code-bg": "#f2e2e7"
+        }
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Empty-conversation greeting only; second line italic in accent."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Settings page title."
+      },
+      "brand": {
+        "displayName": "Brand",
+        "purpose": "Rail wordmark next to the masked logo."
+      },
+      "dialog-title": {
+        "displayName": "Dialog title",
+        "purpose": "Questions in interactive dialogs; Markdown headings in messages use the same face at 500."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Settings card headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Conversation text and composer input."
+      },
+      "body-ui": {
+        "displayName": "Body UI",
+        "purpose": "Controls, descriptions, menus, inspector."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Rail section labels, sentence case."
+      },
+      "eyebrow": {
+        "displayName": "Eyebrow",
+        "purpose": "Kicker above page and dialog titles."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Code, paths, tool names, numbers."
+      }
+    },
+    "fontPreferences": {
+      "body": {
+        "system": "\"Segoe UI\", system-ui, -apple-system, sans-serif",
+        "serif": "Georgia, \"Palatino Linotype\", serif",
+        "mono": "Consolas, \"Cascadia Code\", ui-monospace, monospace",
+        "humanist (accepted by appearance.js, not offered in Settings)": "Candara, Calibri, \"Trebuchet MS\", sans-serif"
+      },
+      "textScale": [
+        "90%",
+        "100%",
+        "110%",
+        "120%"
+      ],
+      "conversationWidth": {
+        "focused": "45rem",
+        "balanced": "54rem",
+        "wide": "68rem"
+      }
+    },
+    "shadows": [
+      {
+        "name": "resting-whisper",
+        "value": "0 .5rem 2rem #00000008",
+        "purpose": "Composer; settings cards use 0 .25rem 1.5rem #00000005."
+      },
+      {
+        "name": "focus-halo",
+        "value": "0 0 0 3px var(--accent-soft)",
+        "purpose": "Composer focus, with an accent border."
+      },
+      {
+        "name": "hover-lift",
+        "value": "inset 0 1px 0 #ffffff18, 0 .35rem .85rem #0003, 0 .1rem .25rem #0002",
+        "purpose": "Buttons and rows on fine-pointer hover; light themes use #26344a20 / #26344a14."
+      },
+      {
+        "name": "hover-in-scroller",
+        "value": "inset 0 0 0 1px var(--border-strong)",
+        "purpose": "Hover for rows and controls inside scroll containers."
+      },
+      {
+        "name": "popover",
+        "value": "0 8px 24px #0006",
+        "purpose": "Message menus; mention list 0 .6rem 2rem #0004; select picker 0 .5rem 1.5rem #0003."
+      },
+      {
+        "name": "dialog",
+        "value": "0 18px 50px rgba(0,0,0,.35)",
+        "purpose": "Approval dialog; question dialogs 0 1.5rem 5rem #0005."
+      },
+      {
+        "name": "slide-over",
+        "value": "12px 0 30px #0006",
+        "purpose": "Compact rail; overlaid context panel -12px 0 40px #0006."
+      },
+      {
+        "name": "toast",
+        "value": "0 5px 20px #0005",
+        "purpose": "Notification cards."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(.22, 1, .36, 1)",
+        "purpose": "Default easing for entrances and transforms."
+      },
+      {
+        "name": "ease-soft",
+        "value": "cubic-bezier(.2, .75, .25, 1)",
+        "purpose": "Boot screen fade only."
+      },
+      {
+        "name": "state",
+        "value": "140-180ms ease",
+        "purpose": "Color, border and shadow transitions; hover lift 160ms (scale 1.02, translate -1px)."
+      },
+      {
+        "name": "verna-arrive",
+        "value": "150-180ms ease-out, translateY(7px) + fade",
+        "purpose": "New messages, menus, chips, toasts."
+      },
+      {
+        "name": "verna-panel",
+        "value": "180ms ease-out, translateY(8px) scale(.985) + fade",
+        "purpose": "Dialogs."
+      },
+      {
+        "name": "verna-context",
+        "value": "200ms ease-out, translateX(12px) + fade",
+        "purpose": "Context inspector."
+      },
+      {
+        "name": "modal-puff",
+        "value": "280ms var(--ease-out), translateY(8px) scale(.96) blur(3px)",
+        "purpose": "Approval card entrance."
+      },
+      {
+        "name": "boot",
+        "value": "420-680ms",
+        "purpose": "Logo wipe, scale-in and name rise at startup."
+      }
+    ],
+    "focus": {
+      "canonical": "outline: 2px solid var(--accent); outline-offset: 3px",
+      "drift": [
+        "redesign.css: 2px #9daef3, offset 3px",
+        "appearance.css: recolors to accent",
+        "refinement.css: :is(...):focus-visible 2px var(--focus-ring), offset 3px",
+        "local: select and MCP textarea offset 2px, runtime card offset 3px",
+        ".thinking-select:focus sets outline:none and wins by specificity"
+      ]
+    },
+    "breakpoints": [
+      {
+        "name": "context-overlay",
+        "value": "1250px"
+      },
+      {
+        "name": "narrow-desktop",
+        "value": "1100px"
+      },
+      {
+        "name": "tablet",
+        "value": "800px"
+      },
+      {
+        "name": "settings-narrow",
+        "value": "760px"
+      },
+      {
+        "name": "rail-slide-over",
+        "value": "600px"
+      },
+      {
+        "name": "dialog-narrow",
+        "value": "480px"
+      },
+      {
+        "name": "header-tight",
+        "value": "450px"
+      },
+      {
+        "name": "compact (appearance.js, rem-based)",
+        "value": "37.5rem"
+      },
+      {
+        "name": "container chat-header",
+        "value": "46rem / 35rem / 27rem"
+      },
+      {
+        "name": "container composer",
+        "value": "40rem"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one full-accent action per area (Nova conversa, load model, save runtime).",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg>Nova conversa</button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;gap:.6rem;min-height:2.65rem;padding:.7rem .85rem;background:var(--accent,#acbafa);color:var(--bg,#181b20);border:1px solid var(--accent,#acbafa);border-radius:.65rem;font:600 .8125rem \"Segoe UI\",system-ui,sans-serif;cursor:pointer;transition:box-shadow 160ms ease,scale 160ms ease,translate 160ms ease}.ds-btn-primary:hover{background-image:radial-gradient(ellipse at 48% 0%,#ffffff30,transparent 75%),linear-gradient(115deg,color-mix(in srgb,var(--accent,#acbafa) 45%,#92b7ff),color-mix(in srgb,var(--accent,#acbafa) 30%,#d9b5fa) 52%,color-mix(in srgb,var(--accent,#acbafa) 45%,#a294ee));border-color:transparent;scale:1.02;translate:0 -1px;box-shadow:inset 0 1px 0 #ffffff18,0 .35rem .85rem #0003,0 .1rem .25rem #0002}.ds-btn-primary:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}.ds-btn-primary:active{scale:1.005;translate:0 0}"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Secondary actions in settings footers.",
+      "html": "<button class=\"ds-btn-outline\">Abrir pasta</button>",
+      "css": ".ds-btn-outline{min-height:2.5rem;padding:.6rem .75rem;background:transparent;color:var(--text,#e9e7e2);border:1px solid var(--border-strong,#ffffff25);border-radius:.5rem;font:400 .8125rem \"Segoe UI\",system-ui,sans-serif;cursor:pointer;transition:box-shadow 160ms ease,scale 160ms ease,translate 160ms ease}.ds-btn-outline:hover{scale:1.02;translate:0 -1px;box-shadow:inset 0 1px 0 #ffffff18,0 .35rem .85rem #0003,0 .1rem .25rem #0002}.ds-btn-outline:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Header actions and composer icon buttons; muted until hovered.",
+      "html": "<button class=\"ds-btn-quiet\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M3 12h4l3-8 4 16 3-8h4\"/></svg>Atividade</button>",
+      "css": ".ds-btn-quiet{display:inline-flex;align-items:center;gap:.5rem;min-height:2.125rem;padding:.45rem .6rem;background:transparent;color:var(--text-muted,#aaaeb9);border:1px solid transparent;border-radius:9px;font:400 .75rem \"Segoe UI\",system-ui,sans-serif;cursor:pointer;transition:background-color 160ms ease,color 160ms ease}.ds-btn-quiet:hover{background:var(--panel-2,#282e38);color:var(--text,#e9e7e2)}.ds-btn-quiet:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}"
+    },
+    {
+      "name": "Send Button",
+      "kind": "button",
+      "refersTo": "button-send",
+      "description": "Round lowered-accent send in the composer.",
+      "html": "<button class=\"ds-btn-send\" aria-label=\"Enviar\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M12 19V5M5 12l7-7 7 7\"/></svg></button>",
+      "css": ".ds-btn-send{display:inline-grid;place-items:center;width:2.75rem;height:2.75rem;padding:0;background:var(--accent-deep,#343d60);color:var(--text,#e9e7e2);border:1px solid var(--border-strong,#ffffff25);border-radius:50%;cursor:pointer;transition:scale 160ms ease}.ds-btn-send:hover{scale:1.02}.ds-btn-send:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}"
+    },
+    {
+      "name": "Approval Actions",
+      "kind": "button",
+      "refersTo": "button-approve",
+      "description": "Pill actions in the approval dialog: ghost cancel and lowered-accent confirm.",
+      "html": "<div class=\"ds-approve-row\"><button class=\"ds-btn-pill-ghost\">Cancelar</button><button class=\"ds-btn-pill-solid\">Confirmar</button></div>",
+      "css": ".ds-approve-row{display:flex;gap:10px;justify-content:flex-end}.ds-btn-pill-ghost,.ds-btn-pill-solid{padding:8px 14px;border-radius:999px;color:var(--text,#e9e7e2);font:400 .875rem \"Segoe UI\",system-ui,sans-serif;cursor:pointer;transition:transform 150ms cubic-bezier(.22,1,.36,1)}.ds-btn-pill-ghost{background:transparent;border:1px solid var(--border,#ffffff12)}.ds-btn-pill-solid{background:var(--accent-deep,#343d60);border:1px solid var(--border-strong,#ffffff25);font-weight:600}.ds-btn-pill-ghost:hover,.ds-btn-pill-solid:hover{transform:translateY(-1px)}.ds-btn-pill-ghost:focus-visible,.ds-btn-pill-solid:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Inputs and selects: bg well, hairline, 0.5rem radius.",
+      "html": "<input class=\"ds-input\" placeholder=\"Buscar conversa...\">",
+      "css": ".ds-input{width:100%;padding:.65rem .75rem;background:var(--bg,#181b20);color:var(--text,#e9e7e2);border:1px solid var(--border-strong,#ffffff25);border-radius:.5rem;font:400 .8125rem \"Segoe UI\",system-ui,sans-serif}.ds-input::placeholder{color:var(--text-muted,#aaaeb9);opacity:.8}.ds-input:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:2px}"
+    },
+    {
+      "name": "Composer",
+      "kind": "custom",
+      "refersTo": "composer",
+      "description": "Floating capsule: tools, textarea, send. Focus = accent border + soft halo.",
+      "html": "<div class=\"ds-composer\"><button class=\"ds-composer-icon\" aria-label=\"Ferramentas\">+</button><textarea class=\"ds-composer-input\" rows=\"1\" placeholder=\"Escreva pra Verna...\"></textarea><button class=\"ds-composer-send\" aria-label=\"Enviar\"><svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M12 19V5M5 12l7-7 7 7\"/></svg></button></div>",
+      "css": ".ds-composer{display:flex;align-items:center;gap:8px;padding:.55rem .65rem .55rem 1rem;background:var(--panel-float,#20252eef);border:1px solid var(--border-strong,#ffffff25);border-radius:1.15rem;box-shadow:0 .5rem 2rem #00000008;transition:border-color 150ms,box-shadow 150ms}.ds-composer:focus-within{border-color:var(--accent,#acbafa);box-shadow:0 0 0 3px var(--accent-soft,#acbafa15),0 .5rem 2rem #00000008}.ds-composer-icon{width:2.75rem;height:2.75rem;border:0;border-radius:.75rem;background:transparent;color:var(--text,#e9e7e2);font-size:1.5rem;cursor:pointer}.ds-composer-input{flex:1;border:0;outline:none;resize:none;background:transparent;color:var(--text,#e9e7e2);font:400 .9375rem/1.65 \"Segoe UI\",system-ui,sans-serif;padding:.6rem 0}.ds-composer-send{display:grid;place-items:center;width:2.75rem;height:2.75rem;border-radius:50%;border:1px solid var(--border-strong,#ffffff25);background:var(--accent-deep,#343d60);color:var(--text,#e9e7e2);cursor:pointer}.ds-composer-send:focus-visible,.ds-composer-icon:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}"
+    },
+    {
+      "name": "Conversation Row",
+      "kind": "nav",
+      "refersTo": "conversation-item-active",
+      "description": "Rail conversation item; active row gets wash, outline and 3px accent stripe.",
+      "html": "<div class=\"ds-conv-list\"><button class=\"ds-conv is-active\"><strong>Quality fixture</strong><small>Example</small></button><button class=\"ds-conv\"><strong>Outra conversa</strong><small>Prévia</small></button></div>",
+      "css": ".ds-conv-list{display:grid;gap:.25rem;width:14rem;padding:.5rem;background:var(--panel,#1e2229)}.ds-conv{display:grid;gap:.2rem;text-align:left;padding:.8rem .75rem;border:1px solid transparent;border-radius:.65rem;background:transparent;color:var(--text,#e9e7e2);cursor:pointer;font-family:\"Segoe UI\",system-ui,sans-serif;transition:background-color 160ms ease,box-shadow 160ms ease}.ds-conv strong{font-size:.8125rem;font-weight:500}.ds-conv small{font-size:.6875rem;color:var(--text-muted,#aaaeb9)}.ds-conv:hover{box-shadow:inset 3px 0 var(--accent,#acbafa),inset 0 0 0 1px var(--border-strong,#ffffff25)}.ds-conv.is-active{background:var(--accent-soft,#acbafa15);border-color:var(--border-strong,#ffffff25);box-shadow:inset 3px 0 var(--accent,#acbafa)}.ds-conv:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}"
+    },
+    {
+      "name": "Segmented Navigation",
+      "kind": "nav",
+      "refersTo": "segmented-nav-active",
+      "description": "Header Conversa / Configurações switch.",
+      "html": "<nav class=\"ds-seg\"><button aria-pressed=\"true\">Conversa</button><button aria-pressed=\"false\">Configurações</button></nav>",
+      "css": ".ds-seg{display:inline-flex;gap:.2rem;padding:.2rem;border:1px solid var(--border,#ffffff12);border-radius:.7rem}.ds-seg button{padding:.45rem .6rem;border:1px solid transparent;border-radius:.45rem;background:transparent;color:var(--text-muted,#aaaeb9);font:400 .75rem \"Segoe UI\",system-ui,sans-serif;cursor:pointer}.ds-seg button[aria-pressed=\"true\"]{background:var(--panel-2,#282e38);color:var(--text,#e9e7e2)}.ds-seg button:hover{color:var(--text,#e9e7e2)}.ds-seg button:focus-visible{outline:2px solid var(--accent,#acbafa);outline-offset:3px}"
+    },
+    {
+      "name": "Settings Card",
+      "kind": "card",
+      "refersTo": "settings-card",
+      "description": "Stacked settings section with mono section number and divided rows.",
+      "html": "<section class=\"ds-card\"><header><span class=\"ds-card-num\">01</span><div><h2>Modelo local</h2><p>Coloque um GGUF na pasta de modelos.</p></div></header><div class=\"ds-card-row\"><label>Modelo de conversa</label><span>Qwen</span></div></section>",
+      "css": ".ds-card{max-width:36rem;padding:1.5rem;background:var(--panel,#1e2229);color:var(--text,#e9e7e2);border:1px solid var(--border,#ffffff12);border-radius:1rem;box-shadow:0 .25rem 1.5rem #00000005;font-family:\"Segoe UI\",system-ui,sans-serif}.ds-card header{display:flex;gap:1rem;padding-bottom:1.25rem}.ds-card-num{color:var(--accent,#acbafa);font:.6875rem ui-monospace,\"JetBrains Mono\",monospace;padding-top:.3rem}.ds-card h2{margin:0;font-size:1.1rem;font-weight:600}.ds-card p{margin:.35rem 0 0;color:var(--text-muted,#aaaeb9);font-size:.8125rem;line-height:1.65}.ds-card-row{display:flex;justify-content:space-between;padding:1.15rem 0;border-top:1px solid var(--border,#ffffff12);font-size:.875rem}.ds-card-row label{font-weight:600}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Lamplit Study",
+    "northStarInferred": true,
+    "overview": "Verna's desktop UI reads like a private study with one good lamp: dim, warm-neutral surfaces, a single soft accent and an old-style serif that appears only at moments of address (the brand, the welcome greeting, page titles, dialog questions). Everything else is the operating system's own sans at small, even sizes. The stylesheet calls itself \"a quiet editorial layer\", and that is the honest summary: a calm Operate-mode workspace with editorial seasoning, built to stay open all day beside other work rather than to impress on first sight.\n\nDensity is moderate and conversation-first. A fixed rail (projects, conversations, tools, settings, runtime state) sits beside one centered reading column whose width Hiro picks (45, 54 or 68rem). The surface that carries the work (conversation, settings, inspector) stays flat on `bg`; structure comes from tonal steps (`bg`, `panel`, `panel-2`) and hairline translucent borders, not from shadows. Personality lives in the copy and in two small flourishes: the italic accent line of the welcome greeting and a hover sheen that tints controls with a theme-tuned gradient.\n\nThe system is theme-first. Eight palettes share one set of semantic tokens (`bg`, `panel`, `panel-2`, `panel-float`, `text`, `text-muted`, `accent`, `accent-deep`, `accent-soft`, `border`, `border-strong`, `danger`, `code-bg`); the body font, text scale and column width are also preferences. New UI must be written against the tokens, never against one palette.",
+    "keyCharacteristics": [
+      "Eight swappable palettes on one semantic token set; Grafite (dark) and Papel (light) are the defaults behind \"follow the system\".",
+      "One accent per theme, used for selection, focus, primary actions and the welcome italic.",
+      "Serif display for moments of address; system sans for all work; mono for code, paths and numbers.",
+      "Tonal layering and hairline borders instead of shadows on working surfaces.",
+      "rem-based sizing so the in-app text scale (90 to 120%) and Windows text scaling apply everywhere they are respected.",
+      "Container queries keep the header and composer usable at large text sizes."
+    ],
+    "rules": [
+      {
+        "name": "The Token-Only Rule",
+        "body": "New UI uses the 13 semantic tokens and nothing else for surface, text, border and accent. A hex literal in a component is a bug in seven of the eight themes.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Accent Rule",
+        "body": "Each theme has exactly one accent. Status hues (success, warning, error, diff) are the only other chromatic colors, and they appear only to report state, never to decorate.",
+        "section": "colors"
+      },
+      {
+        "name": "The Lowered Accent Rule",
+        "body": "Filled controls that are important but not the page's main action use `accent-deep` with `text`; only the single main action per area uses full `accent` with `bg` as its text color.",
+        "section": "colors"
+      },
+      {
+        "name": "The Address Rule",
+        "body": "The serif is for moments when Verna addresses Hiro or names a place (greeting, page title, dialog question, brand, message headings). Controls, data, labels and status are never set in the display face.",
+        "section": "typography"
+      },
+      {
+        "name": "The No-Bold-Serif Rule",
+        "body": "Display type stays at 400 (500 for dialog and Markdown headings). Hierarchy in the serif comes from size and tight tracking, not weight.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Work Rule",
+        "body": "The surface Hiro reads and types on (conversation, settings content, inspector panes) carries no shadow. A shadow means \"this floats above the work and will go away\".",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** write every surface, text, border and accent against the semantic tokens and check the result in at least Grafite, Papel and one tinted theme (Sepia or Forest). That is the minimum check for the Token-Only Rule.",
+      "**Do** size type and spacing in rem on the 0.25rem rhythm (0.25, 0.5, 0.75, 1, 1.5 or 2rem), so the 90 to 120% text scale and Windows scaling apply.",
+      "**Do** keep one full-`accent` primary action per area. Use `accent-deep` for the lowered filled action and quiet or outline buttons for the rest.",
+      "**Do** put floating things (menus, dialogs, toasts, slide-overs) on `panel` with a `border-strong` hairline and a shadow from the Elevation vocabulary. Working surfaces stay flat.",
+      "**Do** use the serif only for address (greeting, page and dialog titles, brand, message headings) at weight 400 or 500 with negative tracking.",
+      "**Do** use `var(--font-mono)` for code, paths, tool names, section and option numbers, and numeric values (with `font-variant-numeric: tabular-nums`).",
+      "**Do** give focus a 2px `accent` outline offset 3px (or the composer's border plus halo) and never remove it without a visible replacement.",
+      "**Do** honor `prefers-reduced-motion` and keep state transitions at or under 200ms with `--ease-out`.",
+      "**Do** use container queries, not only viewport media queries, for chrome that has to survive large text and an open context panel."
+    ],
+    "donts": [
+      "**Don't** add hex or rgba literals for UI colors, including the legacy indigo `#627aca` / `rgba(98,122,202,…)` and the stray periwinkle `#9daef3`.",
+      "**Don't** introduce new status colors per component. Until status tokens exist, reuse the fixed hues in the frontmatter and accept that they are dark-tuned.",
+      "**Don't** add new px font sizes or radii. They opt out of the text-scale preference and add to the 30-value radius spread.",
+      "**Don't** create another stylesheet layer that re-declares an existing component. Edit the rule that currently wins.",
+      "**Don't** put a bubble around assistant messages or a shadow under the conversation or settings content.",
+      "**Don't** place the logo as an image. Use the `accent`-filled CSS mask so it follows the theme.",
+      "**Don't** bold the serif, set controls in it, or use uppercase labels (the inspector kicker is the lone exception).",
+      "**Don't** imply a cloud dependency in visuals or copy (PRODUCT.md, \"Local is the point\")."
+    ]
+  }
+}

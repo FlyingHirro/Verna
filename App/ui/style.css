@@ -517,6 +517,8 @@ input.conv-item-title {
   transform: translateY(0);
 
   animation: thinkingBounce 900ms ease-in-out infinite;
+  /* Hidden while idle: hold the loop so the window stays still all day. */
+  animation-play-state: paused;
 }
 
 .thinking-dots span:nth-child(2) {
@@ -540,6 +542,10 @@ input.conv-item-title {
 .status-indicator.thinking .thinking-dots {
   opacity: 1;
   transform: scale(1);
+}
+
+.status-indicator.thinking .thinking-dots span {
+  animation-play-state: running;
 }
 
 
@@ -657,8 +663,6 @@ input.conv-item-title {
   display: flex;
   flex: 0 0 auto;
   min-width: 0;
-
-  animation: messagePuff 800ms var(--ease-out) both;
 }
 
 .msg-user {
@@ -669,26 +673,6 @@ input.conv-item-title {
 .msg-assistant {
   justify-content: flex-start;
   transform-origin: left bottom;
-}
-
-@keyframes messagePuff {
-  0% {
-    opacity: 0;
-    transform: translateY(8px) scale(.955);
-    filter: blur(4px);
-  }
-
-  58% {
-    opacity: 1;
-    transform: translateY(-1px) scale(1.008);
-    filter: blur(0);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
-  }
 }
 
 .bubble {
@@ -861,9 +845,6 @@ body.ready .composer {
   box-shadow:
     0 14px 34px rgba(0, 0, 0, 0.24),
     inset 0 1px 0 rgba(255, 255, 255, 0.025);
-
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
 
   transition:
     transform 220ms var(--ease-out),
@@ -1168,9 +1149,6 @@ body.ready .composer {
   color: var(--text-muted);
   font-size: 12px;
 
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-
   animation: toolPopupIn 200ms var(--ease-out);
 }
 
@@ -1243,9 +1221,6 @@ body.ready .composer {
   box-shadow:
     0 8px 26px rgba(0, 0, 0, 0.26),
     0 0 14px rgba(98, 122, 202, 0.07);
-
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 
   overflow-wrap: anywhere;
 

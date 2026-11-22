@@ -100,7 +100,7 @@
     <main class="chat">
       <header class="chat-header">
         <button type="button" id="toggleSidebar" aria-controls="navigationRail" aria-expanded="true" title="Recolher ou abrir navegação" aria-label="Alternar navegação">☰</button>
-        <div class="header-identity"><strong>Verna</strong><span class="header-caption">Seu espaço para pensar e criar</span></div>
+        <div class="header-identity"><strong>Verna</strong><span class="header-caption">Local, com memória e opinião</span></div>
         <nav class="page-navigation" aria-label="Páginas do aplicativo">
           <button type="button" id="chatPageTab" aria-pressed="true" aria-controls="conversationView">Conversa</button>
           <button type="button" id="settingsPageTab" aria-pressed="false" aria-controls="settingsPage">Configurações</button>
@@ -177,9 +177,8 @@
       </div>
       <section id="settingsPage" class="settings-page" aria-labelledby="settingsTitle" hidden>
         <div class="settings-content">
-          <p class="eyebrow">SEU ESPAÇO, DO SEU JEITO</p>
           <h1 id="settingsTitle" tabindex="-1">Configurações</h1>
-          <p class="page-intro">Seu modelo, sua aparência, seu jeito de trabalhar. A aparência muda na hora; os ajustes do modelo são aplicados ao salvar.</p>
+          <p class="page-intro">Meu cérebro, minha cara e o que eu posso fazer sem perguntar. A aparência muda na hora; os ajustes do modelo valem quando você salva.</p>
           <nav class="settings-jumps" aria-label="Seções das configurações">
             <button type="button" data-settings-target="modelsTitle">Modelo local</button>
             <button type="button" data-settings-target="runtimeTitle">Inferência</button>
@@ -336,16 +335,16 @@
             <p id="mobileLanWarning">Na rede local a conexão não é criptografada: quem estiver na mesma rede pode capturar a chave e controlar a Verna. Use só em redes de confiança e prefira o Tailscale.</p>
           </section>
           <section class="settings-card" aria-labelledby="appearanceTitle">
-            <header><span class="section-number" aria-hidden="true">01</span><div><h2 id="appearanceTitle">Aparência</h2><p>Encontre o equilíbrio entre foco e personalidade.</p></div></header>
+            <header><div><h2 id="appearanceTitle">Aparência</h2><p>Tema, fonte e tamanho. Muda na hora, e eu fico bem em qualquer um.</p></div></header>
             <div class="setting-row"><div><label for="themePreference">Tema</label><p>Acompanhe o sistema ou escolha uma paleta.</p></div><select id="themePreference"><option value="system">Acompanhar sistema</option><option value="dark">Escuro · Grafite</option><option value="light">Claro · Papel</option><option value="sepia">Sépia · Areia</option><option value="ocean">Oceano · Azul profundo</option><option value="forest">Floresta · Verde musgo</option><option value="amethyst">Ametista · Violeta</option><option value="aurora">Aurora · Céu claro</option><option value="rose">Rosa · Pétala</option></select></div>
             <div class="setting-row"><div><label for="fontPreference">Fonte padrão</label><p>Textos da interface e das conversas. Código mantém sua própria fonte.</p></div><select id="fontPreference"><option value="system">Sistema · Sem serifa</option><option value="humanist">Humanista · Calibri / Candara</option><option value="serif">Literária · Georgia</option><option value="mono">Técnica · Consolas</option></select></div>
             <div class="setting-row"><div><label for="scalePreference">Escala da interface</label><p>Ajusta textos, controles e o espaçamento principal.</p></div><select id="scalePreference"><option value="90">Compacta · 90%</option><option value="100">Padrão · 100%</option><option value="110">Confortável · 110%</option><option value="120">Ampliada · 120%</option></select></div>
             <div class="setting-row"><div><label for="widthPreference">Largura da conversa</label><p>Linhas mais curtas para leitura ou mais espaço para trabalhar.</p></div><select id="widthPreference"><option value="focused">Focada</option><option value="balanced">Equilibrada</option><option value="wide">Ampla</option></select></div>
-            <div class="type-preview" aria-label="Prévia da tipografia"><span class="eyebrow">PRÉVIA AO VIVO</span><h3>Clareza para grandes ideias.</h3><p>Um lugar para explorar possibilidades, conectar referências e construir algo novo.</p><code>const ideia = "comece por aqui";</code></div>
+            <div class="type-preview" aria-label="Prévia da tipografia"><h3>Tarefa concluída, sem drama.</h3><p>Organizei a pasta, deixei um resumo do que mudou e não apaguei nada sem perguntar antes.</p><code>pedido = "organiza meus downloads"</code></div>
             <footer class="settings-footer"><p id="appearanceSaveStatus" role="status">Preferências salvas neste dispositivo.</p><button type="button" id="resetAppearance">Restaurar aparência padrão</button></footer>
           </section>
           <section class="settings-card" aria-labelledby="workspaceSettingsTitle">
-            <header><span class="section-number" aria-hidden="true">02</span><div><h2 id="workspaceSettingsTitle">Workspace e ferramentas</h2><p>Seu modo de trabalhar, sem sair da conversa.</p></div></header>
+            <header><div><h2 id="workspaceSettingsTitle">Workspace e ferramentas</h2><p>Layout dos painéis, presets e diagnóstico da interface.</p></div></header>
             <div id="workspaceSettings"></div>
           </section>
           <p class="settings-note">As fontes usam as opções instaladas no seu sistema, sem downloads externos. Restaurar a aparência não altera conversas nem o layout do workspace.</p>
