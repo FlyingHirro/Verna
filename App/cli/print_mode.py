@@ -3,6 +3,7 @@ import json
 import sys
 from typing import TextIO
 
+NO_PROMPT = 'print mode needs a prompt: verna -p "your question", or pipe text into it.'
 EXIT_CODES = {"completed": 0, "error": 1, "incomplete": 3, "interrupted": 3, "cancelled": 130}
 
 
@@ -21,8 +22,7 @@ def run(options, session, stdout: TextIO, stdin: TextIO) -> int:
     if piped.strip():
         prompt = f"{prompt}\n\n{piped}" if prompt else piped
     if not prompt.strip():
-        print("verna: print mode needs a prompt: verna -p \"your question\", or pipe text into it.",
-              file=sys.stderr)
+        print(f"verna: {NO_PROMPT}", file=sys.stderr)
         return 2
     fmt = options.output_format
 

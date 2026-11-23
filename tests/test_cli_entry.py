@@ -190,7 +190,7 @@ import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from App.cli.client import HostClient, HostLost
+from App.cli.client import HostClient, HostError, HostLost
 from tools import permissions
 
 
@@ -239,6 +239,7 @@ class FakeClient:
         self.selected = []
         self.streams_opened = 0
         self.closed = False
+        self.send_error = None
 
     def open_session(self, folder, conversation_id=None, continue_latest=False):
         self.opened = (folder, conversation_id, continue_latest)
@@ -267,9 +268,11 @@ class FakeClient:
         request_id = f"r{len(self.sent) + 1}"
         self.sent.append({"text": text, "attachments": list(attachments), "autonomous": autonomous, "deep": deep,
                           "thinking": thinking, "permission": permission})
-        self.conversation_id = self.conversation_id or 41
         if self.script:
             self.script(self, request_id)
+        if self.send_error:
+            raise self.send_error
+        self.conversation_id = self.conversation_id or 41
         return request_id
 
     def cancel(self):
@@ -431,6 +434,111 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result.status, "interrupted")
         self.assertEqual(len(client.sent), 1)  # A lost session never sends again.
 
+    def test_session_cancel_gives_up_after_deadline(self):
+        from App.cli import session as session_module
+        grace = patch.object(session_module, "CANCEL_GRACE", 0.4)
+        grace.start()
+        self.addCleanup(grace.stop)
+
+        def script(client, rid):
+            client.push("text", **text_event("Partial", rid))
+
+        client = FakeClient(script)  # cancel() never leads to a finished event (a tool ignores it).
+        session = self.session(client)
+        started = time.monotonic()
+        result, _ = self.turn(session, on_event=lambda e: (_ for _ in ()).throw(KeyboardInterrupt))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result, TurnResult("Partial", "cancelled"))
+        self.assertEqual(client.cancels, 1)
+        self.assertTrue(session.turn_detached)
+        client.script = None
+        client.send_error = HostError("Wait for the current answer to finish or cancel it.", 409)
+        result, _ = self.turn(session)
+        self.assertEqual(result, TurnResult("Wait for the current answer to finish or cancel it.", "error"))
+
+    def test_session_second_ctrl_c_gives_up_immediately(self):
+        from App.cli import session as session_module
+        grace = patch.object(session_module, "CANCEL_GRACE", 60)
+        grace.start()
+        self.addCleanup(grace.stop)
+
+        def script(client, rid):
+            client.rid = rid
+            client.push("text", **text_event("One", rid))
+
+        client = FakeClient(script, on_cancel=lambda c: c.push("text", **text_event(" two", c.rid)))
+
+        def on_event(event):
+            raise KeyboardInterrupt
+
+        session = self.session(client)
+        started = time.monotonic()
+        result, _ = self.turn(session, on_event=on_event)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(result, TurnResult("One two", "cancelled"))
+        self.assertEqual(client.cancels, 1)
+        self.assertTrue(session.turn_detached)
+
+    def test_session_ctrl_c_during_send_never_escapes(self):
+        import _thread
+
+        def interrupt(client, rid):
+            client.rid = rid
+            _thread.interrupt_main()  # A real Ctrl+C reaches the main thread while send is in flight.
+            time.sleep(0.6)
+
+        def on_cancel(client):
+            client.push("finished", request_id=client.rid, status="completed", result="x")
+
+        client = FakeClient(interrupt, on_cancel)
+        session = self.session(client)
+        result, _ = self.turn(session)
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(client.cancels, 1)  # The host had accepted the message: cancelled and drained.
+        self.assertFalse(session.turn_detached)
+        client.send_error = HostError("Write a message.", 400)
+        result, _ = self.turn(session)
+        self.assertEqual(result, TurnResult("", "cancelled"))  # Not accepted: nothing to cancel.
+        self.assertEqual(client.cancels, 1)
+
+    def test_session_keeps_idle_events(self):
+        client = FakeClient()
+        session = self.session(client)
+        client.push("model", path="C:/m.gguf", unloaded=False)
+        for i in range(250):
+            client.push("progress", text=str(i))
+        deadline = time.monotonic() + 2
+        while client.queue.qsize() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        events = session.take_idle_events()
+        self.assertEqual(len(events), 200)
+        self.assertEqual(events[-1]["data"]["text"], "249")
+        self.assertEqual(session.take_idle_events(), [])
+        client.push("model", path="C:/n.gguf", unloaded=False)
+        time.sleep(0.1)
+        self.assertEqual([e["kind"] for e in session.take_idle_events()], ["model"])
+
+    def test_session_close_before_stream_opens_stops_reader(self):
+        class SlowStream(FakeClient):
+            """Like HostClient: close_events only reaches a stream once it is registered."""
+            registered = False
+
+            def events(self, after=0):
+                time.sleep(0.3)  # Connecting; a close_events now finds no stream to shut.
+                self.registered = True
+                yield from super().events(after)
+
+            def close_events(self):
+                self.closed = True
+                if self.registered:
+                    self.queue.put(None)
+
+        client = SlowStream()
+        session = self.session(client)
+        session.close()
+        self.assertFalse(session._reader.is_alive())
+
     def test_model_flag_resolution(self):
         from App.cli.session import ModelChoiceError, resolve_model
         models = [{"path": r"C:\models\Qwen3-8B-Q4.gguf", "name": "Qwen3 8B"},
@@ -541,12 +649,49 @@ class MainTests(unittest.TestCase):
         code, out, _ = self.call_main(["--version"], connect)
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("verna "))
+        import App.cli
+        import App.cli.bootstrap, App.cli.session  # noqa: F401  Loaded first: only repl may be missing.
         client = FakeClient()
-        with patch.dict(sys.modules, {"App.cli.repl": None}):
+        empty = tempfile.mkdtemp(dir=self.temp.name)
+        with patch.dict(sys.modules), patch.object(App.cli, "__path__", [empty]):
+            sys.modules.pop("App.cli.repl", None)  # A real absence: no repl.py on the package path.
             code, _, err = self.call_main([], lambda folder: FakeConnection(client))
         self.assertEqual(code, 1)
         self.assertIn("Interactive mode is not available yet.", err)
         self.assertTrue(client.closed)
+
+    def test_main_exit_codes(self):
+        def failing(exc):
+            def connect(folder):
+                raise exc
+            return connect
+
+        code, _, err = self.call_main(["-p", "hi"], failing(HostLost("Could not reach the running Verna engine.")))
+        self.assertEqual(code, 1)
+        self.assertIn("Could not reach", err)
+        self.assertEqual(self.call_main(["-p", "hi"], failing(KeyboardInterrupt()))[0], 130)
+
+        client = FakeClient()
+        client.open_session = Mock(side_effect=HostError("Conversation not found.", 400))
+        code, _, err = self.call_main(["-p", "hi", "-r", "5"], lambda folder: FakeConnection(client))
+        self.assertEqual(code, 1)
+        self.assertIn("Conversation not found.", err)
+
+        client = FakeClient(models=[{"path": r"C:\models\qwen.gguf", "name": "Qwen"}])
+        code, _, err = self.call_main(["-p", "hi", "--model", "llama"], lambda folder: FakeConnection(client))
+        self.assertEqual(code, 2)
+        self.assertIn("qwen.gguf", err)
+        self.assertTrue(client.closed)
+
+        code, _, err = self.call_main(["-p", "hi", "-r", "abc"], lambda folder: FakeConnection(FakeClient()))
+        self.assertEqual(code, 2)
+        self.assertIn("abc", err)
+
+        refuse = Mock(side_effect=AssertionError("must not connect"))
+        code, _, err = self.call_main(["-p", "hi", "-r"], refuse)
+        self.assertEqual(code, 2)
+        self.assertIn("--resume", err)
+        refuse.assert_not_called()
 
 
 class ShimTests(unittest.TestCase):

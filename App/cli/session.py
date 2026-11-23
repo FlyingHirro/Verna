@@ -2,6 +2,8 @@
 import os
 import queue
 import threading
+import time
+from collections import deque
 from pathlib import Path
 
 from App.cli.client import HostError, HostLost
@@ -9,6 +11,8 @@ from App.cli.session_types import TurnResult
 from tools import permissions
 
 POLL = 0.2  # Seconds; short waits keep Ctrl+C responsive on Windows.
+CANCEL_GRACE = 15.0  # Seconds to wait for the host to finish a cancelled turn before giving up on it.
+IDLE_LIMIT = 200  # Events kept between turns for take_idle_events().
 _END = object()  # The event stream ended quietly (close_events).
 
 
@@ -71,7 +75,12 @@ class Session:
 
     The stream opens right after the session and stays open for the session's life (the
     host cancels a client's turn after 10 s without one); a background thread feeds its
-    events into a queue that ``run_turn`` consumes.
+    events into a queue that ``run_turn`` consumes. Events that arrive between turns are
+    kept (the last ``IDLE_LIMIT``) for ``take_idle_events()``.
+
+    ``turn_detached`` is True after a cancelled turn was given up on before the host
+    finished it; until it does, the host answers a new message with a 409 HostError,
+    which ``run_turn`` reports as status 'error' with the host's text.
     """
 
     def __init__(self, connection, folder, options):
@@ -81,11 +90,14 @@ class Session:
         self.options = options
         self.lost = False
         self.deep_next = False
+        self.turn_detached = False
         self.effort = None
         self.permission = None
         self.set_permission(options.permission or permissions.get_level())
         conversation_id = _conversation_arg(options.resume)
         self._events = queue.Queue()
+        self._idle = deque(maxlen=IDLE_LIMIT)
+        self._closing = False
         self.client.open_session(folder, conversation_id=conversation_id,
                                  continue_latest=bool(options.continue_latest))
         self._reader = threading.Thread(target=self._read, name='verna-cli-events', daemon=True)
@@ -126,24 +138,26 @@ class Session:
 
     def _read(self):
         try:
-            for event in self.client.events():
-                self._events.put(event)
-        except HostLost as exc:
-            self._events.put(exc)
-        except Exception as exc:  # Any other end of the stream also means the host is unreachable.
-            self._events.put(HostLost(str(exc) or 'The connection to the Verna engine failed.'))
-        else:
-            self._events.put(_END)
+            if not self._closing:  # A close() before the stream opened must still stop it.
+                for event in self.client.events():
+                    if self._closing:
+                        break
+                    self._events.put(event)
+        except Exception as exc:  # Any end of the stream other than close() means the host is unreachable.
+            if not self._closing:
+                self._events.put(exc if isinstance(exc, HostLost)
+                                 else HostLost(str(exc) or 'The connection to the Verna engine failed.'))
+                return
+        self._events.put(_END)
 
     def _take(self):
-        while True:
-            try:
-                return self._events.get(timeout=POLL)
-            except queue.Empty:
-                continue
+        try:
+            return self._events.get(timeout=POLL)
+        except queue.Empty:
+            return None
 
     def _drain_stale(self):
-        """Drop events that arrived between turns; remember if the stream already ended."""
+        """Keep events that arrived between turns; remember if the stream already ended."""
         while True:
             try:
                 item = self._events.get_nowait()
@@ -151,34 +165,139 @@ class Session:
                 return
             if item is _END or isinstance(item, BaseException):
                 self.lost = True
+            else:
+                self._idle.append(item)
+
+    def take_idle_events(self) -> list:
+        """Return and forget the events (model broadcasts, late results...) received between turns."""
+        self._drain_stale()
+        events = list(self._idle)
+        self._idle.clear()
+        return events
 
     def close(self):
-        """End the event stream (safely, from any thread) and wait briefly for the reader."""
-        self.client.close_events()
-        if self._reader.is_alive() and self._reader is not threading.current_thread():
-            self._reader.join(2)
+        """End the event stream (safely, from any thread) and wait briefly for the reader.
+
+        ``close_events`` is repeated while the reader lives, so a close that lands just
+        before the reader opened its stream still stops it.
+        """
+        self._closing = True
+        end = time.monotonic() + 2
+        while True:
+            self.client.close_events()
+            if self._reader is threading.current_thread() or not self._reader.is_alive():
+                return
+            self._reader.join(0.1)
+            if not self._reader.is_alive() or time.monotonic() >= end:
+                return
 
     # --- turns -------------------------------------------------------------
 
+    @staticmethod
+    def _guarded(call, *args, **kwargs):
+        """Run a blocking client call on a worker thread so Ctrl+C cannot tear it apart.
+
+        Returns ``(value, error, interrupted)``; ``interrupted`` is True when Ctrl+C was
+        pressed while the call ran (the call is always allowed to finish).
+        """
+        box = {}
+
+        def work():
+            try:
+                box['value'] = call(*args, **kwargs)
+            except BaseException as exc:  # Handed back to the caller.
+                box['error'] = exc
+
+        worker = threading.Thread(target=work, name='verna-cli-call', daemon=True)
+        interrupted = False
+        try:
+            worker.start()  # Waits for the thread to start; Ctrl+C can land here too.
+        except KeyboardInterrupt:
+            interrupted = True
+        if worker.ident is None:  # Interrupted before the call began: nothing was sent.
+            return None, None, True
+        while True:
+            try:
+                worker.join(POLL)
+                if not worker.is_alive():
+                    break
+            except KeyboardInterrupt:
+                interrupted = True
+        return box.get('value'), box.get('error'), interrupted
+
+    def _cancel(self):
+        """Ask the host to cancel this client's turn: 'ok', 'lost', or 'give_up' (Ctrl+C again meanwhile)."""
+        _, error, interrupted = self._guarded(self.client.cancel)
+        if isinstance(error, HostLost):
+            return 'lost'
+        if error is not None and not isinstance(error, HostError):
+            raise error
+        return 'give_up' if interrupted else 'ok'
+
+    def _detach(self, parts):
+        """Stop waiting for a cancelled turn the host has not finished yet."""
+        self.turn_detached = True
+        return TurnResult(''.join(parts), 'cancelled')
+
     def run_turn(self, text, *, attachments=(), autonomous=False, on_event, on_confirm, on_menu) -> TurnResult:
+        """Send one message and follow it to its ``finished`` event.
+
+        Ctrl+C never escapes: the first one cancels the turn and waits up to
+        ``CANCEL_GRACE`` seconds for the host to finish it; a second one, or the deadline,
+        stops waiting (status 'cancelled', ``turn_detached`` set).
+        """
+        parts = []
+        started = []
+        try:
+            return self._turn(parts, started, text, attachments, autonomous, on_event, on_confirm, on_menu)
+        except KeyboardInterrupt:  # Last-resort net (Ctrl+C between two statements).
+            if started:
+                self.turn_detached = True
+            return TurnResult(''.join(parts), 'cancelled')
+
+    def _turn(self, parts, started, text, attachments, autonomous, on_event, on_confirm, on_menu):
         if not self.lost:
             self._drain_stale()
         if self.lost:
             return TurnResult('', 'interrupted')
         deep, self.deep_next = self.deep_next, False
-        try:
-            request_id = self.client.send(text, attachments=attachments, autonomous=autonomous, deep=deep,
-                                          thinking=self.effort, permission=self.permission)
-        except HostLost:
+        request_id, error, interrupted = self._guarded(
+            self.client.send, text, attachments=attachments, autonomous=autonomous, deep=deep,
+            thinking=self.effort, permission=self.permission)
+        if isinstance(error, HostLost):
             self.lost = True
             return TurnResult('', 'interrupted')
-        except HostError as exc:
-            return TurnResult(str(exc), 'error')
-        parts = []
+        if isinstance(error, HostError):
+            return TurnResult('', 'cancelled') if interrupted else TurnResult(str(error), 'error')
+        if error is not None:
+            raise error
+        if request_id is None:  # Ctrl+C before the message left.
+            return TurnResult('', 'cancelled')
+        started.append(request_id)
+        self.turn_detached = False
         cancelled = False
+        deadline = None
+
+        def cancel():
+            nonlocal cancelled, deadline
+            cancelled = True
+            deadline = time.monotonic() + CANCEL_GRACE
+            return self._cancel()
+
+        if interrupted:  # Ctrl+C while the host was accepting the message: cancel and drain as usual.
+            outcome = cancel()
+            if outcome == 'lost':
+                self.lost = True
+                return TurnResult('', 'interrupted')
+            if outcome == 'give_up':
+                return self._detach(parts)
         while True:
             try:
+                if cancelled and time.monotonic() >= deadline:
+                    return self._detach(parts)
                 item = self._take()
+                if item is None:
+                    continue
                 if item is _END or isinstance(item, BaseException):
                     self.lost = True
                     return TurnResult(''.join(parts), 'interrupted')
@@ -210,15 +329,13 @@ class Session:
                     self._answer(self.client.menu, data['id'], None if cancelled else on_menu(item))
             except KeyboardInterrupt:
                 if cancelled:
-                    continue  # Already cancelling; keep draining until the host finishes the turn.
-                cancelled = True
-                try:
-                    self.client.cancel()
-                except HostLost:
+                    return self._detach(parts)  # Second Ctrl+C: stop waiting for the host.
+                outcome = cancel()
+                if outcome == 'lost':
                     self.lost = True
                     return TurnResult(''.join(parts), 'interrupted')
-                except HostError:
-                    pass
+                if outcome == 'give_up':
+                    return self._detach(parts)
             except HostLost:
                 self.lost = True
                 return TurnResult(''.join(parts), 'interrupted')

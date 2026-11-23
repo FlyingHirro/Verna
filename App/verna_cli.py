@@ -4,6 +4,7 @@ Usage: verna [prompt] [-p] [--output-format text|json|stream-json] [-c] [-r [ID]
              [--model NAME] [--effort LEVEL] [--permission LEVEL] [--auto]
              [--install-path] [--version]
 """
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -14,7 +15,6 @@ if PASTA_PROJETO_VERNA not in sys.path:
     sys.path.insert(0, PASTA_PROJETO_VERNA)
 
 VERSION = '0.1.0'
-NO_PROMPT = 'print mode needs a prompt: verna -p "your question", or pipe text into it.'
 
 
 def _force_utf8():
@@ -66,6 +66,7 @@ def main(argv=None, *, connect=None, folder=None) -> int:
     if options.install_path:
         return _install_path()
     if options.print_mode and not (options.prompt or '').strip() and not _piped(sys.stdin):
+        from App.cli.print_mode import NO_PROMPT
         _error(NO_PROMPT)
         return 2
     if options.print_mode and options.resume is True:
@@ -99,8 +100,8 @@ def main(argv=None, *, connect=None, folder=None) -> int:
             from App.cli import print_mode
             return print_mode.run(options, session, sys.stdout, sys.stdin)
         try:
-            from App.cli import repl
-        except ImportError as exc:
+            repl = importlib.import_module('App.cli.repl')
+        except ModuleNotFoundError as exc:
             if exc.name != 'App.cli.repl':
                 raise
             print('Interactive mode is not available yet.', file=sys.stderr)
