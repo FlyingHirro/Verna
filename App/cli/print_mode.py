@@ -20,11 +20,16 @@ def run(options, session, stdout: TextIO, stdin: TextIO) -> int:
     prompt = options.prompt or ""
     if piped.strip():
         prompt = f"{prompt}\n\n{piped}" if prompt else piped
+    if not prompt.strip():
+        print("verna: print mode needs a prompt: verna -p \"your question\", or pipe text into it.",
+              file=sys.stderr)
+        return 2
     fmt = options.output_format
 
     def on_event(event):
         if fmt == "stream-json":
             stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
+            stdout.flush()
 
     result = session.run_turn(
         prompt,

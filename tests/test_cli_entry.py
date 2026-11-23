@@ -181,5 +181,383 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(reg.path, r"C:\Verna\bin")
 
 
+# --- part 6b: print-mode carry-overs, Session, model flag, entry point, shim -------------
+
+import queue
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from App.cli.client import HostClient, HostLost
+from tools import permissions
+
+
+class FlushCounter(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.flushed_at = []
+
+    def flush(self):
+        self.flushed_at.append(self.getvalue().count("\n"))
+        super().flush()
+
+
+class PrintModeCarryOverTests(unittest.TestCase):
+    def test_print_mode_stream_json_flushes_each_event(self):
+        out = FlushCounter()
+        options = cli_args.Options(prompt="hi", print_mode=True, output_format="stream-json")
+        print_mode.run(options, FakeSession([delta("a"), delta("b")], TurnResult("ab", "completed")), out, FakeTTY(""))
+        self.assertEqual(out.flushed_at[:2], [1, 2])
+
+    def test_print_mode_without_prompt_or_stdin_exits_2(self):
+        err = io.StringIO()
+        session = FakeSession(result=TurnResult("x", "completed"))
+        with patch.object(sys, "stderr", err):
+            code, out = run(cli_args.Options(print_mode=True), session, stdin=FakeTTY(""))
+        self.assertEqual(code, 2)
+        self.assertEqual(session.calls, [])
+        self.assertIn("prompt", err.getvalue().lower())
+
+
+class FakeClient:
+    """In-memory stand-in for HostClient: ``script(client, request_id)`` runs on send."""
+
+    def __init__(self, script=None, on_cancel=None, models=None):
+        self.queue = queue.Queue()
+        self.script = script
+        self.on_cancel = on_cancel
+        self.model_list = models or []
+        self.client_id = None
+        self.conversation_id = None
+        self.opened = None
+        self.sent = []
+        self.confirms = []
+        self.menus = []
+        self.cancels = 0
+        self.selected = []
+        self.streams_opened = 0
+        self.closed = False
+
+    def open_session(self, folder, conversation_id=None, continue_latest=False):
+        self.opened = (folder, conversation_id, continue_latest)
+        self.client_id = "c1"
+        self.conversation_id = conversation_id
+        return {"client_id": "c1", "conversation_id": conversation_id, "folder": folder, "project": None}
+
+    def events(self, after=0):
+        self.streams_opened += 1
+        while True:
+            item = self.queue.get()
+            if item is None:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+
+    def close_events(self):
+        self.closed = True
+        self.queue.put(None)
+
+    def push(self, event_kind, /, **data):
+        self.queue.put({"kind": event_kind, "data": data})
+
+    def send(self, text, *, attachments=(), autonomous=False, deep=False, thinking=None, permission):
+        request_id = f"r{len(self.sent) + 1}"
+        self.sent.append({"text": text, "attachments": list(attachments), "autonomous": autonomous, "deep": deep,
+                          "thinking": thinking, "permission": permission})
+        self.conversation_id = self.conversation_id or 41
+        if self.script:
+            self.script(self, request_id)
+        return request_id
+
+    def cancel(self):
+        self.cancels += 1
+        if self.on_cancel:
+            self.on_cancel(self)
+        return {"ok": True}
+
+    def confirm(self, id, answer):
+        self.confirms.append((id, answer))
+        return {"ok": True}
+
+    def menu(self, id, value):
+        self.menus.append((id, value))
+        return {"ok": True}
+
+    def models(self):
+        return {"directory": "C:/models", "models": self.model_list, "loaded": True}
+
+    def set_model(self, path):
+        self.selected.append(path)
+        return {"ok": True}
+
+    def thinking(self):
+        return {"options": [{"value": "low"}, {"value": "high"}], "current": "low"}
+
+
+class FakeConnection:
+    def __init__(self, client):
+        self.client = client
+        self.owner = "desktop"
+        self.owned = None
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self.client.close_events()
+
+
+def text_event(text, request_id, kind="delta"):
+    return {"kind": kind, "text": text, "ui_request_id": request_id, "conversation_id": 41}
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        level = patch.object(permissions, "get_level", return_value=permissions.ASK)
+        level.start()
+        self.addCleanup(level.stop)
+        self.sessions = []
+
+    def session(self, client, **options):
+        from App.cli.session import Session
+        session = Session(FakeConnection(client), "C:/proj", cli_args.Options(**options))
+        self.sessions.append(session)
+        self.addCleanup(session.close)
+        return session
+
+    def turn(self, session, text="hi", on_event=None, on_confirm=None, on_menu=None, **kw):
+        events = []
+        result = session.run_turn(text, on_event=on_event or events.append,
+                                  on_confirm=on_confirm or (lambda e: "no"), on_menu=on_menu or (lambda e: None), **kw)
+        return result, events
+
+    def test_session_opens_stream_and_session_options(self):
+        client = FakeClient()
+        session = self.session(client, continue_latest=True)
+        self.assertEqual(client.opened, ("C:/proj", None, True))
+        deadline = time.monotonic() + 2
+        while client.streams_opened == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(client.streams_opened, 1)  # Opened right away, before any turn.
+        self.assertEqual(session.permission, permissions.ASK)
+        client2 = FakeClient()
+        self.session(client2, resume="12", permission=permissions.READ_ONLY)
+        self.assertEqual(client2.opened, ("C:/proj", 12, False))
+        self.assertEqual(self.sessions[-1].permission, permissions.READ_ONLY)
+        client3 = FakeClient()
+        self.session(client3, resume=True)  # Bare -r: the REPL shows a picker; nothing resumed here.
+        self.assertEqual(client3.opened, ("C:/proj", None, False))
+        session.close()
+        self.assertTrue(client.closed)
+
+    def test_session_run_turn_collects_text_and_finishes(self):
+        def script(client, rid):
+            client.push("text", **text_event("Hel", rid))
+            client.push("text", **text_event("other", "someone-else"))
+            client.push("finished", request_id="old", status="completed", result="stale")
+            client.push("text", **text_event("lo", rid))
+            client.push("finished", request_id=rid, conversation_id=41, status="completed", result="")
+
+        client = FakeClient(script)
+        session = self.session(client)
+        session.deep_next = True
+        session.effort = "high"
+        result, events = self.turn(session, "hello", autonomous=True)
+        self.assertEqual(result, TurnResult("Hello", "completed"))
+        self.assertEqual(client.sent[0], {"text": "hello", "attachments": [], "autonomous": True, "deep": True,
+                                          "thinking": "high", "permission": permissions.ASK})
+        self.assertFalse(session.deep_next)
+        self.assertEqual(session.conversation_id, 41)
+        self.assertEqual([e["data"].get("text") for e in events if e["kind"] == "text"], ["Hel", "lo"])
+        self.assertEqual(events[-1]["kind"], "finished")
+        # A final result from the host wins over the streamed deltas.
+        client.script = lambda c, rid: (c.push("text", **text_event("partial", rid)),
+                                        c.push("finished", request_id=rid, status="incomplete", result="Final"))
+        result, _ = self.turn(session)
+        self.assertEqual(result, TurnResult("Final", "incomplete"))
+
+    def test_session_answers_confirm_and_menu(self):
+        def script(client, rid):
+            client.push("confirm", id="k1", name="run_command", args={"command": "dir"})
+            client.push("menu", id="m1", question="Pick", options=["a", "b"], allow_custom=False)
+            client.push("finished", request_id=rid, status="completed", result="ok")
+
+        client = FakeClient(script)
+        session = self.session(client)
+        seen = []
+        result, _ = self.turn(session, on_confirm=lambda e: seen.append(e["data"]["name"]) or "conversation",
+                              on_menu=lambda e: seen.append(e["data"]["question"]) or "b")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(seen, ["run_command", "Pick"])
+        self.assertEqual(client.confirms, [("k1", "conversation")])
+        self.assertEqual(client.menus, [("m1", "b")])
+
+    def test_session_keyboard_interrupt_cancels_and_drains(self):
+        def script(client, rid):
+            client.rid = rid
+            client.push("text", **text_event("Partial", rid))
+
+        def on_cancel(client):
+            client.push("text", **text_event(" more", client.rid))
+            client.push("finished", request_id=client.rid, status="completed", result="Tarefa cancelada.")
+
+        client = FakeClient(script, on_cancel)
+        session = self.session(client)
+        interrupted = []
+
+        def on_event(event):
+            if event["kind"] == "text" and not interrupted:
+                interrupted.append(True)
+                raise KeyboardInterrupt
+
+        result, _ = self.turn(session, on_event=on_event)
+        self.assertEqual(client.cancels, 1)
+        self.assertEqual(result, TurnResult("Partial more", "cancelled"))
+        self.assertFalse(session.lost)
+
+    def test_session_host_lost_marks_interrupted(self):
+        def script(client, rid):
+            client.push("text", **text_event("Half", rid))
+            client.queue.put(HostLost("The Verna engine closed the connection."))
+
+        client = FakeClient(script)
+        session = self.session(client)
+        result, _ = self.turn(session)
+        self.assertEqual(result, TurnResult("Half", "interrupted"))
+        self.assertTrue(session.lost)
+        result, _ = self.turn(session)
+        self.assertEqual(result.status, "interrupted")
+        self.assertEqual(len(client.sent), 1)  # A lost session never sends again.
+
+    def test_model_flag_resolution(self):
+        from App.cli.session import ModelChoiceError, resolve_model
+        models = [{"path": r"C:\models\Qwen3-8B-Q4.gguf", "name": "Qwen3 8B"},
+                  {"path": r"C:\models\gemma-3-4b.gguf", "name": "Gemma 3"},
+                  {"path": r"C:\models\sub\gemma-3-4b-it.gguf", "name": "Gemma 3"}]
+        self.assertEqual(resolve_model(r"c:\MODELS\qwen3-8b-q4.gguf", models), models[0]["path"])
+        self.assertEqual(resolve_model("QWEN3-8B-Q4", models), models[0]["path"])
+        self.assertEqual(resolve_model("qwen3 8b", models), models[0]["path"])
+        self.assertEqual(resolve_model("gemma-3-4b", models), models[1]["path"])
+        with self.assertRaises(ModelChoiceError) as ctx:
+            resolve_model("gemma 3", models)
+        self.assertIn("gemma-3-4b.gguf", str(ctx.exception))
+        self.assertIn("gemma-3-4b-it.gguf", str(ctx.exception))
+        with self.assertRaises(ModelChoiceError) as ctx:
+            resolve_model("llama", models)
+        self.assertIn("Qwen3-8B-Q4.gguf", str(ctx.exception))
+        client = FakeClient(models=models)
+        session = self.session(client)
+        self.assertEqual(session.select_model("qwen3-8b-q4"), models[0]["path"])
+        self.assertEqual(client.selected, [models[0]["path"]])
+        session.set_effort("HIGH")
+        self.assertEqual(session.effort, "high")
+        with self.assertRaises(ValueError) as ctx:
+            session.set_effort("extreme")
+        self.assertIn("low", str(ctx.exception))
+
+
+def make_engine(run):
+    engine = Mock()
+    engine._cores = {}
+    listeners = []
+    engine.publish = lambda kind, data: [fn(kind, data) for fn in list(listeners)]
+    engine.add_listener.side_effect = lambda fn: listeners.append(fn) or (lambda: listeners.remove(fn))
+    engine._run_desktop_task.side_effect = run
+    engine.obter_opcoes_nivel_thinking.return_value = [{"value": "low"}, {"value": "high"}]
+    engine.obter_nivel_thinking.return_value = "low"
+    engine.listar_modelos.return_value = {"directory": "C:/models", "models": []}
+    return engine
+
+
+class MainTests(unittest.TestCase):
+    def setUp(self):
+        from tools import conversation_store as chats, workspace_store as store
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        for p in (patch.object(chats, "DB_PATH", str(root / "chats.db")),
+                  patch.object(store, "DB_PATH", root / "workspace.db"),
+                  patch.object(permissions, "get_level", return_value=permissions.ASK)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.folder = root / "proj"
+        self.folder.mkdir()
+
+    def call_main(self, argv, connect, stdin=None):
+        from App import verna_cli
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "stdout", out), patch.object(sys, "stderr", err), \
+                patch.object(sys, "stdin", stdin if stdin is not None else FakeTTY("")):
+            code = verna_cli.main(argv, connect=connect, folder=str(self.folder))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_main_print_mode_end_to_end(self):
+        from App.cli.bootstrap import Connection
+        from App.local_host import LocalHost
+
+        def run_task(cid, text, attachments, deep, autonomous, **kw):
+            for piece in ("Hello ", "from Verna"):
+                engine.publish("text", {"kind": "delta", "text": piece, "conversation_id": cid,
+                                        "ui_request_id": kw["ui_request_id"]})
+            return "Hello from Verna"
+
+        engine = make_engine(run_task)
+        host = LocalHost(engine, "desktop", Path(self.temp.name) / "cli-host.json")
+        host.start()
+        self.addCleanup(host.stop)
+        connections = []
+
+        def connect(folder):
+            self.assertEqual(folder, str(self.folder))
+            connection = Connection(HostClient(f"http://127.0.0.1:{host.port}", host.token), "desktop", None, folder)
+            connections.append(connection)
+            return connection
+
+        code, out, err = self.call_main(["-p", "hi"], connect)
+        self.assertEqual((code, out, err), (0, "Hello from Verna\n", ""))
+        kw = engine._run_desktop_task.call_args.kwargs
+        self.assertEqual(kw["permission_level"], permissions.ASK)
+        self.assertEqual(kw["working_folder"].lower(), str(self.folder).lower())
+        self.assertTrue(connections[0]._closed)
+        code, out, _ = self.call_main(["-p", "hi", "--output-format", "json", "--effort", "high"], connect)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["result"], "Hello from Verna")
+        self.assertEqual(engine._run_desktop_task.call_args.kwargs["thinking"], "high")
+        code, _, err = self.call_main(["-p", "hi", "--effort", "extreme"], connect)
+        self.assertEqual(code, 2)
+        self.assertIn("extreme", err)
+
+    def test_main_print_without_prompt_exits_2_before_connecting(self):
+        connect = Mock(side_effect=AssertionError("must not connect"))
+        code, out, err = self.call_main(["-p"], connect)
+        self.assertEqual(code, 2)
+        self.assertIn("prompt", err.lower())
+        connect.assert_not_called()
+
+    def test_main_version_and_missing_repl(self):
+        connect = Mock(side_effect=AssertionError("must not connect"))
+        code, out, _ = self.call_main(["--version"], connect)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("verna "))
+        client = FakeClient()
+        with patch.dict(sys.modules, {"App.cli.repl": None}):
+            code, _, err = self.call_main([], lambda folder: FakeConnection(client))
+        self.assertEqual(code, 1)
+        self.assertIn("Interactive mode is not available yet.", err)
+        self.assertTrue(client.closed)
+
+
+class ShimTests(unittest.TestCase):
+    def test_shim_passes_cwd_and_args(self):
+        shim = Path(__file__).resolve().parent.parent / "bin" / "verna.cmd"
+        with tempfile.TemporaryDirectory(suffix=" pasta ação") as cwd:
+            env = {**os.environ, "VERNA_PYTHON": sys.executable}
+            proc = subprocess.run([str(shim), "--version"], cwd=cwd, env=env, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertTrue(proc.stdout.decode("utf-8").startswith("verna "), proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
