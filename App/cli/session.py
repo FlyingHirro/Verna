@@ -332,7 +332,8 @@ class Session:
         self.turn_detached = True
         return TurnResult(''.join(parts), 'cancelled')
 
-    def run_turn(self, text, *, attachments=(), autonomous=False, on_event, on_confirm, on_menu) -> TurnResult:
+    def run_turn(self, text, *, attachments=(), autonomous=False, permission=None,
+                 on_event, on_confirm, on_menu) -> TurnResult:
         """Send one message and follow it to its ``finished`` event.
 
         Ctrl+C never escapes: the first one cancels the turn and waits up to
@@ -343,7 +344,12 @@ class Session:
         ``on_event`` gets each event as the host sends it (``{'seq', 'kind', 'data'}``);
         ``on_confirm`` and ``on_menu`` get only that event's ``data`` (``id``, ``name``,
         ``args`` / ``question``, ``options``, ``allow_custom``...) and return the answer.
+
+        ``permission`` (a level from ``tools.permissions.LEVELS``) applies to this turn only
+        (the TUI's Plan mode sends 'read_only'); ``self.permission`` is left unchanged.
         """
+        if permission is not None and permission not in permissions.LEVELS:
+            raise ValueError(f"Unknown permission level '{permission}'.")
         parts = []
         turn = _Turn()
         with self._lock:
@@ -351,7 +357,8 @@ class Session:
                 raise RuntimeError('A turn is already running in this session.')
             self._turn_state = turn
         try:
-            return self._turn(turn, parts, text, attachments, autonomous, on_event, on_confirm, on_menu)
+            return self._turn(turn, parts, text, attachments, autonomous,
+                              permission or self.permission, on_event, on_confirm, on_menu)
         except KeyboardInterrupt:  # Last-resort net (Ctrl+C between two statements).
             if turn.request_id is not None:
                 self.turn_detached = True
@@ -360,7 +367,7 @@ class Session:
             with self._lock:
                 self._turn_state = None
 
-    def _turn(self, turn, parts, text, attachments, autonomous, on_event, on_confirm, on_menu):
+    def _turn(self, turn, parts, text, attachments, autonomous, permission, on_event, on_confirm, on_menu):
         self.sent = False
         if not self.lost:
             self._drain_stale()
@@ -371,7 +378,7 @@ class Session:
         deep, self.deep_next = self.deep_next, False
         request_id, error, interrupted = self._guarded(
             self.client.send, text, attachments=attachments, autonomous=autonomous, deep=deep,
-            thinking=self.effort, permission=self.permission)
+            thinking=self.effort, permission=permission)
         if isinstance(error, HostLost):
             self.lost = True
             return TurnResult('', 'interrupted')

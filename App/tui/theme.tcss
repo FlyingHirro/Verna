@@ -1,0 +1,98 @@
+/* Verna full-screen app. Colours come from the registered theme (verna-dark by default). */
+
+Screen {
+    background: $background;
+    color: $foreground;
+}
+
+/* --- home screen ------------------------------------------------------- */
+
+HomeScreen {
+    layout: vertical;
+}
+
+#home {
+    height: 1fr;
+    width: 100%;
+    align: center middle;
+    padding: 0 2;
+}
+
+/* Same width as the input panel so the wordmark centres over it (align moves the group). */
+#logo {
+    width: 100%;
+    max-width: 78;
+    height: auto;
+    margin-bottom: 2;
+    text-align: center;
+}
+
+#input-panel {
+    width: 100%;
+    max-width: 78;
+    height: auto;
+    background: $surface;
+    border-left: outer $primary;
+    padding: 1 2 1 2;
+}
+
+#prompt {
+    width: 100%;
+    height: auto;
+    min-height: 1;
+    max-height: 8;
+    padding: 0;
+    border: none;
+    background: transparent;
+}
+
+#prompt:focus {
+    border: none;
+    background: transparent;
+}
+
+#prompt .text-area--placeholder {
+    color: $verna-muted;
+}
+
+#mode-line {
+    height: 1;
+    margin-top: 1;
+}
+
+#hints {
+    width: 100%;
+    max-width: 78;
+    height: 1;
+    margin-top: 1;
+    text-align: right;
+}
+
+#tip {
+    width: 100%;
+    max-width: 78;
+    height: 1;
+    margin-top: 2;
+    text-align: center;
+}
+
+#footer {
+    dock: bottom;
+    height: 1;
+    width: 100%;
+    padding: 0 2;
+    background: $background;
+}
+
+#footer-left {
+    width: 1fr;
+    height: 1;
+    padding-right: 2;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+#footer-right {
+    width: auto;
+    height: 1;
+}

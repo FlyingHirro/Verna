@@ -17,6 +17,7 @@ class Options:
     effort: Optional[str] = None
     permission: Optional[str] = None
     autonomous: bool = False
+    inline: bool = False
     install_path: bool = False
     version: bool = False
 
@@ -36,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--permission", default=None, choices=permissions.LEVELS)
     p.add_argument("--auto", dest="autonomous", action="store_true",
                    help="run the given task autonomously")
+    p.add_argument("--inline", action="store_true",
+                   help="use the inline prompt instead of the full-screen app")
     p.add_argument("--install-path", dest="install_path", action="store_true",
                    help="add the verna bin folder to the user PATH")
     p.add_argument("--version", action="store_true")

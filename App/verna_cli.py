@@ -1,8 +1,10 @@
 """`verna` terminal command: `bin\\verna.cmd` runs this file with the caller's folder as cwd.
 
 Usage: verna [prompt] [-p] [--output-format text|json|stream-json] [-c] [-r [ID]]
-             [--model NAME] [--effort LEVEL] [--permission LEVEL] [--auto]
+             [--model NAME] [--effort LEVEL] [--permission LEVEL] [--auto] [--inline]
              [--install-path] [--version]
+
+Interactive mode opens the full-screen app (App/tui); ``--inline`` keeps the inline prompt.
 """
 import importlib
 import os
@@ -184,6 +186,16 @@ def _run(options, out, connect, folder) -> int:
             if notice:
                 _notice(notice)
             return print_mode.run(options, session, out, sys.stdin)
+        if not options.inline:
+            try:
+                tui = importlib.import_module('App.tui')
+            except ModuleNotFoundError as exc:
+                if (exc.name or '').split('.')[0] != 'textual':
+                    raise
+                _notice('The full-screen app needs the textual package (pip install -r requirements.txt); '
+                        'using the inline prompt (verna --inline).')
+            else:
+                return tui.run_tui(session, options, stdout=out, connect=connect, session_factory=None)
         try:
             repl = importlib.import_module('App.cli.repl')
         except ModuleNotFoundError as exc:
