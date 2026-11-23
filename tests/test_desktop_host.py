@@ -35,7 +35,7 @@ class TempData(unittest.TestCase):
 
     def write_cli_registration(self, pid=None):
         self.registration.write_text(json.dumps({'pid': pid or os.getppid(), 'port': 1, 'token': 't', 'owner': 'cli',
-                                                 'instance': 'terminal', 'started': 0}), encoding='utf-8')
+                                                 'instance': 'terminal', 'started': time.time()}), encoding='utf-8')
 
 
 class DesktopHostTests(TempData):
@@ -109,7 +109,7 @@ class DesktopHostTests(TempData):
         self.assertIsNone(api._cli_owner_notice())
         self.write_cli_registration(pid=os.getpid())  # Own pid never counts as a terminal owner.
         self.assertIsNone(api._cli_owner_notice())
-        self.registration.write_text(json.dumps({'pid': os.getppid(), 'owner': 'desktop'}), encoding='utf-8')
+        self.registration.write_text(json.dumps({'pid': os.getppid(), 'owner': 'desktop', 'started': time.time()}), encoding='utf-8')
         self.assertIsNone(api._cli_owner_notice())
 
     def test_desktop_takes_over_registration_after_cli_exits(self):
