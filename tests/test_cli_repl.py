@@ -32,6 +32,35 @@ class ShiftEnterTests(unittest.TestCase):
         plain = reader._event_to_key_presses(record(False))
         self.assertEqual([k.key for k in plain], [Keys.ControlM])
 
+    def test_shift_enter_maps_to_newline_in_vt100_console_reader(self):
+        """Windows Terminal, conhost on Windows 10/11 and VS Code use the VT input reader."""
+        from prompt_toolkit.input import win32
+        from prompt_toolkit.input.vt100_parser import Vt100Parser
+        from prompt_toolkit.win32_types import DWORD, EventTypes, INPUT_RECORD
+        self.assertTrue(keys.install_shift_enter())
+        reader = win32.Vt100ConsoleInputReader.__new__(win32.Vt100ConsoleInputReader)
+        key_event = next(code for code, name in EventTypes.items() if name == 'KeyEvent')
+
+        def records(*keys_):
+            arr = (INPUT_RECORD * len(keys_))()
+            for rec, (char, vk, shift, down) in zip(arr, keys_):
+                rec.EventType = key_event
+                ev = rec.Event.KeyEvent
+                ev.KeyDown = down
+                ev.VirtualKeyCode = vk
+                ev.uChar.UnicodeChar = char
+                ev.ControlKeyState = 0x0010 if shift else 0
+            return DWORD(len(keys_)), arr
+
+        typed = records(('a', 0x41, False, True), ('\r', 0x0D, True, True), ('\r', 0x0D, True, False),
+                        ('b', 0x42, False, True), ('\r', 0x0D, False, True))
+        pressed = []
+        parser = Vt100Parser(pressed.append)
+        for data in reader._get_keys(*typed):
+            parser.feed(data)
+        parser.flush()
+        self.assertEqual([k.key for k in pressed], ['a', Keys.ControlJ, 'b', Keys.ControlM])
+
 
 class MentionAndShellTests(unittest.TestCase):
     def test_parse_mentions_file_vs_name(self):
