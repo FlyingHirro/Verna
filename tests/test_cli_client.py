@@ -2,6 +2,7 @@
 
 Never touches the user's databases, model or registration file; ``start_owned`` is always a fake.
 """
+import json
 import os
 import queue
 import sys
@@ -166,20 +167,43 @@ class CliClientTests(unittest.TestCase):
         self.assertEqual(self.connect().owner, 'cli')
         self.assertEqual(len(self.owned_calls), 2)
 
-    def test_connect_treats_unresponsive_live_registration_as_dead(self):
+    def test_connect_gives_up_after_bound_when_owner_never_leaves(self):
         _, host = self.start_host('desktop')
         host.server.shutdown()  # Registered and pid alive, but nobody answers.
         host.server.server_close()
-        calls = []
+        calls, waits = [], []
+        with patch.object(bootstrap, 'WAIT_BOUND', 0.6), patch.object(bootstrap, 'WAIT_DELAY', 0.1):
+            with self.assertRaises(HostLost) as caught:
+                connect(str(self.folder), registration=self.registration,
+                        start_owned=lambda r: calls.append(r), on_wait=lambda: waits.append(1))
+        self.assertIn('Could not reach the running Verna engine', str(caught.exception))
+        self.assertEqual(calls, [])
+        self.assertEqual(waits, [1])  # Announced once.
+
+    def test_connect_waits_for_closing_owner_then_takes_over(self):
+        _, host = self.start_host('desktop')
+        host.stop(unregister=False)  # Stops serving, registration stays and is flagged closing.
+        self.assertTrue(json.loads(self.registration.read_text(encoding='utf-8')).get('closing'))
+        removed = []
+        threading.Timer(1.0, lambda: (self.registration.unlink(), removed.append(time.monotonic()))).start()
+        calls, waits = [], []
 
         def start_owned(registration):
-            calls.append(registration)
-            raise RetryDiscovery('registration is still held')
+            calls.append(time.monotonic())
+            return self.fake_start_owned(registration)
 
-        with patch.object(bootstrap, 'RETRY_DELAY', 0):
-            with self.assertRaises(HostLost):
-                connect(str(self.folder), registration=self.registration, start_owned=start_owned)
-        self.assertEqual(len(calls), 3)
+        with patch.object(bootstrap, 'WAIT_DELAY', 0.1):
+            connection = self.connect_with(start_owned, waits)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(removed and calls[0] >= removed[0])
+        self.assertEqual(waits, [1])
+        self.assertEqual(connection.owner, 'cli')
+
+    def connect_with(self, start_owned, waits):
+        connection = connect(str(self.folder), registration=self.registration, start_owned=start_owned,
+                             on_wait=lambda: waits.append(1))
+        self.connections.append(connection)
+        return connection
 
     def test_connect_retries_discovery_after_losing_registration_race(self):
         winner = {}

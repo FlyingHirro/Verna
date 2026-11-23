@@ -12,6 +12,7 @@ import dataclasses
 import hashlib
 import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -605,10 +606,13 @@ class Repl:
             return
         proxy = StdoutProxy(raw=True)
         saved = self.console.file
+        saved_err = sys.stderr
         self.console.file = proxy
+        sys.stderr = proxy  # Stray warnings must not garble the prompt line either.
         try:
             yield
         finally:
+            sys.stderr = saved_err
             self.console.file = saved
             proxy.close()
 
@@ -722,7 +726,11 @@ class Repl:
                 pass
         self.created_connections.clear()
         try:
-            connection = self.connect(old.folder)
+            if self.connect is bootstrap.connect:
+                connection = self.connect(old.folder, on_wait=lambda: self.say(
+                    'The engine is shutting down; waiting to take over…', 'yellow'))
+            else:
+                connection = self.connect(old.folder)
             self.created_connections.append(connection)
             options = dataclasses.replace(self.options, prompt=None, print_mode=False, continue_latest=False,
                                           resume=str(cid) if cid is not None else None, model=None,

@@ -113,6 +113,7 @@ class Session:
         self._closing = False
         self._lock = threading.Lock()
         self._turn_state = None
+        self._closed_prompts = set()  # ids the host closed (maybe before their prompt opened).
         self._open_prompt = None  # id of the approval/menu whose callback is running.
         self.on_lost = None       # Reader thread: called once the host is gone or closing.
         self.on_expired = None    # Reader thread: called with the id of an open prompt the host closed.
@@ -180,9 +181,10 @@ class Session:
         data = event.get('data') if isinstance(event, dict) and isinstance(event.get('data'), dict) else {}
         if kind == 'host_closing':
             self._mark_lost()
-        elif kind in ('confirm_closed', 'menu_closed') and data.get('id') is not None \
-                and data.get('id') == self._open_prompt:
-            self._notify(self.on_expired, data['id'])
+        elif kind in ('confirm_closed', 'menu_closed') and data.get('id') is not None:
+            self._closed_prompts.add(data['id'])
+            if data['id'] == self._open_prompt:
+                self._notify(self.on_expired, data['id'])
 
     def _mark_lost(self):
         self.lost = True
@@ -420,10 +422,10 @@ class Session:
                         parts.clear()
                 on_event(item)
                 if kind == 'confirm' and isinstance(data.get('id'), str):
-                    answer = 'no' if turn.requests else self._ask(on_confirm, data)
+                    answer = 'no' if turn.requests else self._ask(on_confirm, data, 'no')
                     self._answer(self.client.confirm, data['id'], 'no' if turn.requests else answer)
                 elif kind == 'menu' and isinstance(data.get('id'), str):
-                    answer = None if turn.requests else self._ask(on_menu, data)
+                    answer = None if turn.requests else self._ask(on_menu, data, None)
                     self._answer(self.client.menu, data['id'], None if turn.requests else answer)
             except KeyboardInterrupt:
                 self._request_cancel(turn)  # First: cancel on the host; second: stop waiting.
@@ -431,10 +433,14 @@ class Session:
                 self.lost = True
                 return TurnResult(''.join(parts), 'interrupted')
 
-    def _ask(self, callback, data):
+    def _ask(self, callback, data, expired_default=None):
         """Run an approval/menu callback with the host's ``data``; while it is open,
         a ``*_closed`` event for its id calls ``on_expired`` (from the reader thread)."""
         self._open_prompt = data['id']
+        if data['id'] in self._closed_prompts:  # Closed before we got here: it already expired.
+            self._open_prompt = None
+            self._notify(self.on_expired, data['id'])  # The REPL says "That request expired."
+            return expired_default
         try:
             return callback(data)
         finally:

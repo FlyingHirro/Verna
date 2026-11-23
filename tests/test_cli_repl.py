@@ -1,5 +1,6 @@
 import io
 import os
+import sys
 import tempfile
 import unittest
 
@@ -913,6 +914,14 @@ class EngineShapedEventTests(unittest.TestCase):
         self.assertEqual(self.repl.state['skills'], ['review-code'])
         self.assertIn('skills: review-code', self.repl.toolbar())
         self.assertNotIn("{'name'", self.repl.toolbar())
+
+    def test_stderr_routed_through_prompt_proxy(self):
+        self.repl._own_console = True
+        original = sys.stderr
+        with mock.patch.object(repl, 'StdoutProxy') as proxy_class:
+            with self.repl._above_prompt():
+                self.assertIs(sys.stderr, proxy_class.return_value)
+            self.assertIs(sys.stderr, original)
 
     def test_request_expired_before_its_prompt_opened(self):
         import concurrent.futures
