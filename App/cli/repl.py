@@ -745,6 +745,9 @@ class Repl:
         self.refresh()
         self.say(banner(self.session, self.state.get('model') or 'no model'), 'bold')
         self.say('Type /help for commands. Enter sends, Shift+Enter adds a line, Esc interrupts.', 'dim')
+        notice = commands.folder_notice(self.session, getattr(self.session.client, 'folder', None))
+        if notice:
+            self.say(notice, 'yellow')
         try:
             if self.options.resume is True and commands.current_conversation(self.session) is None:
                 self.handle('/resume')  # `verna -r` without an id: pick one of this folder's chats.

@@ -50,12 +50,12 @@ class VernaEngine(WorkspaceFeatures):
 
     # --- lifecycle ------------------------------------------------------------
 
-    def start(self):
+    def _start_headless(self):
         """Headless only; the desktop keeps start_services."""
         if self.headless:
             self._recover_own_tasks()
 
-    def stop(self):
+    def _stop(self):
         from tools.mcp_client import close_all
         from tools.llamacpp_backend import factory
         try:
@@ -79,7 +79,7 @@ class VernaEngine(WorkspaceFeatures):
 
     # --- events -----------------------------------------------------------------
 
-    def add_listener(self, fn):
+    def _add_listener(self, fn):
         """Subscribe fn(kind, data) to engine events; returns an unsubscribe function."""
         with self._listeners_lock:
             self._listeners.append(fn)

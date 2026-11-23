@@ -25,7 +25,9 @@ class Connection:
         self._closed = False
 
     def close(self):
-        """Stop reading events; if this process owns the host, stop the host and then the engine."""
+        """Stop reading events. An owner then tells its clients and stops serving, stops the
+        engine (releasing llama-server and the GPU slot) and removes its registration last,
+        so a terminal started meanwhile attaches or waits instead of hitting the GPU lock."""
         if self._closed:
             return
         self._closed = True
@@ -33,9 +35,12 @@ class Connection:
         if self.owned:
             engine, host = self.owned
             try:
-                host.stop()
+                host.stop(unregister=False)
             finally:
-                engine.stop()
+                try:
+                    engine._stop()
+                finally:
+                    host.unregister()
 
 
 def start_owned_host(registration: Path = REGISTRATION):
@@ -48,7 +53,7 @@ def start_owned_host(registration: Path = REGISTRATION):
         raise RetryDiscovery('Another Verna engine is registered.')
     from App.engine import VernaEngine  # Lazy: heavy, and only needed when this terminal owns the engine.
     engine = VernaEngine(headless=True)
-    engine.start()
+    engine._start_headless()
     host = None
     try:
         host = LocalHost(engine, 'cli', registration)
@@ -60,7 +65,7 @@ def start_owned_host(registration: Path = REGISTRATION):
             if host is not None:
                 host.stop()
         finally:
-            engine.stop()
+            engine._stop()
         raise
     return engine, host
 

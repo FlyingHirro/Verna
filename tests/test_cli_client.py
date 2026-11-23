@@ -13,7 +13,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from App import local_host
+import requests
+
+from App import cli_sessions, local_host
 from App.cli import bootstrap
 from App.cli.bootstrap import Connection, RetryDiscovery, connect, start_owned_host
 from App.cli.client import HostClient, HostError, HostLost
@@ -28,7 +30,7 @@ def make_engine(run=None):
     engine._cores = {}
     listeners = []
     engine.listeners = listeners
-    engine.add_listener.side_effect = lambda fn: listeners.append(fn) or (lambda: listeners.remove(fn))
+    engine._add_listener.side_effect = lambda fn: listeners.append(fn) or (lambda: listeners.remove(fn))
     engine._run_desktop_task.side_effect = run or (lambda *a, **kw: 'done')
     engine.obter_opcoes_nivel_thinking.return_value = [{'value': 'low'}, {'value': 'high'}]
     engine.obter_nivel_thinking.return_value = 'low'
@@ -154,10 +156,10 @@ class CliClientTests(unittest.TestCase):
         self.assertEqual(connection.client.health()['instance'], host.instance)
         connection.close()
         self.assertIsNone(host.server)
-        engine.stop.assert_called_once_with()
+        engine._stop.assert_called_once_with()
         self.assertFalse(self.registration.exists())
         connection.close()  # Idempotent.
-        engine.stop.assert_called_once_with()
+        engine._stop.assert_called_once_with()
         # A registration whose pid is dead counts as missing.
         self.registration.write_text('{"pid": %d, "port": 1, "token": "t", "owner": "desktop", "instance": "x"}'
                                      % DEAD_PID, encoding='utf-8')
@@ -217,9 +219,9 @@ class CliClientTests(unittest.TestCase):
             def __init__(self, headless=False):
                 self.headless = headless
                 self.mock = make_engine()
-                self.add_listener = self.mock.add_listener
-                self.start = Mock()
-                self.stop = Mock()
+                self._add_listener = self.mock._add_listener
+                self._start_headless = Mock()
+                self._stop = Mock()
                 engines.append(self)
 
         module = types.ModuleType('App.engine')
@@ -235,7 +237,7 @@ class CliClientTests(unittest.TestCase):
         self.hosts.append(host)
         self.assertIs(engine, engines[0])
         self.assertTrue(engine.headless)
-        engine.start.assert_called_once_with()
+        engine._start_headless.assert_called_once_with()
         self.assertEqual(host.owner, 'cli')
         self.assertEqual(local_host.read_registration(self.registration)['instance'], host.instance)
 
@@ -245,7 +247,7 @@ class CliClientTests(unittest.TestCase):
                 patch.object(LocalHost, 'stop', autospec=True, side_effect=LocalHost.stop) as stop:
             with self.assertRaises(RetryDiscovery):
                 start_owned_host(self.registration)
-        engines[0].stop.assert_called_once_with()
+        engines[0]._stop.assert_called_once_with()
         stop.assert_called_once()
         self.assertIsNone(stop.call_args.args[0].server)
         # A live registration from someone else: no engine is even started.
@@ -333,6 +335,7 @@ class CliClientTests(unittest.TestCase):
     def test_passthrough_routes(self):
         engine, host = self.start_host('cli')
         cid = chats.criar_conversa('a')
+        cli_sessions.bind(cid, str(self.folder))  # Created by a terminal in this folder.
         client = self.client_for(host)
         self.assertEqual(client.health()['owner'], 'cli')
         client.open_session(str(self.folder), conversation_id=cid)
@@ -369,6 +372,41 @@ class CliClientTests(unittest.TestCase):
         with patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:9', 'http_proxy': 'http://127.0.0.1:9',
                                      'NO_PROXY': '', 'no_proxy': ''}):
             self.assertTrue(self.client_for(host).health()['ok'])
+
+    def test_model_load_calls_wait_for_the_load(self):
+        _, host = self.start_host('desktop')
+        client = self.client_for(host)
+        seen = []
+        real = requests.Session.request
+
+        def request(session, method, url, **kw):
+            seen.append((url.rsplit('/', 1)[-1], kw.get('timeout')))
+            return real(session, method, url, **kw)
+
+        with patch.object(requests.Session, 'request', request):
+            client.set_model('C:/models/known.gguf')
+            client.unload_model()
+            client.models()
+        self.assertEqual([url for url, _ in seen], ['model', 'model', 'models'])
+        self.assertGreaterEqual(seen[0][1], 600)  # llama-server loads synchronously.
+        self.assertGreaterEqual(seen[1][1], 600)
+        self.assertEqual(seen[2][1], 10)
+
+    def test_owner_close_releases_engine_before_registration(self):
+        engine, host = self.start_host('cli')
+        seen = {}
+
+        def stop_engine():
+            seen['registered'] = self.registration.exists()
+            seen['serving'] = host.server is not None
+
+        engine._stop.side_effect = stop_engine
+        Connection(self.client_for(host), 'cli', (engine, host)).close()
+        engine._stop.assert_called_once_with()
+        # Clients were told and the host stopped serving first; the registration goes last,
+        # so a new terminal never starts an engine while this one still holds the GPU.
+        self.assertEqual(seen, {'registered': True, 'serving': False})
+        self.assertFalse(self.registration.exists())
 
     def test_events_requires_session(self):
         _, host = self.start_host('desktop')

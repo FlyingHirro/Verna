@@ -93,7 +93,7 @@ class LocalHostTests(unittest.TestCase):
         self.release.set()
         engine = Mock()
         engine._cores = {}
-        engine.add_listener.side_effect = lambda fn: self.listeners.append(fn) or (lambda: self.listeners.remove(fn))
+        engine._add_listener.side_effect = lambda fn: self.listeners.append(fn) or (lambda: self.listeners.remove(fn))
         engine._run_desktop_task.side_effect = self.fake_run
         engine.obter_opcoes_nivel_thinking.return_value = [{'value': 'low'}, {'value': 'high'}]
         engine.obter_nivel_thinking.return_value = 'low'
@@ -194,7 +194,8 @@ class LocalHostTests(unittest.TestCase):
         self.assertTrue(self.host.register())  # A reused pid's registration is replaced.
         self.write_registration(parent, started=born + 1)
         with patch('psutil.Process', side_effect=psutil.AccessDenied(parent)):
-            self.assertIsNone(read_registration(self.registration))
+            # Cannot inspect it (another user's or elevated process): alive; /health decides.
+            self.assertEqual(read_registration(self.registration)['pid'], parent)
         with patch('psutil.Process', side_effect=psutil.NoSuchProcess(parent)):
             self.assertIsNone(read_registration(self.registration))
         self.registration.write_text(json.dumps({'pid': parent, 'port': 1, 'token': 't', 'owner': 'desktop',
@@ -216,6 +217,18 @@ class LocalHostTests(unittest.TestCase):
                           'instance': self.host.instance})
         self.assertIn('started', saved)
         self.assertEqual(list(self.root.glob('*.tmp')), [])
+
+    def test_register_backs_off_when_another_process_wins_the_race(self):
+        real_replace = os.replace
+
+        def replace(src, dst):
+            real_replace(src, dst)
+            if Path(dst) == self.registration:  # Another process's os.replace lands right after ours.
+                self.write_registration(os.getppid(), instance='winner')
+
+        with patch('App.local_host.os.replace', side_effect=replace):
+            self.assertFalse(self.host.register())
+        self.assertEqual(read_registration(self.registration)['instance'], 'winner')
 
     def test_second_host_in_same_process_does_not_steal_registration(self):
         self.assertTrue(self.host.register())
@@ -351,6 +364,28 @@ class LocalHostTests(unittest.TestCase):
         data = stream.next('finished', where=lambda d: d['status'] == 'error')['data']
         self.assertNotIn('secret detail', data['result'])
 
+    def test_finished_status_comes_from_the_requests_task_record(self):
+        cid = chats.criar_conversa('a')
+        self.engine._cores[cid] = Mock(_turn_outcome={'status': 'completed'})  # Stale, from an earlier turn.
+
+        self.engine._request_statuses = {}
+
+        def ends(status, text):
+            def run(cid, text_, attachments=None, deep=False, autonomous=False, *, ui_request_id, **kw):
+                self.engine._request_statuses[ui_request_id] = status  # As the engine records it.
+                return text
+            return run
+
+        client = self.session(conversation_id=cid)
+        stream = self.stream(client['client_id'])
+        for status, text in (('cancelled', 'The task was cancelled before it started.'),
+                             ('error', 'Internal error: RuntimeError: boom')):
+            self.engine._run_desktop_task.side_effect = ends(status, text)
+            rid = self.message(client['client_id']).json()['request_id']
+            data = stream.next('finished', where=lambda d: d['request_id'] == rid)['data']
+            self.assertEqual((data['status'], data['result']), (status, text))
+        self.assertEqual(self.engine._request_statuses, {})  # Read once, then forgotten.
+
     def test_second_message_same_client_conflict(self):
         self.release.clear()
         client = self.session()
@@ -463,6 +498,65 @@ class LocalHostTests(unittest.TestCase):
         stream.next('finished')
         self.assertEqual(held, [False])
 
+    def test_open_conversation_does_sqlite_work_outside_the_host_lock(self):
+        cid = chats.criar_conversa('a')
+        held = []
+        real_exists, real_folder = chats.conversa_existe, cli_sessions.folder_for
+        client = self.session()
+        with patch.object(chats, 'conversa_existe',
+                          side_effect=lambda c: held.append(self.host.condition._is_owned()) or real_exists(c)), \
+                patch.object(cli_sessions, 'folder_for',
+                             side_effect=lambda c: held.append(self.host.condition._is_owned()) or real_folder(c)):
+            response = self.http('POST', '/v1/conversation', {'client_id': client['client_id'], 'action': 'open',
+                                                              'conversation_id': cid})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(held)
+        self.assertFalse(any(held))
+
+    def test_resume_never_rebinds_and_uses_the_conversations_folder(self):
+        desktop_chat = chats.criar_conversa('made in the desktop')
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir()
+        other_chat = chats.criar_conversa('made by a terminal elsewhere')
+        cli_sessions.bind(other_chat, str(elsewhere))
+        own = cli_sessions.normalize(str(self.folder))
+        # Resuming by id at startup.
+        opened = self.session(conversation_id=other_chat)
+        self.assertEqual(opened['folder'], cli_sessions.normalize(str(elsewhere)))
+        self.assertEqual(cli_sessions.folder_for(other_chat), cli_sessions.normalize(str(elsewhere)))
+        stream = self.stream(opened['client_id'])
+        self.message(opened['client_id'])
+        stream.next('finished')
+        self.assertEqual(self.calls[-1]['working_folder'], cli_sessions.normalize(str(elsewhere)))
+        # A desktop conversation is never bound to the terminal's folder; tools run in the terminal's folder.
+        result = self.http('POST', '/v1/conversation', {'client_id': opened['client_id'], 'action': 'open',
+                                                        'conversation_id': desktop_chat}).json()
+        self.assertEqual(result['folder'], own)
+        self.assertIsNone(cli_sessions.folder_for(desktop_chat))
+        plain = self.session(conversation_id=desktop_chat)
+        self.assertEqual(plain['folder'], own)
+        self.assertIsNone(cli_sessions.folder_for(desktop_chat))
+        # A new conversation belongs to the terminal's own folder again.
+        result = self.http('POST', '/v1/conversation', {'client_id': opened['client_id'], 'action': 'open',
+                                                        'conversation_id': other_chat}).json()
+        self.assertEqual(result['folder'], cli_sessions.normalize(str(elsewhere)))
+        result = self.http('POST', '/v1/conversation', {'client_id': opened['client_id'], 'action': 'new'}).json()
+        self.assertEqual(result['folder'], own)
+        self.message(opened['client_id'])
+        stream.next('finished', where=lambda d: d['conversation_id'] not in (other_chat, desktop_chat))
+        self.assertEqual(self.calls[-1]['working_folder'], own)
+
+    def test_engine_value_errors_reach_clients_in_english(self):
+        client = self.session()
+        cid = chats.criar_conversa('a')
+        self.http('POST', '/v1/conversation', {'client_id': client['client_id'], 'action': 'open',
+                                               'conversation_id': cid})
+        self.engine.renomear_conversa.side_effect = ValueError('Título inválido para a conversa.')
+        response = self.http('POST', '/v1/conversation', {'client_id': client['client_id'], 'action': 'rename',
+                                                          'title': 'New title'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'Could not rename the conversation. Check the Verna app for details.')
+
     def test_engine_refusals_reach_clients_in_english(self):
         client = self.session()
         self.engine.selecionar_modelo.return_value = {'ok': False, 'error': 'Aguarde a geração terminar.'}
@@ -562,7 +656,8 @@ class LocalHostTests(unittest.TestCase):
         cid_client = client['client_id']
         self.assertEqual(self.http('POST', '/v1/conversation', {'client_id': cid_client, 'action': 'open',
                                                                 'conversation_id': cid}).status_code, 200)
-        self.assertEqual(cli_sessions.folder_for(cid), cli_sessions.normalize(str(self.folder)))
+        self.assertIsNone(cli_sessions.folder_for(cid))  # A desktop conversation is never rebound.
+        cli_sessions.bind(cid, str(self.folder))
         self.engine.renomear_conversa.return_value = []
         self.assertEqual(self.http('POST', '/v1/conversation', {'client_id': cid_client, 'action': 'rename',
                                                                 'title': 'Renamed'}).status_code, 200)

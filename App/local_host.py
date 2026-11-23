@@ -35,6 +35,7 @@ TEXT_LIMIT = 200000
 EVENT_BACKLOG = 4096
 START_SLACK = 2.0  # Seconds; process create_time vs registration `started` clock granularity.
 CONVERSATION_KINDS = frozenset({'text', 'thought', 'tool', 'progress', 'task'})
+FINAL_STATUSES = frozenset({'completed', 'incomplete', 'cancelled', 'error', 'interrupted'})
 _registration_lock = threading.Lock()
 _live_instances = set()  # Hosts running in this process; same-pid registrations of these are never stolen.
 
@@ -58,7 +59,9 @@ def _owner_alive(data):
         return False
     try:
         return psutil.Process(pid).create_time() <= started + START_SLACK
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
+    except psutil.AccessDenied:
+        return True  # Cannot inspect it (elevated or another user's): alive; /health decides.
+    except psutil.NoSuchProcess:
         return False
 
 
@@ -92,10 +95,11 @@ def _conversation(value):
 
 
 class Client:
-    def __init__(self, host, folder, conversation_id):
+    def __init__(self, host, folder, conversation_id, home=None):
         self.id = uuid.uuid4().hex
         self.host = host
-        self.folder = folder
+        self.home = home or folder  # The terminal's own folder: new conversations belong here.
+        self.folder = folder        # Where this conversation's tools run (its bound folder, else home).
         self.conversation_id = conversation_id
         self.events = deque(maxlen=EVENT_BACKLOG)
         self.seq = 0
@@ -205,7 +209,7 @@ class LocalHost:
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.started = time.time()
-        self._unsubscribe = self.engine.add_listener(self._on_engine_event)
+        self._unsubscribe = self.engine._add_listener(self._on_engine_event)
         _live_instances.add(self.instance)
         self.thread = threading.Thread(target=self.server.serve_forever, name='verna-local-host', daemon=True)
         self.thread.start()
@@ -227,17 +231,27 @@ class LocalHost:
             for attempt in range(20):
                 try:
                     os.replace(temp, self.path)
-                    return True
+                    break
                 except PermissionError:  # A reader holds the file open for a moment on Windows.
                     if attempt == 19:
                         temp.unlink(missing_ok=True)
                         raise
                     time.sleep(0.05)
-        return False
+            # Another process may have replaced the file right after us (the lock is per process):
+            # whoever's record is there now owns the registration; the caller backs off.
+            saved = _load(self.path)
+            return bool(saved and saved.get('instance') == self.instance)
 
-    def stop(self):
+    def stop(self, unregister=True):
+        """Tell clients, stop serving and, unless ``unregister`` is False, remove the registration.
+
+        An owning terminal passes False, stops its engine (releasing the GPU) and then calls
+        ``unregister()``, so a new terminal never starts an engine while the GPU is still held.
+        """
         server = self.server
         if server is None:
+            if unregister:
+                self.unregister()
             return
         with self.condition:
             self.closing = True
@@ -257,6 +271,11 @@ class LocalHost:
         server.shutdown()
         server.server_close()
         _live_instances.discard(self.instance)
+        if unregister:
+            self.unregister()
+
+    def unregister(self):
+        """Remove the registration file if it is still this host's."""
         with _registration_lock:
             saved = _load(self.path)
             if saved and saved.get('instance') == self.instance:
@@ -537,17 +556,15 @@ class LocalHost:
         cid = None
         if data.get('conversation_id') is not None:
             cid = _conversation(data['conversation_id'])
-            if cli_sessions.folder_for(cid) is None:
-                cli_sessions.bind(cid, folder)
         elif _bool(data, 'continue'):
             found = cli_sessions.conversations_for(folder)
             cid = found[0]['id'] if found else None
         project = cli_sessions.enclosing_project(folder)
-        client = Client(self, folder, cid)
+        client = Client(self, _working_folder(cid, folder), cid, home=folder)
         with self.condition:
             self._prune()
             self.clients[client.id] = client
-        return {'client_id': client.id, 'conversation_id': cid, 'folder': folder,
+        return {'client_id': client.id, 'conversation_id': cid, 'folder': client.folder,
                 'project': {'id': project['id'], 'name': project.get('name', '')} if project else None}
 
     def cancel_client(self, client, request_id=None):
@@ -625,8 +642,12 @@ class LocalHost:
                     cid, text if text.strip() else 'Take a look at this attachment.', attachments, deep, autonomous,
                     ui_request_id=request_id, thinking=thinking, permission_level=permission,
                     channel=client.channel, working_folder=client.folder, origin=self.owner)
-                outcome = getattr(getattr(self.engine, '_cores', {}).get(cid), '_turn_outcome', None)
-                status = outcome.get('status') if isinstance(outcome, dict) and outcome.get('status') else 'completed'
+                # The task record knows how this request ended (also an early cancel or an
+                # internal error, where the core's outcome is still the previous turn's).
+                status = self._request_status(request_id)
+                if status is None:
+                    outcome = getattr(getattr(self.engine, '_cores', {}).get(cid), '_turn_outcome', None)
+                    status = outcome.get('status') if isinstance(outcome, dict) and outcome.get('status') else 'completed'
             except Exception:
                 status, result = 'error', 'The request failed. Check the Verna app for details.'
             with self.condition:
@@ -639,6 +660,14 @@ class LocalHost:
         threading.Thread(target=self._watch_request, args=(client, request_id), name='verna-host-watch',
                          daemon=True).start()
         return 202, {'request_id': request_id, 'conversation_id': cid}
+
+    def _request_status(self, request_id):
+        """Final status of the task that ran ``request_id``, as the engine recorded it, else None."""
+        statuses = getattr(self.engine, '_request_statuses', None)
+        if not isinstance(statuses, dict):
+            return None
+        status = statuses.pop(request_id, None)
+        return status if status in FINAL_STATUSES else None
 
     def set_model(self, data):
         if data.get('unload') is True:
@@ -666,21 +695,23 @@ class LocalHost:
                 raise ValueError('There is no conversation to rename yet.')
             if not isinstance(title, str) or not title.strip() or len(title) > 120:
                 raise ValueError('title must have 1 to 120 characters.')
-            self.engine.renomear_conversa(cid, title.strip())
+            try:
+                self.engine.renomear_conversa(cid, title.strip())
+            except (ValueError, OSError, RuntimeError) as exc:  # Engine text is Portuguese.
+                raise HttpError(400, _english_error(exc, 'Could not rename the conversation.')) from None
             return 200, {'conversation_id': cid, 'title': title.strip()}
         if action not in ('new', 'open'):
             raise ValueError('action must be new, open or rename.')
+        cid = folder = None
+        if action == 'open':  # SQLite work stays outside the host-wide lock.
+            cid = _conversation(data.get('conversation_id'))
+            folder = _working_folder(cid, client.home)
         with self.condition:
             if client.running is not None:
                 return 409, {'error': 'Wait for the current answer to finish or cancel it.'}
-            if action == 'new':
-                client.conversation_id = None  # Created, bound and assigned on the next message.
-            else:
-                cid = _conversation(data.get('conversation_id'))
-                if cli_sessions.folder_for(cid) is None:
-                    cli_sessions.bind(cid, client.folder)
-                client.conversation_id = cid
-        return 200, {'conversation_id': client.conversation_id}
+            client.conversation_id = cid  # None: created, bound and assigned on the next message.
+            client.folder = folder or client.home
+            return 200, {'conversation_id': client.conversation_id, 'folder': client.folder}
 
 
 _ENGINE_REFUSALS = (
@@ -688,6 +719,17 @@ _ENGINE_REFUSALS = (
     ('Aguarde a resposta terminar', 'Wait for the answer to finish before changing skills.'),
     ('não está ativa', 'That skill is not active.'),
 )
+
+
+def _working_folder(conversation_id, home):
+    """Where a resumed conversation's tools run: the folder it is bound to, else the terminal's.
+
+    Never binds: conversations the terminal creates are bound when created, so an unbound
+    one was made in the desktop and stays an ordinary desktop chat.
+    """
+    if conversation_id is None:
+        return home
+    return cli_sessions.folder_for(conversation_id) or home
 
 
 def _english_error(text, fallback):

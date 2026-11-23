@@ -25,6 +25,7 @@ class WorkspaceFeatures:
         self._artifact_candidates = {}
         self._task_queue = []
         self._queue_condition = threading.Condition()
+        self._request_statuses = {}  # ui_request_id -> final task status, for terminal (channel) requests.
         self._ui_recovered = False
         self._ui_recovery = {}
         self._event_triggers = None
@@ -170,8 +171,14 @@ class WorkspaceFeatures:
 
     def _workspace_push(self, task_id):
         published = store.get('task', task_id) or {}
-        self._publish('task', {'task_id': task_id, 'conversation_id': published.get('conversation_id'),
-                               'status': published.get('status')})
+        event = {'task_id': task_id, 'conversation_id': published.get('conversation_id'),
+                 'status': published.get('status')}
+        if published.get('ui_request_id') is not None:
+            event['ui_request_id'] = published['ui_request_id']  # Lets a terminal tell its own task apart.
+        if published.get('status') == 'queued':
+            queue = list(getattr(self, '_task_queue', None) or [])
+            event['queued_behind'] = queue.index(task_id) if task_id in queue else len(queue)
+        self._publish('task', event)
         if self._window:
             task = store.get('task', task_id)
             payload = json.dumps({'task_id': task_id, 'conversation_id': task['conversation_id'] if task else None})
@@ -194,7 +201,7 @@ class WorkspaceFeatures:
             'status': 'queued', 'events': [], 'pending': [], 'files': [], 'routine_id': routine_id,
             'resumed_from': resume_id, 'autonomous': autonomous, 'deep': deep,
             'thinking': thinking, 'started': time.time(), 'checkpoint_bound': True,
-            'owner_pid': os.getpid(), 'origin': origin})
+            'owner_pid': os.getpid(), 'origin': origin, 'ui_request_id': ui_request_id})
         task_id = task['id']
         self._workspace_push(task_id)
         with self._desktop_turn(task_id):
@@ -205,7 +212,10 @@ class WorkspaceFeatures:
                     if resumed:
                         store.update('task', resume_id, {'status': resumed.get('resume_from_status', 'interrupted')},
                                      expected={'status': 'resuming'})
-                    return 'Tarefa cancelada antes de iniciar.'
+                    self._remember_request(ui_request_id, task_id, channel)
+                    # A terminal client (channel) gets English; the desktop text stays as it was.
+                    return ('The task was cancelled before it started.' if channel is not None
+                            else 'Tarefa cancelada antes de iniciar.')
                 self._workspace_task = task_id
             core = None
             try:
@@ -268,7 +278,8 @@ class WorkspaceFeatures:
                 return answer
             except Exception as exc:
                 current = store.get('task', task_id)
-                answer = f'(erro interno: {type(exc).__name__}: {exc})'
+                answer = (f'Internal error: {type(exc).__name__}: {exc}' if channel is not None
+                          else f'(erro interno: {type(exc).__name__}: {exc})')
                 store.update('task', task_id, {'status': 'error', 'result': answer, 'finished': time.time()})
                 return answer
             finally:
@@ -303,7 +314,15 @@ class WorkspaceFeatures:
                 self._artifact_candidates.pop(task_id, None)
                 self._core_ativo = self._core_autonomo = None
                 self._workspace_task = None
+                self._remember_request(ui_request_id, task_id, channel)
                 self._workspace_push(task_id)
+
+    def _remember_request(self, ui_request_id, task_id, channel):
+        """How a terminal's request ended (its host reads and forgets it); desktop requests are not kept."""
+        statuses = getattr(self, '_request_statuses', None)
+        if channel is None or ui_request_id is None or statuses is None:
+            return
+        statuses[ui_request_id] = (store.get('task', task_id) or {}).get('status')
 
     def _workspace_tool(self, conversation_id, name, value, done=False):
         core = self._cores.get(conversation_id)
@@ -314,8 +333,11 @@ class WorkspaceFeatures:
         if not task_id:
             return
         from tools import action_log
-        self._publish('tool', {'conversation_id': conversation_id, 'name': name,
-                               'done': done, 'detail': action_log._text(value)[:12000]})
+        event = {'conversation_id': conversation_id, 'name': name, 'done': done,
+                 'detail': action_log._text(value)[:12000]}
+        if done:
+            event['status'] = action_log.outcome(value)  # Results only; start events are unchanged.
+        self._publish('tool', event)
         self._task_event(task_id, conversation_id, 'tool_result' if done else 'tool_start', name,
                          result=str(value)[:12000] if done else None, arguments=value if not done else None,
                          status=action_log.outcome(value) if done else 'running')

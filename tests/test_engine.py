@@ -63,7 +63,7 @@ class EngineTests(unittest.TestCase):
         self.cid = chats.criar_conversa('Engine')
 
     def test_headless_engine_has_no_window_or_scheduler(self):
-        self.engine.start()
+        self.engine._start_headless()
         self.assertIsNone(self.engine._window)
         self.assertIsNone(self.engine._workspace_thread)
         self.assertIsNone(self.engine._event_triggers)
@@ -87,8 +87,8 @@ class EngineTests(unittest.TestCase):
 
     def test_listener_receives_published_events_and_unsubscribes(self):
         seen = []
-        unsubscribe = self.engine.add_listener(lambda kind, data: seen.append((kind, data)))
-        self.engine.add_listener(Mock(side_effect=RuntimeError('secret conversation text')))
+        unsubscribe = self.engine._add_listener(lambda kind, data: seen.append((kind, data)))
+        self.engine._add_listener(Mock(side_effect=RuntimeError('secret conversation text')))
         with patch('builtins.print') as log:
             self.engine._publish('progress', {'conversation_id': 1, 'text': 'a'})
         self.assertEqual(seen, [('progress', {'conversation_id': 1, 'text': 'a'})])
@@ -103,7 +103,7 @@ class EngineTests(unittest.TestCase):
 
     def test_core_events_are_published_with_conversation_id(self):
         seen = []
-        self.engine.add_listener(lambda kind, data: seen.append((kind, data)))
+        self.engine._add_listener(lambda kind, data: seen.append((kind, data)))
         self.engine._on_texto({'conversation_id': self.cid, 'kind': 'delta', 'text': 'Oi'})
         self.engine._thought_for_conversation(self.cid, 'hmm')
         self.engine._bound_progress(self.cid, 'step 1')
@@ -116,7 +116,7 @@ class EngineTests(unittest.TestCase):
         channel.confirm.side_effect = lambda task_id, cid, name, args: (
             self.assertEqual(store.get('task', task_id)['status'], 'waiting') or 'conversation')
         events = []
-        self.engine.add_listener(lambda kind, data: events.append((kind, data)))
+        self.engine._add_listener(lambda kind, data: events.append((kind, data)))
         with patch.object(self.engine, '_confirm_serial') as desktop:
             answer = self.engine._run_desktop_task(self.cid, 'x', channel=channel)
         desktop.assert_not_called()
@@ -176,6 +176,64 @@ class EngineTests(unittest.TestCase):
             self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)))
             self.assertEqual(FakeCore.instances[0].seen['session_folder'], cli_sessions.normalize(tmp2))
 
+    def test_tool_events_carry_result_status(self):
+        events = []
+        self.engine._add_listener(lambda kind, data: events.append((kind, data)))
+        failure = '{"result_version": 1, "ok": false, "status": "error", "data": "x", "error": {"code": "error", "message": "denied", "retryable": null}}'
+
+        def run_tools(text, **kwargs):
+            core = FakeCore.instances[0]
+            core._on_tool_start('run_command', {'command': 'dir'})
+            core._on_tool_result('run_command', failure)
+            core._on_tool_start('file_ops', {'action': 'read', 'path': 'a.txt'})
+            core._on_tool_result('file_ops', 'contents')
+            return 'done'
+
+        with patch.object(FakeCore, 'enviar_mensagem', side_effect=run_tools):
+            self.engine._run_desktop_task(self.cid, 'x', channel=Mock())
+        tools = [d for k, d in events if k == 'tool']
+        self.assertEqual([(d['name'], d['done'], d.get('status')) for d in tools],
+                         [('run_command', False, None), ('run_command', True, 'error'),
+                          ('file_ops', False, None), ('file_ops', True, 'returned')])
+        self.assertEqual(set(tools[0]), {'conversation_id', 'name', 'done', 'detail'})  # Start payload unchanged.
+
+    def test_task_events_carry_request_id_and_queue_position(self):
+        events = []
+        self.engine._add_listener(lambda kind, data: events.append((kind, data)))
+        self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)), ui_request_id='r1')
+        task = store.listing('task')[0]
+        self.assertEqual(task['ui_request_id'], 'r1')
+        published = [d for k, d in events if k == 'task']
+        self.assertTrue(published and all(d['ui_request_id'] == 'r1' for d in published))
+        self.assertEqual(published[0]['queued_behind'], 0)
+        store.update('task', task['id'], {'status': 'queued'})
+        self.engine._task_queue[:] = ['running-task']  # Another request holds the engine.
+        events.clear()
+        self.engine._workspace_push(task['id'])
+        self.assertEqual(events[-1][1]['queued_behind'], 1)
+        self.engine._task_queue[:] = ['running-task', task['id']]
+        self.engine._workspace_push(task['id'])
+        self.assertEqual(events[-1][1]['queued_behind'], 1)
+        self.engine._task_queue.clear()
+
+    def test_client_task_early_cancel_and_internal_error_are_english(self):
+        self.engine._workspace_stop.set()
+        try:
+            self.assertEqual(self.engine._run_desktop_task(self.cid, 'x', channel=Mock(), ui_request_id='r1'),
+                             'The task was cancelled before it started.')
+            self.assertEqual(self.engine._run_desktop_task(self.cid, 'y'), 'Tarefa cancelada antes de iniciar.')
+        finally:
+            self.engine._workspace_stop.clear()
+        with patch.object(FakeCore, 'enviar_mensagem', side_effect=RuntimeError('boom')):
+            self.assertEqual(self.engine._run_desktop_task(self.cid, 'z', channel=Mock(), ui_request_id='r2'),
+                             'Internal error: RuntimeError: boom')
+            self.assertEqual(self.engine._run_desktop_task(self.cid, 'w'), '(erro interno: RuntimeError: boom)')
+        tasks = {t.get('ui_request_id'): t for t in store.listing('task')}
+        self.assertEqual(tasks['r1']['status'], 'cancelled')
+        self.assertEqual(tasks['r2']['status'], 'error')
+        # The host learns how each terminal request ended; desktop requests are not kept.
+        self.assertEqual(self.engine._request_statuses, {'r1': 'cancelled', 'r2': 'error'})
+
     def test_task_records_owner_pid_and_origin(self):
         self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)), origin='cli')
         self.engine._run_desktop_task(self.cid, 'y')
@@ -229,7 +287,7 @@ class EngineTests(unittest.TestCase):
         store.save('task', {'status': 'running', 'origin': 'desktop', 'owner_pid': DEAD_PID}, 'desktop-dead')
         store.save('task', {'status': 'running', 'owner_pid': DEAD_PID}, 'no-origin')
         store.save('task', {'status': 'completed', 'origin': 'cli', 'owner_pid': DEAD_PID}, 'cli-done')
-        self.engine.start()
+        self.engine._start_headless()
         self.assertEqual(store.get('task', 'cli-dead')['status'], 'interrupted')
         self.assertEqual(store.get('task', 'cli-live')['status'], 'waiting')
         self.assertEqual(store.get('task', 'cli-own')['status'], 'interrupted')  # Host's own pid at startup is stale.
@@ -262,7 +320,7 @@ class EngineTests(unittest.TestCase):
         with patch('tools.mcp_client.close_all') as mcp, \
                 patch('tools.llamacpp_backend.factory.shutdown') as shutdown, \
                 patch('tools.action_log.close_session') as close:
-            self.engine.stop()
+            self.engine._stop()
         mcp.assert_called_once()
         shutdown.assert_called_once()
         close.assert_called_once()
@@ -277,7 +335,7 @@ class DesktopApiTests(unittest.TestCase):
         VernaEngine.__init__(api)
         self.addCleanup(api._voice.close)
         api._mobile_event = Mock()
-        api.add_listener(api._mobile_listener)
+        api._add_listener(api._mobile_listener)
         api._publish('tool', {'conversation_id': 1, 'name': 'x', 'done': False, 'detail': ''})
         api._publish('progress', {'conversation_id': 1, 'text': 'p'})
         api._mobile_event.assert_called_once_with('tool', {'conversation_id': 1, 'name': 'x', 'done': False, 'detail': ''})

@@ -674,7 +674,7 @@ def make_engine(run):
     engine._cores = {}
     listeners = []
     engine.publish = lambda kind, data: [fn(kind, data) for fn in list(listeners)]
-    engine.add_listener.side_effect = lambda fn: listeners.append(fn) or (lambda: listeners.remove(fn))
+    engine._add_listener.side_effect = lambda fn: listeners.append(fn) or (lambda: listeners.remove(fn))
     engine._run_desktop_task.side_effect = run
     engine.obter_opcoes_nivel_thinking.return_value = [{"value": "low"}, {"value": "high"}]
     engine.obter_nivel_thinking.return_value = "low"

@@ -341,12 +341,26 @@ def _cmd_new(ctx, arg):
     return CommandResult('Started a new conversation.', refresh=True)
 
 
+def folder_notice(session, folder):
+    """The line shown when a conversation belongs to another folder than the terminal's, else ''."""
+    if not folder or not getattr(session, 'folder', None):
+        return ''
+    from App import cli_sessions
+    try:
+        if cli_sessions.same_folder(folder, session.folder):
+            return ''
+    except (OSError, ValueError):
+        pass
+    return f'This chat belongs to {folder}; tools will run there.'
+
+
 def _open(ctx, cid, title=None):
-    result = ctx.session.client.conversation('open', conversation_id=cid)
-    _set(ctx.session, 'conversation_id', (result or {}).get('conversation_id', cid))
+    result = ctx.session.client.conversation('open', conversation_id=cid) or {}
+    _set(ctx.session, 'conversation_id', result.get('conversation_id', cid))
     ctx.state.pop('ctx_used', None)
     name = f"'{title}'" if title else f'conversation {cid}'
-    return CommandResult(f'Resumed {name}. Type /history to reprint it.', refresh=True)
+    lines = [f'Resumed {name}. Type /history to reprint it.', folder_notice(ctx.session, result.get('folder'))]
+    return CommandResult('\n'.join(line for line in lines if line), refresh=True)
 
 
 def _message_count(client, cid):

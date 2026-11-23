@@ -172,6 +172,7 @@ class HostClient:
         result = self._post('/v1/conversation', action=action, **kw)
         if action in ('new', 'open'):
             self.conversation_id = result.get('conversation_id')
+            self.folder = result.get('folder', self.folder)  # Where this conversation's tools run.
         return result
 
     def state(self):

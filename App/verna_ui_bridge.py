@@ -59,7 +59,7 @@ class Api(VernaEngine):
         self._runtime_services = RuntimeServices(PASTA_PROJETO_VERNA)
         from App.mobile_server import MobileServer
         self._mobile = MobileServer(self)
-        self.add_listener(self._mobile_listener)
+        self._add_listener(self._mobile_listener)
         from App.voice_tts import PiperSpeaker
         from App.voice_conversation import HandsFree
         self._voice_conversation = None  # conversation whose current turn came from voice

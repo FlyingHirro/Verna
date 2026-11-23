@@ -993,6 +993,32 @@ class IdleHostLossTests(unittest.TestCase):
         self.assertIn('run_command', out)
 
 
+class ConversationFolderTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def test_resume_of_a_chat_from_another_folder_says_where_tools_run(self):
+        session = FakeSession(self.dir.name)
+        elsewhere = os.path.join(self.dir.name, 'elsewhere')
+        real = session.client.conversation
+        session.client.conversation = lambda action, **kw: {**real(action, **kw),
+                                                           **({'folder': elsewhere} if action == 'open' else {})}
+        res = commands.dispatch('/resume 9', make_ctx(session))
+        self.assertIn(f'This chat belongs to {elsewhere}; tools will run there.', res.output)
+        session.client.conversation = lambda action, **kw: {**real(action, **kw), 'folder': self.dir.name}
+        self.assertNotIn('belongs to', commands.dispatch('/resume 9', make_ctx(session)).output)
+
+    def test_startup_resume_says_where_tools_run(self):
+        session = FakeSession(self.dir.name)
+        session.client.folder = os.path.join(self.dir.name, 'elsewhere')
+        console = Console(file=io.StringIO(), width=200, color_system=None)
+        with create_pipe_input() as inp:
+            inp.send_text('/exit\r')
+            repl.run(session, Options(), input=inp, output=DummyOutput(), console=console, history=InMemoryHistory())
+        self.assertIn(f"This chat belongs to {session.client.folder}; tools will run there.", console.file.getvalue())
+
+
 class ModelSwitchMessagesTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
