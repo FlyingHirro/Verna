@@ -26,7 +26,18 @@ window.__runtime = {model:'Qwen',model_path:'C:/models/qwen.gguf',model_layers:6
 window.__messages = Array.from({length:250},(_,i)=>({id:i+1,role:i%2?'assistant':'user',content:`Historical message ${i}`}));
 const chats = [{id:1,titulo:'Quality fixture',preview:'Example',atualizado_em:1,project_id:null}];
 const state = {conversation_id:1,projects:[],project_id:null,tasks:[],routines:[],artifacts:[],summary:null};
+window.__backend = {backend:'llamacpp', strata:{preset:null, url:null, installed:true, state:{state:'stopped', loaded:false, url:null, model:null, started_by_verna:false, error:null}}};
+window.__presets = [{name:'Office', model:'qwen', context:131072, tuned:true}, {name:'Fast', model:'qwen', context:32768, tuned:false}];
+window.__updates = {ok:true, llamacpp:{installed:{build:12623, commit:'e6d624b9a'}, latest:{build:12648, tag:'b12648', asset:'llama-b12648-bin-win-rocm-10.0-x64.zip', size:284457163}, builds:[12623, 12556]},
+  strata:{engine:{installed:'0.1.66', offered:'0.1.66', status:'current'}, control:{installed:'0.1.66', offered:'0.1.66', status:'current'}}};
+window.__updateJob = {kind:null, state:'idle', lines:[], result:null, error:null};
 window.pywebview = {api:{
+  obter_backend:async()=>structuredClone(__backend),
+  listar_presets_strata:async()=>({ok:true, presets:structuredClone(__presets)}),
+  definir_backend:async(backend, preset)=>{__calls.push({action:'backend', backend, preset});__backend.backend=backend;if(preset!==undefined&&preset!==null)__backend.strata.preset=preset;return {ok:true, backend, preset:__backend.strata.preset};},
+  verificar_atualizacoes:async()=>{__calls.push({action:'updates_check'});return structuredClone(__updates);},
+  iniciar_atualizacao:async kind=>{__calls.push({action:'update_start', kind});__updateJob={kind, state:'running', lines:['Baixando o llama.cpp b12648… 10%'], result:null, error:null};return {ok:true, kind};},
+  status_atualizacao:async()=>structuredClone(__updateJob),
   listar_skills:async()=>({skills:[{name:'research',description:'Pesquisar e verificar fontes'},{name:'review-code',description:'Revisar código com foco em falhas'}],errors:[]}),
   obter_configuracao_modelo:async()=>structuredClone(__runtime),
   salvar_configuracao_modelo:async changes=>{__calls.push({action:'runtime_save',changes});__runtime={...__runtime,...changes};return {ok:true};},
@@ -827,6 +838,86 @@ $$not rendered$$
         self.assertEqual(self.page.evaluate('document.activeElement.id'),'input')
         self.assertEqual(self.errors,[])
 
+    def open_models(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("inferenceBackend").value === "llamacpp"')
+
+    def test_backend_switch_to_strata_hides_llama_controls_and_calls_bridge(self):
+        self.open_models()
+        self.assertTrue(self.page.locator('#strataSettings').is_hidden())
+        self.assertTrue(self.page.locator('#localModelSelect').is_visible())
+        self.page.locator('#inferenceBackend').select_option('strata')
+        self.page.wait_for_function('__calls.some(c=>c.action==="backend" && c.backend==="strata")')
+        self.page.wait_for_function('document.getElementById("strataPreset").options.length === 2')
+        self.assertTrue(self.page.locator('#strataSettings').is_visible())
+        self.assertTrue(self.page.locator('#localModelSelect').is_hidden())
+        self.assertTrue(self.page.locator('#runtimeLoadTab').is_hidden())
+        self.assertTrue(self.page.locator('#runtimeFilesTab').is_visible())
+        self.assertEqual(self.page.locator('#runtimeFilesTab').get_attribute('aria-selected'), 'true')
+        self.page.locator('#strataPreset').select_option('Fast')
+        self.page.wait_for_function('__calls.some(c=>c.action==="backend" && c.preset==="Fast")')
+        self.page.locator('#inferenceBackend').select_option('llamacpp')
+        self.page.wait_for_function('document.getElementById("localModelSelect").offsetParent !== null')
+        self.assertTrue(self.page.locator('#strataSettings').is_hidden())
+        self.assertEqual(self.errors, [])
+
+    def test_backend_switch_error_reverts_selection(self):
+        self.page.evaluate("pywebview.api.definir_backend=async()=>({ok:false,error:'Aguarde a geração terminar.'})")
+        self.open_models()
+        self.page.locator('#inferenceBackend').select_option('strata')
+        self.page.wait_for_function('document.getElementById("runtimeStatus").textContent.includes("Aguarde a geração terminar")')
+        self.assertEqual(self.page.locator('#inferenceBackend').input_value(), 'llamacpp')
+        self.assertEqual(self.errors, [])
+
+    def test_strata_without_presets_shows_setup_hint(self):
+        self.page.evaluate("__presets=[];__backend.backend='strata'")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("inferenceBackend").value === "strata"')
+        self.page.wait_for_function('document.getElementById("strataPresetHint").textContent.includes("Nenhum preset salvo")')
+        self.assertIn('Termine a configuração no app Strata', self.page.locator('#strataPresetHint').inner_text())
+        self.assertEqual(self.errors, [])
+
+    def test_update_card_shows_versions_and_runs_job_until_done(self):
+        self.page.locator('#openSettings').click()
+        self.page.locator('[data-settings-target="updatesTitle"]').click()
+        self.page.wait_for_function('document.getElementById("llamaVersion").textContent.includes("12623")')
+        self.assertIn('12648', self.page.locator('#llamaLatest').inner_text())
+        self.assertIn('0.1.66', self.page.locator('#strataVersion').inner_text())
+        self.assertTrue(self.page.locator('#updateLlama').is_enabled())
+        self.assertTrue(self.page.locator('#updateStrata').is_disabled())
+        self.page.locator('#updateLlama').click()
+        self.page.wait_for_function('document.getElementById("updatesStatus").textContent.includes("10%")')
+        self.assertEqual(self.page.evaluate('__calls.find(c=>c.action==="update_start").kind'), 'llamacpp')
+        self.page.evaluate("__updates.llamacpp.installed={build:12648,commit:'f00'};__updateJob={kind:'llamacpp',state:'done',lines:['llama.cpp b12648 instalado. Vale a partir da próxima mensagem.'],result:{build:12648},error:null}")
+        self.page.wait_for_function('document.getElementById("llamaVersion").textContent.includes("12648")')
+        self.assertIn('instalado', self.page.locator('#updatesStatus').inner_text())
+        self.assertTrue(self.page.locator('#updateLlama').is_disabled())
+        self.assertEqual(self.errors, [])
+
+    def test_update_buttons_disabled_while_job_runs(self):
+        self.page.evaluate("__updates.strata.engine={installed:'0.1.66',offered:'0.1.67',status:'update'}")
+        self.page.locator('#openSettings').click()
+        self.page.locator('[data-settings-target="updatesTitle"]').click()
+        self.page.wait_for_function('!document.getElementById("updateStrata").disabled')
+        self.page.locator('#updateStrata').click()
+        self.page.wait_for_function('document.getElementById("updateLlama").disabled && document.getElementById("updateStrata").disabled')
+        self.assertTrue(self.page.locator('#checkUpdates').is_disabled())
+        self.page.evaluate("__updateJob={kind:'strata',state:'error',lines:[],result:null,error:'sem rede'}")
+        self.page.wait_for_function('document.getElementById("updatesStatus").textContent.includes("sem rede")')
+        self.assertEqual(self.page.locator('#updatesStatus').get_attribute('role'), 'alert')
+        self.assertTrue(self.page.locator('#updateStrata').is_enabled())
+        self.assertEqual(self.errors, [])
+
+    def test_rollback_offers_older_installed_builds(self):
+        self.page.locator('#openSettings').click()
+        self.page.locator('[data-settings-target="updatesTitle"]').click()
+        self.page.wait_for_function('document.getElementById("llamaRollback").options.length === 1')
+        self.assertEqual(self.page.locator('#llamaRollback').input_value(), '12556')
+        self.page.locator('#llamaRollbackButton').click()
+        self.page.wait_for_function('__calls.some(c=>c.action==="update_start")')
+        self.assertEqual(self.page.evaluate('__calls.find(c=>c.action==="update_start").kind'), 'llamacpp-rollback:12556')
+        self.assertEqual(self.errors, [])
+
     def test_model_settings_recover_from_a_failed_initial_load(self):
         self.page.evaluate("() => {window.__settingsRead=pywebview.api.obter_configuracao_modelo;pywebview.api.obter_configuracao_modelo=async()=>{throw new Error('fixture unavailable')};}")
         self.page.locator('#openSettings').click()
@@ -1519,6 +1610,16 @@ $$not rendered$$
         text = self.page.locator('#input').bounding_box()
         self.assertAlmostEqual(plus['y'], text['y'], delta=5)
         self.page.screenshot(path=str(out / 'composer-icons-mobile.png'), animations='disabled')
+        self.assertEqual(self.errors, [])
+
+    def test_inference_panel_names_the_strata_backend(self):
+        self.page.evaluate("""() => {
+          const original=pywebview.api.status_inferencia;
+          pywebview.api.status_inferencia=async()=>({...await original(), backend:'strata'});
+        }""")
+        self.page.locator('#openInference').click()
+        self.page.wait_for_function('document.getElementById("inferenceMetrics").textContent.includes("Motor Strata")')
+        self.assertNotIn('llama.cpp', self.page.locator('#inferenceMetrics').inner_text())
         self.assertEqual(self.errors, [])
 
     def test_inference_panel_displays_measured_request_values(self):
