@@ -1,12 +1,13 @@
 """Interactive terminal session for `verna` (an inline REPL, Claude Code style).
 
 The prompt runs on the main thread. A turn runs on a worker thread while the prompt
-stays live (under ``patch_stdout``) so Esc/Ctrl+C interrupt and the user can type
-ahead. Approvals and menus asked by the worker are handed to the main thread: the
+stays live (our console prints above it through a StdoutProxy) so Esc/Ctrl+C
+interrupt and the user can type ahead. Approvals and menus asked by the worker are handed to the main thread: the
 live prompt is closed with a WAKE result, the question runs as its own inline
 prompt, and the live prompt comes back with the draft the user had typed.
 """
 import concurrent.futures
+import contextlib
 import dataclasses
 import hashlib
 import os
@@ -20,7 +21,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory
-from prompt_toolkit.patch_stdout import patch_stdout
+from prompt_toolkit.output import create_output
+from prompt_toolkit.patch_stdout import StdoutProxy
 
 from App.cli import approvals, bootstrap, commands, keys
 from App.cli.client import HostLost
@@ -121,10 +123,10 @@ def _enable_vt():
         pass
 
 
-def _make_console():
+def _make_console(file=None):
     from rich.console import Console
     _enable_vt()
-    return Console(highlight=False, legacy_windows=False)
+    return Console(file=file, highlight=False, legacy_windows=False)
 
 
 def _default_session_factory(connection, folder, options):
@@ -143,11 +145,14 @@ def _set(obj, name, value):
 
 class Repl:
     def __init__(self, session, options, *, input=None, output=None, console=None, history=None,
-                 connect=bootstrap.connect, session_factory=None):
+                 connect=bootstrap.connect, session_factory=None, stdout=None):
         self.session = session
         self.options = options
         self.input, self.output = input, output
-        self.console = console or _make_console()
+        # Our own console writes above the live prompt during a turn (see _above_prompt).
+        # sys.stdout is never patched: an engine owned by this process prints there (a log).
+        self._own_console = console is None
+        self.console = console or _make_console(stdout)
         self.renderer = Renderer(self.console)
         self.connect = connect
         self.session_factory = session_factory or _default_session_factory
@@ -571,7 +576,7 @@ class Repl:
                 return
             self.ps.app.erase_when_done = True
             try:
-                with patch_stdout(raw=True):
+                with self._above_prompt():
                     line = self.ps.prompt(PROMPT, default=self.draft, pre_run=self._close_if_pending)
             except EOFError:
                 line = EXIT
@@ -591,6 +596,21 @@ class Repl:
                 self.queued.append(line)
                 first = line.strip().splitlines()[0]
                 self.say(f'Queued: {first[:80]}', 'dim')
+
+    @contextlib.contextmanager
+    def _above_prompt(self):
+        """While the live prompt runs, our console prints above it (not sys.stdout)."""
+        if not self._own_console:
+            yield
+            return
+        proxy = StdoutProxy(raw=True)
+        saved = self.console.file
+        self.console.file = proxy
+        try:
+            yield
+        finally:
+            self.console.file = saved
+            proxy.close()
 
     def _close_if_pending(self):
         if self._pending():
@@ -786,8 +806,13 @@ class Repl:
                     pass
 
 
-def run(session, options, *, input=None, output=None, **kw) -> int:
-    """Run the interactive session until the user leaves. Returns the exit code."""
-    # One app session so patch_stdout and the inline prompts share this input/output.
+def run(session, options, *, input=None, output=None, stdout=None, **kw) -> int:
+    """Run the interactive session until the user leaves. Returns the exit code.
+
+    ``stdout`` is the terminal to write to when ``sys.stdout`` is redirected (an engine
+    owned by this process logs there); the prompt and the console both use it."""
+    if output is None and stdout is not None:
+        output = create_output(stdout=stdout)
+    # One app session so the stdout proxy and the inline prompts share this input/output.
     with create_app_session(input=input, output=output):
-        return Repl(session, options, input=input, output=output, **kw).run()
+        return Repl(session, options, input=input, output=output, stdout=stdout, **kw).run()

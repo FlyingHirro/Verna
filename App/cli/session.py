@@ -145,10 +145,14 @@ class Session:
             raise ValueError('The current model has no effort levels.')
         raise ValueError(f"Unknown effort '{value}'. Choose one of: {', '.join(options)}.")
 
-    def select_model(self, spec):
+    def select_model(self, spec, on_loading=None):
+        """Switch to the model ``spec`` names (unless it is already selected); ``on_loading(path)``
+        is called before the switch, which can take minutes while the model loads."""
         models = self.client.models().get('models') or []
         path = resolve_model(spec, models)
         if not any(isinstance(m, dict) and m.get('path') == path and m.get('selected') for m in models):
+            if on_loading:
+                on_loading(path)
             self.client.set_model(path)
         return path
 

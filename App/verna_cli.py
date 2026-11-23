@@ -31,6 +31,62 @@ def _error(message):
     print(f'verna: {message}', file=sys.stderr)
 
 
+def _notice(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+class _EngineLog:
+    """Where an engine owned by this process prints its diagnostics ([tool protocol],
+    [inference empty], warm-up...): a log under DATA_DIR/cli-logs, opened on first write,
+    so ``verna -p --output-format json | jq`` and the REPL only ever see CLI output."""
+
+    def __init__(self):
+        self._file = None
+        self._failed = False
+
+    def _open(self):
+        if self._file is None and not self._failed:
+            try:
+                from tools.toolkit_support import DATA_DIR
+                folder = Path(DATA_DIR) / 'cli-logs'
+                folder.mkdir(parents=True, exist_ok=True)
+                self._file = open(folder / f'verna-{os.getpid()}.log', 'a', encoding='utf-8', buffering=1)
+            except OSError:
+                self._failed = True  # Never let logging break the CLI: drop the text.
+        return self._file
+
+    def write(self, text):
+        handle = self._open()
+        if handle is not None:
+            try:
+                handle.write(text)
+            except (OSError, ValueError):
+                pass
+        return len(text)
+
+    def flush(self):
+        if self._file is not None:
+            try:
+                self._file.flush()
+            except (OSError, ValueError):
+                pass
+
+    def isatty(self):
+        return False
+
+    @property
+    def encoding(self):
+        return 'utf-8'
+
+    def close(self):
+        if self._file is not None:
+            try:
+                self._file.close()
+            except OSError:
+                pass
+            self._file = None
+
+
 def _piped(stdin):
     try:
         return stdin is not None and not stdin.isatty()
@@ -53,7 +109,10 @@ def _install_path():
     return 0
 
 
-def main(argv=None, *, connect=None, folder=None) -> int:
+def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
+    """Run the CLI. With the real ``connect`` (None) this process may become the engine
+    owner, so ``sys.stdout`` goes to ``engine_log`` (default: a log file) for the engine's
+    prints while print mode and the REPL write to the real stdout."""
     _force_utf8()
     from App.cli import args
     try:
@@ -73,7 +132,24 @@ def main(argv=None, *, connect=None, folder=None) -> int:
         _error('--resume needs a conversation id in print mode: verna -p "..." -r <id>.')
         return 2
 
+    if engine_log is None and connect is None:
+        engine_log = _EngineLog()
+    out = sys.stdout
+    if engine_log is not None:
+        sys.stdout = engine_log
+    try:
+        return _run(options, out, connect, folder)
+    finally:
+        if engine_log is not None:
+            sys.stdout = out
+            if isinstance(engine_log, _EngineLog):
+                engine_log.close()
+
+
+def _run(options, out, connect, folder) -> int:
+    """Connect, open the session and run print mode or the REPL on ``out`` (the real stdout)."""
     from App.cli.client import HostError, HostLost
+    from App.cli.commands import DESKTOP_MODEL_NOTE, folder_notice, model_label
     from App.cli.session import Session
     if connect is None:
         from App.cli.bootstrap import connect
@@ -89,8 +165,14 @@ def main(argv=None, *, connect=None, folder=None) -> int:
     try:
         try:
             session = Session(connection, folder, options)
+
+            def loading(path):
+                _notice(f'Loading {model_label(path)}…')
+                if getattr(connection, 'owner', None) == 'desktop':
+                    _notice(DESKTOP_MODEL_NOTE)
+
             if options.model:
-                session.select_model(options.model)
+                session.select_model(options.model, on_loading=loading)
             if options.effort:
                 session.set_effort(options.effort)
         except ValueError as exc:  # Bad --model, --effort or --resume id.
@@ -98,7 +180,10 @@ def main(argv=None, *, connect=None, folder=None) -> int:
             return 2
         if options.print_mode:
             from App.cli import print_mode
-            return print_mode.run(options, session, sys.stdout, sys.stdin)
+            notice = folder_notice(session, getattr(session.client, 'folder', None))
+            if notice:
+                _notice(notice)
+            return print_mode.run(options, session, out, sys.stdin)
         try:
             repl = importlib.import_module('App.cli.repl')
         except ModuleNotFoundError as exc:
@@ -106,7 +191,7 @@ def main(argv=None, *, connect=None, folder=None) -> int:
                 raise
             print('Interactive mode is not available yet.', file=sys.stderr)
             return 1
-        return repl.run(session, options)
+        return repl.run(session, options, stdout=out)
     except (HostLost, HostError) as exc:
         _error(str(exc))
         return 1

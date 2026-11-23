@@ -1048,6 +1048,38 @@ class ConversationFolderTests(unittest.TestCase):
         self.assertIn(f"This chat belongs to {session.client.folder}; tools will run there.", console.file.getvalue())
 
 
+class ReplOutputTests(unittest.TestCase):
+    def test_repl_writes_to_given_stdout_and_never_patches_sys_stdout(self):
+        import sys
+        from prompt_toolkit.output.plain_text import PlainTextOutput
+        with tempfile.TemporaryDirectory() as folder:
+            def script(session, text, on_event, on_confirm, on_menu):
+                print('[inference empty] engine diagnostic')  # An owned engine printing mid-turn.
+                on_event({'seq': 1, 'kind': 'text', 'data': {'conversation_id': 5, 'kind': 'delta',
+                                                             'text': 'Answer line\n'}})
+                return TurnResult('Answer line', 'completed')
+
+            session = FakeSession(folder, script=script)
+            terminal, log = io.StringIO(), io.StringIO()
+            with create_pipe_input() as inp, mock.patch.object(sys, 'stdout', log):
+                inp.send_text('hi\r')
+                worker = threading.Thread(target=lambda: repl.run(
+                    session, Options(), input=inp, output=PlainTextOutput(terminal), stdout=terminal,
+                    history=InMemoryHistory()), daemon=True)
+                worker.start()
+                deadline = time.monotonic() + 10
+                while not session.turns and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                time.sleep(0.5)
+                inp.send_text('/exit\r')
+                worker.join(10)
+            self.assertFalse(worker.is_alive())
+        self.assertIn('Verna ·', terminal.getvalue())       # Banner on the real terminal.
+        self.assertIn('Answer line', terminal.getvalue())   # Turn output above the prompt.
+        self.assertNotIn('[inference empty]', terminal.getvalue())
+        self.assertIn('[inference empty]', log.getvalue())
+
+
 class ModelSwitchMessagesTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

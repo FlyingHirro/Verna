@@ -740,6 +740,50 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("extreme", err)
 
+    def test_engine_prints_never_reach_cli_output(self):
+        from App.cli.bootstrap import Connection
+        from App.local_host import LocalHost
+
+        def run_task(cid, text, attachments, deep, autonomous, **kw):
+            print("[tool protocol] native tool call parsed")  # Engine diagnostics in an owner process.
+            engine.publish("text", {"kind": "delta", "text": "Hello", "conversation_id": cid,
+                                    "ui_request_id": kw["ui_request_id"]})
+            return "Hello"
+
+        engine = make_engine(run_task)
+        host = LocalHost(engine, "cli", Path(self.temp.name) / "cli-host.json")
+        host.start()
+        self.addCleanup(host.stop)
+
+        def connect(folder):
+            print("[services] engine warm-up")
+            return Connection(HostClient(f"http://127.0.0.1:{host.port}", host.token), "cli", None, folder)
+
+        for fmt in ("json", "stream-json"):
+            log = io.StringIO()
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(sys, "stdout", out), patch.object(sys, "stderr", err), \
+                    patch.object(sys, "stdin", FakeTTY("")):
+                from App import verna_cli
+                code = verna_cli.main(["-p", "hi", "--output-format", fmt], connect=connect,
+                                      folder=str(self.folder), engine_log=log)
+                self.assertIs(sys.stdout, out)  # Restored.
+            self.assertEqual(code, 0, err.getvalue())
+            lines = out.getvalue().splitlines()
+            self.assertTrue(all(json.loads(line) for line in lines), out.getvalue())  # Every line is JSON.
+            self.assertEqual(json.loads(lines[-1])["result"], "Hello")
+            self.assertIn("[tool protocol]", log.getvalue())
+            self.assertIn("[services]", log.getvalue())
+
+    def test_model_flag_says_loading_and_desktop_effect(self):
+        client = FakeClient(models=[{"path": r"C:\models\qwen.gguf", "name": "Qwen", "selected": False}],
+                            script=lambda c, rid: c.push("finished", request_id=rid, status="completed", result="ok"))
+        code, out, err = self.call_main(["-p", "hi", "--model", "qwen"], lambda folder: FakeConnection(client))
+        self.assertEqual((code, out), (0, "ok\n"))
+        self.assertIn("Loading qwen…", err)
+        self.assertIn("desktop app", err)  # FakeConnection's owner is the desktop.
+        self.assertEqual(client.selected, [r"C:\models\qwen.gguf"])
+
     def test_main_print_without_prompt_exits_2_before_connecting(self):
         connect = Mock(side_effect=AssertionError("must not connect"))
         code, out, err = self.call_main(["-p"], connect)
