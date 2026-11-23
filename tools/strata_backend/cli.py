@@ -91,3 +91,46 @@ def show_key(preset, configured=None):
     except StrataError:
         return None
     return lines[-1] if lines else None
+
+
+def stream_jsonl(args, timeout, on_line, configured=None):
+    """Run a long command that prints one JSON object per line; report each, return the last."""
+    import threading
+    command = [str(locate(configured)), *args]
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   encoding='utf-8', errors='replace', env={**os.environ, 'PYTHONUTF8': '1'},
+                                   creationflags=_NO_WINDOW)
+    except OSError as exc:
+        raise StrataError(f'Não foi possível executar o Strata: {exc}') from exc
+    timed_out = threading.Event()
+
+    def expire():
+        timed_out.set()
+        process.kill()
+
+    killer = threading.Timer(timeout, expire)
+    killer.daemon = True
+    killer.start()
+    last, stderr = None, []
+    errors = threading.Thread(target=lambda: stderr.extend(process.stderr), daemon=True)
+    errors.start()
+    try:
+        for line in process.stdout:
+            payload = _last_json(line)
+            if payload is not None:
+                last = payload
+                on_line(payload)
+        code = process.wait()
+    finally:
+        killer.cancel()
+    errors.join(1)
+    if timed_out.is_set():
+        raise StrataError(f'Strata não respondeu em {timeout:g}s.')
+    if last is not None and last.get('ok') is False:
+        error = last.get('error')
+        raise StrataError(str((error.get('message') if isinstance(error, dict) else error) or 'Strata recusou o comando.'))
+    if code:
+        tail = ''.join(stderr).strip().splitlines()[-3:]
+        raise StrataError('\n'.join(tail) or f'Strata terminou com o código {code}.')
+    return last or {}

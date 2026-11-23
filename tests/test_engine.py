@@ -284,6 +284,34 @@ class EngineTests(unittest.TestCase):
         self.assertEqual((backend['ok'], backend['backend'], backend['strata']['installed']), (True, 'llamacpp', True))
         self.assertIn('state', backend['strata']['state'])
 
+    def test_verificar_atualizacoes_reports_each_side_independently(self):
+        from tools import backend_updates as updates
+        with patch('tools.llamacpp_backend.factory.configuration', return_value={'executable': 'C:/r/llamacpp-rocm-b1/llama-server.exe'}), \
+             patch.object(updates, 'llamacpp_installed', return_value={'build': 12623, 'commit': 'e6d'}), \
+             patch.object(updates, 'llamacpp_latest', return_value={'build': 12638, 'tag': 'b12638', 'asset': 'a.zip', 'url': 'u', 'size': 1, 'sha256': 'x'}), \
+             patch.object(updates, 'llamacpp_builds', return_value=[{'build': 12623}]), \
+             patch.object(updates, 'strata_check', side_effect=updates.UpdateError('Strata não encontrado.')):
+            result = self.engine.verificar_atualizacoes()
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['llamacpp']['installed'], {'build': 12623, 'commit': 'e6d'})
+        self.assertEqual(result['llamacpp']['latest']['build'], 12638)
+        self.assertNotIn('url', result['llamacpp']['latest'])
+        self.assertEqual(result['llamacpp']['builds'], [12623])
+        self.assertEqual(result['strata'], {'error': 'Strata não encontrado.'})
+
+    def test_iniciar_atualizacao_refuses_mid_reply(self):
+        from tools import backend_updates as updates
+        with patch.object(updates.JOBS, 'start', wraps=updates.JOBS.start) as start, \
+             patch.object(updates, '_run_strata'):
+            self.engine._envio_lock.acquire()
+            try:
+                result = self.engine.iniciar_atualizacao('strata')
+            finally:
+                self.engine._envio_lock.release()
+        self.assertEqual(result, {'ok': False, 'error': 'Aguarde a geração terminar antes de atualizar.'})
+        start.assert_called_once()
+        self.assertIn('state', self.engine.status_atualizacao())
+
     def test_stop_closes_shared_resources(self):
         with patch('tools.mcp_client.close_all') as mcp, \
                 patch('tools.llamacpp_backend.factory.shutdown') as shutdown, \

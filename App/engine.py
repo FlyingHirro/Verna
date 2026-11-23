@@ -264,6 +264,38 @@ class VernaEngine(WorkspaceFeatures):
         finally:
             self._envio_lock.release()
 
+    # --- backend updates ----------------------------------------------------------
+
+    def verificar_atualizacoes(self):
+        """Installed and available versions; each backend reports its own error."""
+        from tools import backend_updates as updates
+        from tools.inference_backend import load_config
+        from tools.llamacpp_backend.factory import configuration
+        llama = {}
+        try:
+            config = configuration()
+            root = updates.runtime_root(config)
+            llama['builds'] = [item['build'] for item in updates.llamacpp_builds(root)]
+            if config.get('executable'):
+                llama['installed'] = updates.llamacpp_installed(config['executable'])
+            latest = updates.llamacpp_latest()
+            llama['latest'] = {key: latest[key] for key in ('build', 'tag', 'asset', 'size')}
+        except (updates.UpdateError, OSError, ValueError) as exc:
+            llama['error'] = str(exc)
+        try:
+            strata = updates.strata_check(load_config()['strata']['cli'])
+        except Exception as exc:  # StrataError or UpdateError: shown on the Strata row only.
+            strata = {'error': str(exc)}
+        return {'ok': True, 'llamacpp': llama, 'strata': strata}
+
+    def iniciar_atualizacao(self, kind):
+        from tools import backend_updates as updates
+        return updates.JOBS.start(kind, busy=self._envio_lock.locked)
+
+    def status_atualizacao(self):
+        from tools import backend_updates as updates
+        return updates.JOBS.status()
+
     def aquecer_prefixo_em_segundo_plano(self):
         """Pre-read the shared prompt start so a new chat's first token comes sooner.
 
