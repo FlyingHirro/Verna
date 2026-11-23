@@ -1605,7 +1605,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return "Error: sub-agents cannot delegate further."
 
         # import tardio: subagentes.py importa este módulo.
-        from App.subagentes import SubAgente, PesquisaProfunda, TIPOS_VALIDOS
+        from App.subagentes import SubAgente, PesquisaProfunda, TIPOS_VALIDOS, inherit_folders
 
         args = args or {}
         tipo = str(args.get("tipo") or "").strip().lower()
@@ -1637,6 +1637,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             )
             orq._action_conversation_id = self._action_conversation_id
             orq._desktop_task_id = self._desktop_task_id
+            inherit_folders(orq, self)
             self._subagente_ativo = orq
             try:
                 resultado = orq.executar(instrucao)
@@ -1666,6 +1667,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
         sub._action_conversation_id = self._action_conversation_id
         sub._desktop_task_id = self._desktop_task_id
+        inherit_folders(sub, self)
         self._subagente_ativo = sub
         try:
             resultado = sub.executar(instrucao)

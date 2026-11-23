@@ -50,10 +50,20 @@ def conversations_for(folder):
     return [c for c in conversation_store.listar_conversas() if c['id'] in wanted]
 
 
+_SYSTEM_FOLDERS = ('SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData')
+
+
 def trusted_folder(folder):
+    """The session folder as the "trusted project" folder, or None where that would be unsafe:
+    a drive root, the home folder or any folder above it (e.g. C:\\Users), and Windows system
+    folders (%SystemRoot%, Program Files, Program Files (x86), ProgramData) and what is inside them."""
     if folder is None:
         return None
     norm = normalize(folder)
-    if Path(norm).anchor == norm or same_folder(norm, str(Path.home())):
+    if Path(norm).anchor == norm or _contains(norm, str(Path.home())):
         return None
+    for variable in _SYSTEM_FOLDERS:
+        system = os.environ.get(variable)
+        if system and _contains(system, norm):
+            return None
     return norm

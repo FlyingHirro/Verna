@@ -303,12 +303,18 @@ Terminal CLI (`verna`, bin\verna.cmd; PATH via `--install-path`): one process ow
 the engine/GPU and serves a loopback host (token, cli-host.json); others attach.
 `verna` attaches to the desktop if open, else runs a headless engine and hosts it;
 on loss, attached terminals fail over. Its cwd is the session folder, stored per
-conversation; tools run there (or in the enclosing project's folder). Trusted
-project treats it as the trusted folder, except home or a drive root (= Ask).
-Permission level is per session (--permission, /permissions); the global setting
-is untouched. Headless runs chat only: no routines, triggers, reminders, Discord,
-voice or mobile. While a terminal owns the model the desktop yields with a notice:
-no model loads or turns; task resumes are refused and routines marked missed.
+conversation it creates; tools run there (or in the enclosing project's folder).
+Resuming never rebinds: a chat bound elsewhere runs in its own folder (the CLI
+says so), a desktop chat stays unbound. Trusted project treats the session folder
+as trusted, except a drive root, home or its ancestors, and Windows system folders
+(= Ask). Permission level is per session (--permission, /permissions); the global
+setting is untouched. Headless runs chat only: no routines, triggers, reminders,
+Discord, voice or mobile; an owning terminal logs engine output to
+DATA_DIR/cli-logs. While a terminal owns the model the desktop yields with a
+notice: no model loads or turns; task resumes are refused and routines marked missed.
+Known limitation: cancelling is per conversation in the engine, so one terminal
+disconnecting or cancelling can also cancel another terminal's (or the desktop's)
+queued turn in the same conversation; per-request cancel targeting is deferred.
 
 The right contextual panel shows one tab at a time: File, Plan, Changes, Browser,
 Activity or Inference. App/contextual_activity.py projects conversation-scoped

@@ -50,9 +50,17 @@ from tools.registry import TOOLS, dispatch
 from tools import action_log, tool_result, execution_control as execution
 from App.runtime_harness import task_turn
 
+def inherit_folders(child, parent):
+    """A helper core works where its caller works: same project and session (CLI) folder."""
+    child._project_folder = getattr(parent, '_project_folder', None)
+    child._session_folder = getattr(parent, '_session_folder', None)
+    return child
+
+
 def _save_report(owner, path, report):
     writer = VernaCore(None, persistir=False, confirm=owner._confirm,
                        on_tool_start=owner._on_tool_start, on_tool_result=owner._on_tool_result)
+    inherit_folders(writer, owner)
     writer._cancelar_autonomo = owner._cancelado
     writer._action_conversation_id = getattr(owner, '_action_conversation_id', None)
     writer._desktop_task_id = getattr(owner, '_desktop_task_id', None)
@@ -642,6 +650,8 @@ class PesquisaProfunda:
 
         self._cancelado = threading.Event()
         self._atual = None
+        self._project_folder = None  # Set by the caller (inherit_folders) before executar().
+        self._session_folder = None
 
     def cancelar(self):
         """Safe to call from another thread."""
@@ -763,6 +773,7 @@ class PesquisaProfunda:
             )
             sub._action_conversation_id = getattr(self, '_action_conversation_id', None)
             sub._desktop_task_id = getattr(self, '_desktop_task_id', None)
+            inherit_folders(sub, self)
             self._atual = sub
             try:
                 resultado = sub.executar(self._instrucao_secao(instrucao, item))
