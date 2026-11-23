@@ -171,6 +171,8 @@ class VernaEngine(WorkspaceFeatures):
         try:
             from tools.llamacpp_backend.factory import update_settings
             # One call carries the model choice and how it loads (changes['model'], changes['load']).
+            if isinstance(changes, dict) and self._strata_active():
+                changes = {**changes, 'load': False}  # Never a second model on the GPU beside Strata.
             result = update_settings(changes)
             for core in self._cores.values():
                 core._json_tool_mode = core._native_safe_mode = False
@@ -182,6 +184,11 @@ class VernaEngine(WorkspaceFeatures):
             return {'ok':False, 'error':str(exc)}
         finally:
             self._envio_lock.release()
+
+    @staticmethod
+    def _strata_active():
+        from tools.inference_backend import name
+        return name() == 'strata'
 
     def previsualizar_configuracao_modelo(self, changes):
         """Model capabilities and launch plan for unsaved choices; never loads or saves."""
@@ -200,8 +207,9 @@ class VernaEngine(WorkspaceFeatures):
         if not self._envio_lock.acquire(blocking=False):
             return {'ok':False,'error':'Aguarde a geração terminar.'}
         try:
-            from tools.llamacpp_backend.factory import select_model
-            result=select_model(path)
+            from tools.llamacpp_backend.factory import select_model, update_settings
+            # With Strata answering, only save the choice; never a second model on the GPU.
+            result=update_settings({'model':path,'load':False}) if self._strata_active() else select_model(path)
             for core in self._cores.values():
                 core._json_tool_mode = core._native_safe_mode = False
                 core._observacao_tokens = None

@@ -95,6 +95,19 @@ def _use(executable, backend, build):
     update_settings({'executable': str(executable), 'backend': str(backend), 'load': False})
 
 
+def _configured_inside(folder):
+    """Whether the saved llama.cpp config already points into this folder (then it must stay)."""
+    try:
+        from tools.llamacpp_backend.factory import configuration
+        executable = configuration().get('executable')
+    except Exception:  # Unreadable config: keeping the folder is the safe side.
+        return True
+    if not executable:
+        return False
+    root = Path(folder).resolve()
+    return root in Path(executable).resolve().parents
+
+
 def llamacpp_install(release, runtime_root, progress, http_factory=_http):
     runtime_root = Path(runtime_root)
     runtime_root.mkdir(parents=True, exist_ok=True)
@@ -131,7 +144,7 @@ def llamacpp_install(release, runtime_root, progress, http_factory=_http):
         progress(f'llama.cpp b{build} instalado. Vale a partir da próxima mensagem.')
         return {'build': build, 'executable': str(executable), 'backend': str(backend)}
     except BaseException:
-        if created:
+        if created and not _configured_inside(target):
             shutil.rmtree(target, ignore_errors=True)
         raise
     finally:

@@ -848,12 +848,19 @@ $$not rendered$$
         self.assertTrue(self.page.locator('#localModelSelect').is_visible())
         self.page.locator('#inferenceBackend').select_option('strata')
         self.page.wait_for_function('__calls.some(c=>c.action==="backend" && c.backend==="strata")')
-        self.page.wait_for_function('document.getElementById("strataPreset").options.length === 2')
+        self.page.wait_for_function('document.getElementById("strataPreset").options.length === 3')
         self.assertTrue(self.page.locator('#strataSettings').is_visible())
         self.assertTrue(self.page.locator('#localModelSelect').is_hidden())
         self.assertTrue(self.page.locator('#runtimeLoadTab').is_hidden())
         self.assertTrue(self.page.locator('#runtimeFilesTab').is_visible())
         self.assertEqual(self.page.locator('#runtimeFilesTab').get_attribute('aria-selected'), 'true')
+        # Loading the llama.cpp chat model would put a second model on the GPU.
+        self.assertTrue(self.page.locator('#saveRuntime').is_hidden())
+        self.assertTrue(self.page.locator('#unloadModel').is_hidden())
+        self.assertTrue(self.page.locator('#saveRuntimeOnly').is_visible())
+        # No preset is picked silently: "any running model" stays the choice until the user picks one.
+        self.assertEqual(self.page.locator('#strataPreset').input_value(), '')
+        self.assertEqual(self.page.evaluate('__calls.filter(c=>c.action==="backend").length'), 1)
         self.page.locator('#strataPreset').select_option('Fast')
         self.page.wait_for_function('__calls.some(c=>c.action==="backend" && c.preset==="Fast")')
         self.page.locator('#inferenceBackend').select_option('llamacpp')
@@ -875,6 +882,29 @@ $$not rendered$$
         self.page.wait_for_function('document.getElementById("inferenceBackend").value === "strata"')
         self.page.wait_for_function('document.getElementById("strataPresetHint").textContent.includes("Nenhum preset salvo")')
         self.assertIn('Termine a configuração no app Strata', self.page.locator('#strataPresetHint').inner_text())
+        self.assertEqual(self.page.locator('#strataPreset').input_value(), '')  # "any running model" still offered
+        self.assertTrue(self.page.locator('#strataPreset').is_enabled())
+        self.assertEqual(self.errors, [])
+
+    def test_any_running_model_option_clears_the_preset(self):
+        self.page.evaluate("__backend.backend='strata';__backend.strata.preset='Office'")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("strataPreset").value === "Office"')
+        self.page.locator('#strataPreset').select_option('')
+        self.page.wait_for_function('__calls.some(c=>c.action==="backend" && c.preset==="")')
+        self.assertEqual(self.errors, [])
+
+    def test_llama_update_refreshes_the_runtime_form(self):
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('document.getElementById("runtimeExecutable").value === "C:/runtime/llama-server.exe"')
+        self.page.locator('[data-settings-target="updatesTitle"]').click()
+        self.page.wait_for_function('!document.getElementById("updateLlama").disabled')
+        self.page.locator('#updateLlama').click()
+        self.page.wait_for_function('document.getElementById("updatesStatus").textContent.includes("10%")')
+        self.page.evaluate("__runtime.executable='C:/runtime/b12648/llama-server.exe';__updates.llamacpp.installed={build:12648,commit:'f00'};"
+                           "__updateJob={kind:'llamacpp',state:'done',lines:['instalado'],result:{build:12648},error:null}")
+        # Otherwise the next "Salvar" would send the old executable back and silently undo the update.
+        self.page.wait_for_function('document.getElementById("runtimeExecutable").value === "C:/runtime/b12648/llama-server.exe"')
         self.assertEqual(self.errors, [])
 
     def test_update_card_shows_versions_and_runs_job_until_done(self):

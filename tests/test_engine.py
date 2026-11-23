@@ -312,6 +312,21 @@ class EngineTests(unittest.TestCase):
         start.assert_called_once()
         self.assertIn('state', self.engine.status_atualizacao())
 
+    def test_llama_settings_never_load_a_chat_model_while_strata_is_active(self):
+        with patch('tools.inference_backend.name', return_value='strata'), \
+             patch('tools.llamacpp_backend.factory.update_settings', return_value={}) as update, \
+             patch('tools.llamacpp_backend.factory.select_model') as select:
+            self.assertTrue(self.engine.salvar_configuracao_modelo({'embedding_model': 'C:/m/e.gguf', 'load': True})['ok'])
+            self.assertTrue(self.engine.selecionar_modelo('C:/m/chat.gguf')['ok'])
+        self.assertEqual(update.call_args_list[0].args[0], {'embedding_model': 'C:/m/e.gguf', 'load': False})
+        self.assertEqual(update.call_args_list[1].args[0], {'model': 'C:/m/chat.gguf', 'load': False})
+        select.assert_not_called()
+
+    def test_llama_settings_still_load_with_llamacpp_active(self):
+        with patch('tools.llamacpp_backend.factory.update_settings', return_value={}) as update:
+            self.engine.salvar_configuracao_modelo({'model': 'C:/m/chat.gguf', 'load': True})
+        self.assertEqual(update.call_args.args[0], {'model': 'C:/m/chat.gguf', 'load': True})
+
     def test_stop_closes_shared_resources(self):
         with patch('tools.mcp_client.close_all') as mcp, \
                 patch('tools.llamacpp_backend.factory.shutdown') as shutdown, \

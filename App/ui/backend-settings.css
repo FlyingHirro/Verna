@@ -15,7 +15,10 @@
 .runtime-card[data-backend="strata"] #runtimeModel,
 .runtime-card[data-backend="strata"] #runtimeLoadState,
 .runtime-card[data-backend="strata"] #runtimeLoadTab,
-.runtime-card[data-backend="strata"] #runtimeGenerationTab { display: none !important; }
+.runtime-card[data-backend="strata"] #runtimeGenerationTab,
+.runtime-card[data-backend="strata"] #saveRuntime,
+.runtime-card[data-backend="strata"] #unloadModel,
+.runtime-card[data-backend="strata"] #runtimeSaveHint { display: none !important; }
 
 .update-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1rem 1.5rem; align-items: center; padding: 1.15rem 0; border-top: 1px solid var(--border); }
 .update-info h3 { margin: 0; font-size: var(--text-md); font-weight: 600; }

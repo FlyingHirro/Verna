@@ -36,7 +36,8 @@
   async function loadPresets(selected) {
     preset.disabled = true;
     const result = await api().listar_presets_strata();
-    preset.replaceChildren();
+    // "" = no preset: use whatever model is already running in Strata, never start one.
+    preset.replaceChildren(Object.assign(document.createElement('option'), {value: '', textContent: 'Qualquer modelo já rodando no Strata'}));
     const rows = result?.presets || [];
     for (const row of rows) {
       const option = document.createElement('option');
@@ -48,8 +49,8 @@
     if (!result?.ok) presetHint.textContent = result?.error || 'Não consegui ler os presets do Strata.';
     else if (!rows.length) presetHint.textContent = 'Nenhum preset salvo. Termine a configuração no app Strata e clique em Atualizar lista.';
     else presetHint.textContent = presetDefaultHint;
-    if (selected && rows.some(row => row.name === selected)) preset.value = selected;
-    preset.disabled = !rows.length;
+    preset.value = selected && rows.some(row => row.name === selected) ? selected : '';
+    preset.disabled = false;
     return rows;
   }
 
@@ -60,11 +61,7 @@
       applyBackend(info.backend);
       state.textContent = describeState(info.strata);
       backend.disabled = false;
-      if (info.backend === 'strata') {
-        const rows = await loadPresets(info.strata.preset);
-        // First time on Strata with presets but none chosen yet: save the one shown.
-        if (!info.strata.preset && rows.length) await choose('strata', preset.value);
-      }
+      if (info.backend === 'strata') await loadPresets(info.strata.preset);
     } catch (error) {
       report(String(error?.message || error), true);
     }
@@ -86,21 +83,14 @@
       report(result.backend === 'strata'
         ? `Usando o Strata${result.preset ? ` com o preset ${result.preset}` : ''}. O llama.cpp foi descarregado.`
         : 'Usando o llama.cpp. Um Strata iniciado pela Verna foi parado.');
-      if (result.backend === 'strata' && presetName === undefined) {
-        const rows = await loadPresets(result.preset);
-        if (!result.preset && rows.length) {
-          busy = false;
-          await choose('strata', preset.value);
-          return;
-        }
-      }
+      if (result.backend === 'strata' && presetName === undefined) await loadPresets(result.preset);
     } catch (error) {
       applyBackend(previous);
       report(String(error?.message || error), true);
     } finally {
       busy = false;
       backend.disabled = false;
-      preset.disabled = !preset.options.length;
+      preset.disabled = false;
     }
   }
 
@@ -184,6 +174,9 @@
       setRunning(false);
     } else {
       updatesStatus(job.lines?.[job.lines.length - 1] || 'Atualização concluída.');
+      // The runtime form still holds the old llama-server path; reload it, or the next
+      // "Salvar" would send the old build back and silently undo the update.
+      if (String(job.kind || '').startsWith('llamacpp')) window.dispatchEvent(new Event('verna:settings'));
       await checkUpdates();
     }
   }

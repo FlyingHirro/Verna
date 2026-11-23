@@ -114,6 +114,23 @@ class LlamaCppUpdateTests(unittest.TestCase):
         save.assert_not_called()
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_failure_after_config_points_at_new_build_keeps_the_folder(self):
+        # update_settings can save the config and then fail closing the old runtime: the
+        # folder the config now names must survive, or no working llama.cpp is left.
+        latest = updates.llamacpp_latest(http_factory=github(releases(12638), b''))
+        folder = self.root / 'llamacpp-rocm-b12638'
+        saved = {}
+        def save_then_fail(changes):
+            saved.update(changes)
+            raise RuntimeError('could not stop the old server')
+        with patch('subprocess.run', side_effect=version_runner(lambda path: 12638)), \
+             patch('tools.llamacpp_backend.factory.update_settings', side_effect=save_then_fail), \
+             patch('tools.llamacpp_backend.factory.configuration', side_effect=lambda: {'executable': saved.get('executable')}):
+            with self.assertRaises(RuntimeError):
+                updates.llamacpp_install(latest, self.root, lambda line: None,
+                                         http_factory=github([], release_zip(12638)))
+        self.assertTrue((folder / 'llama-server.exe').is_file())
+
     def test_zip_with_parent_paths_is_refused(self):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, 'w') as archive:
