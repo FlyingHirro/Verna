@@ -41,11 +41,20 @@ from App.runtime_services import RuntimeServices
 
 
 from App.engine import VernaEngine
+from App import local_host
+
+# Shown in the desktop (Portuguese UI) while a `verna` terminal owns the model.
+CLI_OWNER_NOTICE = 'Um terminal da Verna está usando o modelo. Feche-o ou continue por lá.'
+HOST_RETRY_SECONDS = 3.0
 
 
 class Api(VernaEngine):
     def __init__(self):
         super().__init__()
+        # Loopback host for `verna` terminals; started in start_services.
+        self._local_host = local_host.LocalHost(self, 'desktop', local_host.REGISTRATION)
+        self._host_stop = threading.Event()
+        self._host_retry = None
         self._reminder_scheduler = ReminderScheduler(self._deliver_reminder)
         self._runtime_services = RuntimeServices(PASTA_PROJETO_VERNA)
         from App.mobile_server import MobileServer
@@ -162,6 +171,82 @@ class Api(VernaEngine):
     def set_window(self, window):
         self._window = window
 
+    # --- terminal host ------------------------------------------------------
+    def _cli_owner_notice(self):
+        """The notice while a terminal-owned engine holds the model, else None."""
+        return CLI_OWNER_NOTICE if local_host.live_cli_host(local_host.REGISTRATION) else None
+
+    def _start_local_host(self):
+        try:
+            self._local_host.start()
+            self._local_host.register()  # Refuses while a live terminal owner is registered.
+        except Exception as exc:
+            print(f'[cli host] not started: {type(exc).__name__}: {exc}')
+            return
+        self._host_stop.clear()
+        self._host_retry = threading.Thread(target=self._keep_host_registered, name='verna-host-registration',
+                                            daemon=True)
+        self._host_retry.start()
+
+    def _keep_host_registered(self):
+        """Takes the registration over once a terminal owner exits; never overwrites a live one."""
+        host = self._local_host
+        while not self._host_stop.wait(HOST_RETRY_SECONDS):
+            try:
+                saved = local_host.read_registration(host.path)
+                if not saved or saved.get('instance') != host.instance:
+                    host.register()
+            except Exception as exc:
+                print(f'[cli host] registration retry failed: {type(exc).__name__}')
+
+    def _stop_local_host(self):
+        stop = getattr(self, '_host_stop', None)
+        if stop is not None:
+            stop.set()
+        retry = getattr(self, '_host_retry', None)
+        if retry is not None:
+            retry.join(timeout=2)
+        host = getattr(self, '_local_host', None)
+        if host is not None:
+            host.stop()
+
+    def _run_desktop_task(self, conversation_id, text, attachments=None, deep=False, autonomous=False, routine_id=None,
+                          resume_id=None, ui_request_id=None, thinking=None, checkpoint_id=None, permission_level=None,
+                          channel=None, working_folder=None, origin='desktop'):
+        # Desktop turns (and routines) yield to a terminal owner; terminal turns hosted here never do.
+        if channel is None:
+            notice = self._cli_owner_notice()
+            if notice:
+                return notice
+        return super()._run_desktop_task(
+            conversation_id, text, attachments, deep, autonomous, routine_id=routine_id, resume_id=resume_id,
+            ui_request_id=ui_request_id, thinking=thinking, checkpoint_id=checkpoint_id,
+            permission_level=permission_level, channel=channel, working_folder=working_folder, origin=origin)
+
+    def selecionar_modelo(self, path):
+        notice = self._cli_owner_notice()
+        if notice:
+            return {'ok': False, 'error': notice}
+        return super().selecionar_modelo(path)
+
+    def salvar_configuracao_modelo(self, changes):
+        # Saving without loading is fine; loading would compete with the terminal for the GPU.
+        if isinstance(changes, dict) and changes.get('load', True) is not False:
+            notice = self._cli_owner_notice()
+            if notice and self._involves_model(changes):
+                return {'ok': False, 'error': notice}
+        return super().salvar_configuracao_modelo(changes)
+
+    @staticmethod
+    def _involves_model(changes):
+        if 'model' in changes:
+            return bool(changes['model'])
+        try:
+            from tools.llamacpp_backend import factory, settings
+            return bool(settings.chat_profile(factory.configuration()).get('model'))
+        except Exception:
+            return True  # Unknown: assume it would load.
+
     def start_services(self):
         from tools import desktop_control
         # Ctrl+Alt+Esc: stop desktop input and cancel whatever task is driving it.
@@ -176,8 +261,13 @@ class Api(VernaEngine):
                 self._handsfree.configure(saved.get('wake_word'), saved.get('hotkey'))
         except Exception as exc:
             print(f'[voice] hands-free not started: {type(exc).__name__}: {exc}')
+        self._start_local_host()
 
     def stop_services(self):
+        try:  # First: terminals are told the host is closing before anything else stops.
+            self._stop_local_host()
+        except Exception as exc:
+            print(f'[cli host] stop failed: {type(exc).__name__}')
         try:
             self._handsfree.close()
             self._speaker.stop()

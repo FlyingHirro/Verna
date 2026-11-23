@@ -51,5 +51,7 @@ def recover():
             interrupted.append({'task_id': task['id'], 'conversation_id': task.get('conversation_id'),
                                 'recoverable': bool(task.get('objective') and chats.conversa_existe(task.get('conversation_id', 0)))})
     store.interrupt_stale(skip_live_owners=True)
-    actions = action_log.recover_interrupted()
+    # A terminal-owned engine is running actions right now: they are not interrupted.
+    from App import local_host
+    actions = [] if local_host.live_cli_host(local_host.REGISTRATION) else action_log.recover_interrupted()
     return {'operations': interrupted[:100], 'unconfirmed_actions': actions}
