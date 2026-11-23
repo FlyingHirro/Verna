@@ -411,6 +411,53 @@ class LocalHostTests(unittest.TestCase):
             self.assertIs(self.answers.get(timeout=5), False)
             self.assertLess(time.monotonic() - started, 4)
 
+    def test_idle_client_cancel_does_not_cancel_shared_conversation(self):
+        self.release.clear()
+        self.addCleanup(self.release.set)
+        cid = chats.criar_conversa('shared')
+        a = self.session(conversation_id=cid)
+        b = self.session(conversation_id=cid)
+        self.stream(a['client_id'])
+        self.stream(b['client_id'])
+        self.assertEqual(self.message(a['client_id']).status_code, 202)
+        response = self.http('POST', '/v1/cancel', {'client_id': b['client_id']})
+        self.assertEqual((response.status_code, response.json()['ok']), (200, False))
+        self.engine.cancelar_modo_autonomo.assert_not_called()
+        self.assertTrue(self.http('POST', '/v1/cancel', {'client_id': a['client_id']}).json()['ok'])
+        self.engine.cancelar_modo_autonomo.assert_called_once_with(cid)
+
+    def test_conversation_is_created_outside_the_host_lock(self):
+        held = []
+        original = chats.criar_conversa
+
+        def create(*args, **kwargs):
+            held.append(self.host.condition._is_owned())
+            return original(*args, **kwargs)
+
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        with patch.object(chats, 'criar_conversa', side_effect=create):
+            self.assertEqual(self.message(client['client_id']).status_code, 202)
+        stream.next('finished')
+        self.assertEqual(held, [False])
+
+    def test_engine_refusals_reach_clients_in_english(self):
+        client = self.session()
+        self.engine.selecionar_modelo.return_value = {'ok': False, 'error': 'Aguarde a geração terminar.'}
+        response = self.http('POST', '/v1/model', {'path': 'C:/models/known.gguf'})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['error'], 'Wait for the current answer to finish.')
+        self.engine.descarregar_modelo.return_value = {'ok': False, 'error': 'Falha estranha no llama.cpp'}
+        error = self.http('POST', '/v1/model', {'unload': True}).json()['error']
+        self.assertEqual(error, 'Could not change the model. Check the Verna app for details.')
+        cases = [('Aguarde a resposta terminar para desativar a skill.', 'Wait for the answer to finish before changing skills.'),
+                 ('A skill review não está ativa.', 'That skill is not active.'),
+                 ('Erro desconhecido', 'Could not change the skill. Check the Verna app for details.')]
+        for engine_error, expected in cases:
+            self.engine.alternar_skill.return_value = {'ok': False, 'active': [], 'error': engine_error}
+            response = self.http('POST', '/v1/skill', {'client_id': client['client_id'], 'name': 'review', 'active': False})
+            self.assertEqual((response.status_code, response.json()['error']), (409, expected))
+
     def test_confirm_timeout_raises_operation_stopped(self):
         from tools import execution_control
         client = self.session()

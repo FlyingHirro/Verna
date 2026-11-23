@@ -480,7 +480,10 @@ class LocalHost:
                 raise ValueError('Name a skill.')
             active = _bool(data, 'active')
             result = self.engine.alternar_skill(self.ensure_conversation(client), data['name'], active)
-            return (200 if result.get('ok') else 409), result
+            if not result.get('ok'):
+                return 409, {'ok': False, 'active': result.get('active'),
+                             'error': _english_error(result.get('error'), 'Could not change the skill.')}
+            return 200, result
         if method == 'GET' and path == '/v1/conversations':
             folder = arg('folder')
             if not folder or not os.path.isabs(folder):
@@ -535,12 +538,20 @@ class LocalHost:
         return {'client_id': client.id, 'conversation_id': cid, 'folder': folder,
                 'project': {'id': project['id'], 'name': project.get('name', '')} if project else None}
 
-    def cancel_client(self, client):
-        """Decline the client's pending approval/menu and cancel its conversation's task."""
-        client.channel.decline_all()
-        if client.conversation_id is None:
-            return False
-        return bool(self.engine.cancelar_modo_autonomo(client.conversation_id))
+    def cancel_client(self, client, request_id=None):
+        """Decline the client's pending approval/menu; cancel the engine task only if this client runs one.
+
+        The engine cancels by conversation, so an idle client sharing a conversation
+        must never reach it (that would stop another client's or the desktop's turn).
+        The decision is taken under the lock; the engine call happens outside it so
+        engine events published meanwhile cannot deadlock against the host lock.
+        """
+        with self.condition:
+            client.channel.decline_all()
+            if client.running is None or (request_id is not None and client.running != request_id)                     or client.conversation_id is None:
+                return False
+            conversation_id = client.conversation_id
+        return bool(self.engine.cancelar_modo_autonomo(conversation_id))
 
     def _watch_request(self, client, request_id):
         """A turn whose client went away is cancelled so it never holds the shared queue."""
@@ -549,7 +560,7 @@ class LocalHost:
                 if client.running != request_id or self.closing:
                     return
             if client.gone():
-                self.cancel_client(client)
+                self.cancel_client(client, request_id)
                 return
             time.sleep(min(0.25, max(0.02, DISCONNECT_GRACE / 4)))
 
@@ -557,13 +568,16 @@ class LocalHost:
         with self.condition:
             if client.conversation_id is not None:
                 return client.conversation_id
-            cid = chats.criar_conversa()
-            cli_sessions.bind(cid, client.folder)
-            project = cli_sessions.enclosing_project(client.folder)
-            if project:
-                store.assign(cid, project['id'])
-            client.conversation_id = cid
-            return cid
+        # SQLite work stays outside the host-wide lock; event delivery keeps flowing.
+        cid = chats.criar_conversa()
+        cli_sessions.bind(cid, client.folder)
+        project = cli_sessions.enclosing_project(client.folder)
+        if project:
+            store.assign(cid, project['id'])
+        with self.condition:
+            if client.conversation_id is None:
+                client.conversation_id = cid
+            return client.conversation_id
 
     def send(self, data):
         client = self.client(data.get('client_id'))
@@ -626,7 +640,7 @@ class LocalHost:
             result = self.engine.selecionar_modelo(path)
             event = {'path': path, 'unloaded': False}
         if not result.get('ok'):
-            return 409, {**result, 'error': 'Could not change the model: ' + str(result.get('error', 'unknown error'))}
+            return 409, {'ok': False, 'error': _english_error(result.get('error'), 'Could not change the model.')}
         self.broadcast('model', event)
         return 200, result
 
@@ -655,6 +669,22 @@ class LocalHost:
                     cli_sessions.bind(cid, client.folder)
                 client.conversation_id = cid
         return 200, {'conversation_id': client.conversation_id}
+
+
+_ENGINE_REFUSALS = (
+    ('Aguarde a geração terminar', 'Wait for the current answer to finish.'),
+    ('Aguarde a resposta terminar', 'Wait for the answer to finish before changing skills.'),
+    ('não está ativa', 'That skill is not active.'),
+)
+
+
+def _english_error(text, fallback):
+    """Known engine refusals in English; anything else (Portuguese engine text) becomes a generic message."""
+    text = str(text or '')
+    for marker, message in _ENGINE_REFUSALS:
+        if marker in text:
+            return message
+    return fallback + ' Check the Verna app for details.'
 
 
 def _peer_closed(sock):
