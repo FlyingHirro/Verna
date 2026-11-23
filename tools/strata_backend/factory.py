@@ -53,7 +53,14 @@ class StrataManagedClient:
         options = dict(kwargs.get('options') or {})
         options['num_ctx'] = runtime['context']  # Strata's preset owns the context size.
         options.pop('draft_num_predict', None)    # ...and its drafter.
-        return {**kwargs, 'model': runtime['server_alias'], 'options': options}
+        request = {**kwargs, 'model': runtime['server_alias'], 'options': options}
+        # The caller chose `think` from metadata, which is a guess until the first connection:
+        # a value this model does not accept falls back to the model's own default.
+        think, values = request.get('think'), runtime['thinking_values']
+        accepted = think in values or (think is True and 'medium' in values)
+        if think is not None and not accepted:
+            request['think'] = runtime['thinking_default']
+        return request
 
     def _call(self, kwargs):
         for attempt in (1, 2):
@@ -143,7 +150,9 @@ def runtime_settings():
 
 
 def busy():
-    return any(not client.cancelled.is_set() and client.active is not None for client in list(_clients))
+    """A reply is being generated, or a first message is still finding/starting Strata."""
+    return _lifecycle.connecting() or any(
+        not client.cancelled.is_set() and client.active is not None for client in list(_clients))
 
 
 def unload_model():

@@ -44,20 +44,40 @@ class _Unauthorized(Exception):
     pass
 
 
+class _Stopped(StrataError):
+    pass
+
+
 class Lifecycle:
+    """Lock discipline: `_lock` guards state for a moment and is never held across I/O, so
+    status reads never wait for a start; `_connect_lock` serialises the (slow) connecting."""
+
     def __init__(self, config_reader=None, http_factory=None, sleep=time.sleep):
         if config_reader is None:
             from tools.inference_backend import load_config as config_reader
         self._config_reader = config_reader
         self._http_factory = http_factory or (lambda: httpx.Client(timeout=httpx.Timeout(10, connect=2)))
         self._sleep = sleep
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
+        self._connect_lock = threading.Lock()
+        self._connecting = threading.Event()
         self._connection = None
-        self._started = None  # preset name Verna launched, kept across invalidate() so exit can stop it
+        self._started = None   # preset Verna launched; kept across invalidate() so exit can stop it
+        self._starting = None  # preset whose launch is under way (exit mid-start must stop it too)
+        self._epoch = 0        # bumped by stop_if_ours(): a connect in progress gives up
         self._state = {'state': 'stopped', 'error': None}
 
     def _settings(self):
         return self._config_reader()['strata']
+
+    def _set_state(self, state, error=None):
+        with self._lock:
+            self._state = {'state': state, 'error': error}
+
+    def _guard(self, check, epoch):
+        check()
+        if self._epoch != epoch:
+            raise _Stopped('O Strata foi parado antes de ficar pronto.')
 
     # --- discovery ------------------------------------------------------------
 
@@ -75,23 +95,21 @@ class Lifecycle:
             props.raise_for_status()
             return descriptor(url, props.json(), listing)
 
-    def _ready(self, url, key, preset, settings, check, deadline, waiting=None):
+    def _ready(self, url, key, key_preset, settings, check, deadline, epoch):
         """Probe until the server answers; re-read the key once if it is refused."""
         reread = False
         while True:
-            check()
+            self._guard(check, epoch)
             try:
                 return self._probe(url, key), key
             except _Unauthorized:
-                fresh = None if reread or settings['url'] else cli.show_key(preset, settings['cli'])
+                fresh = None if reread or settings['url'] else cli.show_key(key_preset, settings['cli'], check=check)
                 reread = True
                 if not fresh or fresh == key:
                     raise StrataError(WRONG_KEY)
                 key = fresh
                 continue
             except (httpx.HTTPError, ValueError, KeyError):
-                if waiting is not None and not waiting.is_alive() and waiting.error:
-                    raise waiting.error
                 if time.monotonic() > deadline:
                     raise StrataError('O Strata não ficou pronto a tempo.')
             self._sleep(1)
@@ -106,34 +124,64 @@ class Lifecycle:
         with self._lock:
             if self._connection is not None:
                 return self._connection
-            settings = self._settings()
-            preset = settings['preset']
-            deadline = time.monotonic() + start_timeout
+        with self._connect_lock:
+            with self._lock:
+                if self._connection is not None:
+                    return self._connection
+                epoch = self._epoch
+            self._connecting.set()
             try:
-                if settings['url']:
-                    url = _loopback(_base_url(settings['url']))
-                    runtime, key = self._ready(url, settings['api_key'], None, settings, check, time.monotonic() + 10)
-                    return self._remember(url, key, runtime, False)
-                row = self._pick(cli.running(settings['cli']), preset)
-                if row is not None:
-                    url = _loopback(_base_url(row['url']))
-                    self._state = {'state': 'starting', 'error': None}
-                    runtime, key = self._ready(url, cli.show_key(preset, settings['cli']), preset, settings, check, deadline)
-                    return self._remember(url, key, runtime, False)
-                if not preset:
-                    raise StrataError(NOT_RUNNING)
-                return self._launch(preset, settings, check, deadline, start_timeout)
-            except StrataError as exc:
-                self._state = {'state': 'error', 'error': str(exc)}
+                return self._connect(check, start_timeout, epoch)
+            except _Stopped:
+                self._set_state('stopped')
                 raise
+            except StrataError as exc:
+                self._set_state('error', str(exc))
+                raise
+            finally:
+                self._connecting.clear()
 
-    def _launch(self, preset, settings, check, deadline, start_timeout):
-        self._state = {'state': 'starting', 'error': None}
+    def _connect(self, check, start_timeout, epoch):
+        settings = self._settings()
+        preset = settings['preset']
+        deadline = time.monotonic() + start_timeout
+        if settings['url']:
+            url = _loopback(_base_url(settings['url']))
+            runtime, key = self._ready(url, settings['api_key'], None, settings, check, time.monotonic() + 10, epoch)
+            return self._remember(url, key, runtime, False, epoch)
+        rows = cli.running(settings['cli'], check=check)
+        row = self._pick(rows, preset)
+        if row is not None:
+            url = _loopback(_base_url(row['url']))
+            self._set_state('starting')
+            key_preset = preset or row.get('name')  # the key of the instance actually picked
+            runtime, key = self._ready(url, cli.show_key(key_preset, settings['cli'], check=check), key_preset,
+                                       settings, check, deadline, epoch)
+            return self._remember(url, key, runtime, False, epoch)
+        if not preset:
+            raise StrataError(NOT_RUNNING)
+        others = [r.get('name') for r in rows if r.get('state') in ('ready', 'starting')]
+        if others:
+            # Starting the preset beside another model would put two models on one GPU.
+            raise StrataError(f'O Strata já está rodando {", ".join(others)}. Pare esse modelo no Strata '
+                              'ou escolha o preset dele nas Configurações.')
+        return self._launch(preset, settings, check, deadline, start_timeout, epoch)
+
+    def _launch(self, preset, settings, check, deadline, start_timeout, epoch):
+        with self._lock:
+            self._state = {'state': 'starting', 'error': None}
+            self._starting = preset
         launch = _Launch(preset, settings['cli'], start_timeout, on_started=self._mark_started)
         launch.start()
-        while launch.is_alive():
-            check()  # Cancelling stops the wait; a launch already under way finishes and is stopped on exit.
-            launch.join(1)
+        try:
+            while launch.is_alive():
+                self._guard(check, epoch)  # Cancelling stops the wait; the launch finishes and is stopped on exit.
+                launch.join(.5)
+        finally:
+            if not launch.is_alive():
+                with self._lock:
+                    if self._starting == preset:
+                        self._starting = None
         if launch.error:
             raise launch.error
         result = launch.result or {}
@@ -143,24 +191,33 @@ class Lifecycle:
         url = _loopback(next((u for u in urls if urlsplit(u).hostname in LOOPBACK), None) or
                         (urls[0] if urls else 'http://127.0.0.1:8080'))
         ours = not result.get('reused')
-        runtime, key = self._ready(url, cli.show_key(preset, settings['cli']), preset, settings, check, deadline)
-        return self._remember(url, key, runtime, ours)
+        runtime, key = self._ready(url, cli.show_key(preset, settings['cli'], check=check), preset,
+                                   settings, check, deadline, epoch)
+        return self._remember(url, key, runtime, ours, epoch)
 
     def _mark_started(self, preset):
-        # Called from the launch thread while connection() may hold _lock waiting for it:
-        # taking the lock here would deadlock. A single attribute store is atomic.
-        self._started = preset
+        # Called from the launch thread; _lock is never held across I/O, so this cannot deadlock.
+        with self._lock:
+            self._started = preset
+            if self._starting == preset:
+                self._starting = None
 
-    def _remember(self, url, key, runtime, ours):
-        self._connection = {'url': url, 'api_key': key, 'runtime': runtime, 'started_by_verna': ours}
-        self._state = {'state': 'ready', 'error': None}
-        return self._connection
+    def _remember(self, url, key, runtime, ours, epoch):
+        with self._lock:
+            if self._epoch != epoch:
+                raise _Stopped('O Strata foi parado antes de ficar pronto.')
+            self._connection = {'url': url, 'api_key': key, 'runtime': runtime, 'started_by_verna': ours}
+            self._state = {'state': 'ready', 'error': None}
+            return self._connection
 
     # --- control --------------------------------------------------------------
 
     def current(self):
         with self._lock:
             return self._connection
+
+    def connecting(self):
+        return self._connecting.is_set()
 
     def invalidate(self):
         with self._lock:
@@ -169,12 +226,21 @@ class Lifecycle:
                 self._state = {'state': 'stopped', 'error': None}
 
     def stop_if_ours(self):
+        """Stop the instance Verna started (or is starting). Ownership is kept if the stop fails."""
         with self._lock:
-            preset, self._started = self._started, None
+            self._epoch += 1
+            preset = self._started or self._starting
             self._connection = None
-            self._state = {'state': 'stopped', 'error': None}
-        if preset:
-            cli.run_json(['launch', '--stop', '--preset', preset], 120, self._settings()['cli'])
+            if self._state['state'] in ('ready', 'starting'):
+                self._state = {'state': 'stopped', 'error': None}
+        if not preset:
+            return
+        cli.stop(preset, self._settings()['cli'])
+        with self._lock:
+            if self._started == preset:
+                self._started = None
+            if self._starting == preset:
+                self._starting = None
 
     def state(self):
         with self._lock:

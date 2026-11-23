@@ -1,6 +1,7 @@
 """Strata preset lifecycle and backend factory; CLI and HTTP are mocked."""
 import json
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -90,21 +91,97 @@ class LifecycleTests(unittest.TestCase):
     def test_stop_if_ours_leaves_foreign_instance(self):
         rows = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
         with patch.object(cli, 'running', return_value=rows), patch.object(cli, 'show_key', return_value=None), \
-             patch.object(cli, 'run_json') as run:
+             patch.object(cli, 'run_json') as run, patch.object(cli, 'stop') as stop:
             life = self.make(FakeServer(), config(preset='Office'))
             life.connection()
             life.stop_if_ours()
         run.assert_not_called()
+        stop.assert_not_called()
 
     def test_stop_if_ours_stops_instance_we_started(self):
         launched = {'ok': True, 'urls': ['http://127.0.0.1:8090'], 'reused': False}
         with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value=None), \
-             patch.object(cli, 'run_json', return_value=launched) as run:
+             patch.object(cli, 'run_json', return_value=launched), patch.object(cli, 'stop') as stop:
             life = self.make(FakeServer(), config(preset='Office'))
             life.connection()
             life.stop_if_ours()
-        self.assertEqual(run.call_args[0][0], ['launch', '--stop', '--preset', 'Office'])
+        stop.assert_called_once_with('Office', None)
         self.assertEqual(life.state()['state'], 'stopped')
+        self.assertFalse(life.state()['started_by_verna'])
+
+    def test_failed_stop_keeps_ownership_for_a_retry(self):
+        launched = {'ok': True, 'urls': ['http://127.0.0.1:8090'], 'reused': False}
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json', return_value=launched), \
+             patch.object(cli, 'stop', side_effect=[StrataError('Could not stop office: busy.'), None]) as stop:
+            life = self.make(FakeServer(), config(preset='Office'))
+            life.connection()
+            with self.assertRaises(StrataError):
+                life.stop_if_ours()
+            self.assertTrue(life.state()['started_by_verna'])
+            life.stop_if_ours()
+        self.assertEqual(stop.call_count, 2)
+        self.assertFalse(life.state()['started_by_verna'])
+
+    def test_other_instance_running_refuses_to_start_a_second_model(self):
+        rows = [{'name': 'big-model', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        with patch.object(cli, 'running', return_value=rows), patch.object(cli, 'run_json') as run:
+            with self.assertRaises(StrataError) as caught:
+                self.make(FakeServer(), config(preset='Office')).connection()
+        run.assert_not_called()
+        self.assertIn('big-model', str(caught.exception))
+
+    def test_state_is_readable_while_starting(self):
+        release = threading.Event()
+        def slow_launch(args, timeout, configured=None):
+            release.wait(10)
+            return {'ok': True, 'urls': ['http://127.0.0.1:8090'], 'reused': False}
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json', side_effect=slow_launch):
+            life = self.make(FakeServer(), config(preset='Office'))
+            worker = threading.Thread(target=life.connection, daemon=True)
+            worker.start()
+            seen, started = None, time.monotonic()
+            while time.monotonic() - started < 3:
+                before = time.monotonic()
+                seen = life.state()['state']
+                self.assertLess(time.monotonic() - before, .5)  # never blocked by the start
+                if seen == 'starting':
+                    break
+                time.sleep(.05)
+            self.assertEqual(seen, 'starting')
+            self.assertFalse(life.current())
+            release.set()
+            worker.join(5)
+        self.assertEqual(life.state()['state'], 'ready')
+
+    def test_exit_during_start_stops_the_starting_preset(self):
+        release = threading.Event()
+        def slow_launch(args, timeout, configured=None):
+            release.wait(10)
+            return {'ok': True, 'urls': ['http://127.0.0.1:8090'], 'reused': False}
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json', side_effect=slow_launch), patch.object(cli, 'stop') as stop:
+            life = self.make(FakeServer(up=False), config(preset='Office'))
+            worker = threading.Thread(target=lambda: self.assertRaises(Exception, life.connection), daemon=True)
+            worker.start()
+            for _ in range(60):
+                if life.state()['state'] == 'starting':
+                    break
+                time.sleep(.05)
+            life.stop_if_ours()
+            release.set()
+            worker.join(5)
+        stop.assert_called_once_with('Office', None)
+
+    def test_cancel_is_passed_to_cli_calls(self):
+        rows = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        check = lambda: None
+        with patch.object(cli, 'running', return_value=rows) as running, \
+             patch.object(cli, 'show_key', return_value=None) as show:
+            self.make(FakeServer(), config(preset='Office')).connection(check=check)
+        self.assertIs(running.call_args.kwargs.get('check'), check)
+        self.assertIs(show.call_args.kwargs.get('check'), check)
 
     def test_cancel_during_start_stops_waiting(self):
         server = FakeServer(up=False)
@@ -199,7 +276,7 @@ class CliErrorShapeTests(unittest.TestCase):
     def test_structured_error_uses_its_message(self):
         import subprocess
         result = subprocess.CompletedProcess([], 1, '{"ok": false, "error": {"code": "x", "message": "No preset named Foo"}}', '')
-        with patch.object(cli, 'locate', return_value='strata.cmd'), patch('subprocess.run', return_value=result):
+        with patch.object(cli, 'command', return_value=(['strata'], {})), patch.object(cli, '_execute', return_value=result):
             with self.assertRaises(StrataError) as caught:
                 cli.run_json(['launch'], 5)
         self.assertEqual(str(caught.exception), 'No preset named Foo')
@@ -212,9 +289,9 @@ if __name__ == '__main__':
 class ManagedClientTests(unittest.TestCase):
     ROWS = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
 
-    def run_chat(self, chat_handler, keys):
+    def run_chat(self, chat_handler, keys, think=None, server=None):
         from tools.strata_backend import factory
-        server = FakeServer()
+        server = server or FakeServer()
         posted = []
         def handler(request):
             if request.url.path == '/v1/chat/completions':
@@ -232,7 +309,8 @@ class ManagedClientTests(unittest.TestCase):
              patch.object(factory.StrataClient, '__init__', init):
             client = factory.StrataManagedClient(life, timeout=5)
             result = client.chat(model='verna', messages=[{'role': 'user', 'content': 'oi'}],
-                                 options={'num_ctx': 32768, 'draft_num_predict': 3, 'num_predict': 100})
+                                 options={'num_ctx': 32768, 'draft_num_predict': 3, 'num_predict': 100},
+                                 **({} if think is None else {'think': think}))
         return result, posted
 
     def test_chat_uses_preset_context_and_server_alias(self):
@@ -250,3 +328,27 @@ class ManagedClientTests(unittest.TestCase):
         result, posted = self.run_chat(chat, ['old', 'new'])
         self.assertEqual(result.message.content, 'ok')
         self.assertEqual([auth for _, auth in posted], ['Bearer old', 'Bearer new'])
+
+
+class ThinkingAndBusyTests(unittest.TestCase):
+    def test_think_is_clamped_to_what_the_model_accepts(self):
+        # Before the first connection metadata guesses [False, True]; a preset without thinking must still answer.
+        server = FakeServer()
+        plain = {**PROPS, 'chat_template': '{{ messages }}'}
+        original = server.handler
+        server.handler = lambda request: httpx.Response(200, json=plain) if request.url.path == '/props' else original(request)
+        ok = lambda n: httpx.Response(200, json={'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]})
+        result, posted = ManagedClientTests.run_chat(ManagedClientTests(), ok, [None], think=True, server=server)
+        self.assertEqual(result.message.content, 'ok')
+        self.assertNotIn('chat_template_kwargs', posted[0][0])
+
+    def test_busy_while_a_client_is_connecting(self):
+        from tools.strata_backend import factory
+        life = lifecycle.Lifecycle(config_reader=config('Office'))
+        with patch.object(factory, '_lifecycle', life):
+            self.assertFalse(factory.busy())
+            life._connecting.set()
+            try:
+                self.assertTrue(factory.busy())
+            finally:
+                life._connecting.clear()
