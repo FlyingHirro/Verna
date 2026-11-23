@@ -807,7 +807,7 @@ class LocalHostTests(unittest.TestCase):
         self.assertIn('+TWO', files[small]['diff'])
         lines = files[big]['diff'].split('\n')
         self.assertEqual(len(lines), 201)
-        self.assertRegex(lines[-1], r'^… \d+ more lines$')
+        self.assertEqual(lines[-1], '… more lines')
 
     def test_changes_binary_or_unavailable_has_no_diff(self):
         cid, task_id, client = self.changed_conversation()
@@ -838,6 +838,36 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 409)
         self.assertEqual(self.http('POST', '/v1/undo', {'client_id': client, 'task_id': task_id,
                                                         'paths': []}).status_code, 400)
+
+    def test_changes_oversized_file_has_no_diff_and_is_not_read_whole(self):
+        cid, task_id, client = self.changed_conversation()
+        small = self.seed_change(cid, task_id, self.folder / 'a.txt', b'one\n', b'two\n')
+        large = self.seed_change(cid, task_id, self.folder / 'l.txt', b'one\n', b'x' * 100)
+        with patch.object(local_host, 'DIFF_BYTES', 50), patch.object(Path, 'read_bytes') as whole:
+            files = {f['path']: f for f in self.http('GET', '/v1/changes', params={'client_id': client})
+                     .json()['tasks'][0]['files']}
+        whole.assert_not_called()
+        self.assertIsNone(files[large]['diff'])
+        self.assertIn('+two', files[small]['diff'])
+
+    def test_undo_refusals_are_english_and_restore_nothing(self):
+        cid, task_id, client = self.changed_conversation()
+        path = self.seed_change(cid, task_id, self.folder / 'a.txt', b'old', b'new')
+        other = chats.criar_conversa('b')
+        foreign = store.save('task', {'conversation_id': other, 'objective': 'x', 'started': time.time(),
+                                      'status': 'completed'})['id']
+        response = self.http('POST', '/v1/undo', {'client_id': client, 'task_id': foreign, 'paths': [path]})
+        self.assertEqual((response.status_code, response.json()['error']),
+                         (409, 'That task was not found in this conversation.'))
+        response = self.http('POST', '/v1/undo', {'client_id': client, 'task_id': task_id,
+                                                  'paths': [os.path.normcase(str(self.folder / 'other.txt'))]})
+        self.assertEqual((response.status_code, response.json()['error']),
+                         (409, 'The selection includes a file that does not belong to the task.'))
+        self.assertEqual((self.folder / 'a.txt').read_bytes(), b'new')
+        fresh = self.session()['client_id']
+        response = self.http('POST', '/v1/undo', {'client_id': fresh, 'task_id': task_id, 'paths': [path]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'There is nothing to undo in this conversation yet.')
 
     def test_undo_refused_while_running(self):
         cid, task_id, client = self.changed_conversation()
