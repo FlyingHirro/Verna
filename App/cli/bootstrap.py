@@ -7,6 +7,8 @@ from App.local_host import REGISTRATION, LocalHost, read_registration
 
 MAX_TRIES = 3
 RETRY_DELAY = 0.3
+WAIT_BOUND = 45.0   # Seconds to wait for a closing or unresponsive owner to go away.
+WAIT_DELAY = 0.5
 
 
 class RetryDiscovery(RuntimeError):
@@ -84,24 +86,44 @@ def _attach(registration):
     return client, health.get('owner') or record.get('owner')
 
 
-def connect(folder: str, *, registration: Path = REGISTRATION, start_owned=start_owned_host) -> Connection:
+def connect(folder: str, *, registration: Path = REGISTRATION, start_owned=start_owned_host,
+            on_wait=None) -> Connection:
     """Attach to the live registered host, or start one in this process and attach to it.
 
     ``folder`` is only kept on the Connection; the caller opens the session (and must
-    open ``client.events()`` straight after, see HostClient).
+    open ``client.events()`` straight after, see HostClient). While a registered owner is
+    closing (or its host does not answer) this waits, up to WAIT_BOUND seconds, for the
+    registration to go away, calling ``on_wait()`` once, then takes over or attaches.
     """
-    for attempt in range(MAX_TRIES):
-        found = _attach(registration)
-        if found:
-            client, owner = found
-            return Connection(client, owner, None, folder)
-        try:
-            engine, host = start_owned(registration)
-        except RetryDiscovery:
-            if attempt + 1 < MAX_TRIES:
-                time.sleep(RETRY_DELAY * (attempt + 1))
-            continue
-        client = HostClient(f'http://127.0.0.1:{host.port}', host.token)
-        return Connection(client, 'cli', (engine, host), folder)
+    deadline = time.monotonic() + WAIT_BOUND
+    races = 0
+    waited = False
+    while True:
+        record = read_registration(registration)
+        if record is None:
+            try:
+                engine, host = start_owned(registration)
+            except RetryDiscovery:
+                races += 1
+                if races >= MAX_TRIES and read_registration(registration) is None:
+                    break
+                time.sleep(RETRY_DELAY * races)
+                continue
+            client = HostClient(f'http://127.0.0.1:{host.port}', host.token)
+            return Connection(client, 'cli', (engine, host), folder)
+        if not record.get('closing'):
+            found = _attach(registration)
+            if found:
+                client, owner = found
+                return Connection(client, owner, None, folder)
+        if not waited and on_wait is not None:
+            waited = True
+            try:
+                on_wait()
+            except Exception:
+                pass
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(WAIT_DELAY)
     raise HostLost('Could not reach the running Verna engine, and could not start one. '
                    'Close Verna and try again.')

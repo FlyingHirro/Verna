@@ -238,6 +238,15 @@ class LocalHostTests(unittest.TestCase):
         self.assertFalse(other.register())
         self.assertEqual(read_registration(self.registration)['instance'], self.host.instance)
 
+    def test_stop_marks_registration_closing_before_unregister(self):
+        self.assertTrue(self.host.register())
+        self.host.stop(unregister=False)
+        saved = json.loads(self.registration.read_text(encoding='utf-8'))
+        self.assertIs(saved.get('closing'), True)
+        self.assertEqual(saved['instance'], self.host.instance)
+        self.host.unregister()
+        self.assertFalse(self.registration.exists())
+
     def test_stop_removes_only_own_registration(self):
         self.assertTrue(self.host.register())
         self.host.stop()

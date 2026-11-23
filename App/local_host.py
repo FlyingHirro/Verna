@@ -253,6 +253,7 @@ class LocalHost:
             if unregister:
                 self.unregister()
             return
+        self._mark_registration_closing()
         with self.condition:
             self.closing = True
             for client in self.clients.values():
@@ -273,6 +274,27 @@ class LocalHost:
         _live_instances.discard(self.instance)
         if unregister:
             self.unregister()
+
+    def _mark_registration_closing(self):
+        """Flag this host's registration ``"closing": true`` (atomic rewrite) so terminals wait, not attach."""
+        with _registration_lock:
+            saved = _load(self.path)
+            if not saved or saved.get('instance') != self.instance:
+                return
+            saved['closing'] = True
+            temp = self.path.with_name(f'{self.path.name}.{os.getpid()}.{self.instance}.closing.tmp')
+            try:
+                temp.write_text(json.dumps(saved), encoding='utf-8')
+                for attempt in range(20):
+                    try:
+                        os.replace(temp, self.path)
+                        return
+                    except PermissionError:
+                        time.sleep(0.05)
+            except OSError:
+                pass
+            finally:
+                temp.unlink(missing_ok=True)
 
     def unregister(self):
         """Remove the registration file if it is still this host's."""

@@ -402,6 +402,25 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(client.confirms, [("k1", "conversation")])
         self.assertEqual(client.menus, [("m1", "b")])
 
+    def test_closed_before_prompt_opens_expires_it(self):
+        def script(client, rid):
+            client.push("confirm_closed", id="k1")
+            client.push("confirm", id="k1", name="run_command", args={"command": "dir"},
+                        conversation_id=41, task_id="t1")
+            client.push("finished", request_id="r1", status="cancelled", result="")
+
+        client = FakeClient(script)
+        session = self.session(client)
+        expired = []
+        session.on_expired = expired.append
+
+        def confirm(data):
+            raise AssertionError("an expired prompt must not open")
+
+        result, _ = self.turn(session, on_confirm=confirm)
+        self.assertEqual(client.confirms, [("k1", "no")])
+        self.assertEqual(expired, ["k1"])
+
     def test_session_reports_expired_open_prompt(self):
         def script(client, rid):
             client.push("confirm", id="k1", name="run_command", args={"command": "dir"},
