@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="motion.css" />
   <link rel="stylesheet" href="appearance.css" />
   <link rel="stylesheet" href="runtime-settings.css" />
+  <link rel="stylesheet" href="backend-settings.css" />
   <link rel="stylesheet" href="mcp-settings.css" />
   <link rel="stylesheet" href="refinement.css" />
   <link rel="stylesheet" href="toolkit-menu.css" />
@@ -187,6 +188,7 @@
           <p class="page-intro">Meu cérebro, minha cara e o que eu posso fazer sem perguntar. A aparência muda na hora; os ajustes do modelo valem quando você salva.</p>
           <nav class="settings-jumps" aria-label="Seções das configurações">
             <button type="button" data-settings-target="modelsTitle">Modelo</button>
+            <button type="button" data-settings-target="updatesTitle">Atualizações</button>
             <button type="button" data-settings-target="timeoutsTitle">Prazos</button>
             <button type="button" data-settings-target="mcpTitle">MCP</button>
             <button type="button" data-settings-target="permissionsTitle">Permissões</button>
@@ -196,6 +198,14 @@
           </nav>
           <section class="settings-card runtime-card" aria-labelledby="modelsTitle">
             <header><div><h2 id="modelsTitle">Modelo e inferência</h2><p id="runtimeModel">Carregando configurações…</p></div><span id="runtimeLoadState" class="runtime-state">Local</span></header>
+            <div id="backendSettings" class="backend-settings">
+              <div class="setting-row"><div><label for="inferenceBackend">Backend de inferência</label><p>Quem responde no chat. A memória continua usando o llama.cpp para os embeddings.</p></div><select id="inferenceBackend" disabled><option value="llamacpp">llama.cpp · gerenciado pela Verna</option><option value="strata">Strata · preset ajustado</option></select></div>
+              <div id="strataSettings" class="strata-settings" hidden>
+                <div class="setting-row"><div><label for="strataPreset">Preset do Strata</label><p id="strataPresetHint">Modelo, contexto e ajuste vêm do preset. Se o Strata não estiver rodando, eu inicio o preset na primeira mensagem.</p></div><div class="strata-preset-picker"><select id="strataPreset"></select><button type="button" id="refreshStrataPresets">Atualizar lista</button></div></div>
+                <p id="strataState" class="strata-state" role="status" aria-live="polite"></p>
+                <p class="settings-note">A aba abaixo é do llama.cpp, que continua cuidando dos embeddings da memória.</p>
+              </div>
+            </div>
             <div class="runtime-model-picker">
               <div class="setting-row"><label for="localModelSelect">Modelo de conversa</label><select id="localModelSelect"></select></div>
               <p id="modelMetadata" class="workspace-hint"></p>
@@ -295,6 +305,21 @@
               </fieldset>
             </form>
             <p id="runtimeStatus" role="status" aria-live="polite"></p>
+          </section>
+          <section class="settings-card updates-card" aria-labelledby="updatesTitle">
+            <header><div><h2 id="updatesTitle">Atualizações</h2><p>Versões instaladas dos dois backends. Nada é baixado até você clicar em Atualizar.</p></div></header>
+            <div class="update-row">
+              <div class="update-info"><h3>llama.cpp</h3><p id="llamaVersion">Verificando…</p><p id="llamaLatest" class="update-latest"></p></div>
+              <div class="update-actions">
+                <span id="llamaRollbackGroup" class="update-rollback" hidden><label for="llamaRollback">Voltar para</label><select id="llamaRollback"></select><button type="button" id="llamaRollbackButton">Usar</button></span>
+                <button type="button" id="updateLlama" disabled>Atualizar</button>
+              </div>
+            </div>
+            <div class="update-row">
+              <div class="update-info"><h3>Strata</h3><p id="strataVersion">Verificando…</p><p id="strataLatest" class="update-latest"></p></div>
+              <div class="update-actions"><button type="button" id="updateStrata" disabled>Atualizar</button></div>
+            </div>
+            <footer class="settings-footer"><p id="updatesStatus" role="status" aria-live="polite">A versão nova do llama.cpp é testada antes de entrar em uso; a anterior continua instalada.</p><button type="button" id="checkUpdates">Verificar de novo</button></footer>
           </section>
           <section class="settings-card" aria-labelledby="timeoutsTitle">
             <header><div><h2 id="timeoutsTitle">Prazos de resposta</h2><p>Quanto tempo eu posso pensar antes de desistir. Vale a partir da próxima chamada ao modelo, sem recarregar.</p></div></header>
@@ -475,6 +500,7 @@
   <script src="settings.js"></script>
   <script src="mcp-settings.js"></script>
   <script src="runtime-settings.js"></script>
+  <script src="backend-settings.js"></script>
   <script src="tool-mentions.js"></script>
   <script src="skill-chips.js"></script>
   <script src="mobile.js"></script>

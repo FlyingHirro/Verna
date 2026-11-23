@@ -57,12 +57,12 @@ class VernaEngine(WorkspaceFeatures):
 
     def _stop(self):
         from tools.mcp_client import close_all
-        from tools.llamacpp_backend import factory
+        from tools import inference_backend
         try:
             close_all()
         finally:
             try:
-                factory.shutdown()
+                inference_backend.shutdown()
             finally:
                 action_log.close_session()
 
@@ -171,6 +171,8 @@ class VernaEngine(WorkspaceFeatures):
         try:
             from tools.llamacpp_backend.factory import update_settings
             # One call carries the model choice and how it loads (changes['model'], changes['load']).
+            if isinstance(changes, dict) and self._strata_active():
+                changes = {**changes, 'load': False}  # Never a second model on the GPU beside Strata.
             result = update_settings(changes)
             for core in self._cores.values():
                 core._json_tool_mode = core._native_safe_mode = False
@@ -182,6 +184,11 @@ class VernaEngine(WorkspaceFeatures):
             return {'ok':False, 'error':str(exc)}
         finally:
             self._envio_lock.release()
+
+    @staticmethod
+    def _strata_active():
+        from tools.inference_backend import name
+        return name() == 'strata'
 
     def previsualizar_configuracao_modelo(self, changes):
         """Model capabilities and launch plan for unsaved choices; never loads or saves."""
@@ -200,8 +207,9 @@ class VernaEngine(WorkspaceFeatures):
         if not self._envio_lock.acquire(blocking=False):
             return {'ok':False,'error':'Aguarde a geração terminar.'}
         try:
-            from tools.llamacpp_backend.factory import select_model
-            result=select_model(path)
+            from tools.llamacpp_backend.factory import select_model, update_settings
+            # With Strata answering, only save the choice; never a second model on the GPU.
+            result=update_settings({'model':path,'load':False}) if self._strata_active() else select_model(path)
             for core in self._cores.values():
                 core._json_tool_mode = core._native_safe_mode = False
                 core._observacao_tokens = None
@@ -215,12 +223,86 @@ class VernaEngine(WorkspaceFeatures):
         if not self._envio_lock.acquire(blocking=False):
             return {'ok':False,'error':'Aguarde a geração terminar.'}
         try:
-            from tools.llamacpp_backend.factory import unload_model
+            from tools.inference_backend import unload_model
             return {'ok':True, **unload_model()}
         except (OSError, ValueError, RuntimeError) as exc:
             return {'ok':False, 'error':str(exc)}
         finally:
             self._envio_lock.release()
+
+    # --- inference backend (llama.cpp or Strata) ---------------------------------
+
+    def obter_backend(self):
+        from tools import inference_backend
+        from tools.strata_backend import cli, factory as strata
+        config = inference_backend.load_config()
+        try:
+            cli.locate(config['strata']['cli'])
+            installed = True
+        except cli.StrataError:
+            installed = False
+        return {'ok': True, 'backend': config['backend'],
+                'strata': {'preset': config['strata']['preset'], 'url': config['strata']['url'],
+                           'installed': installed, 'state': strata.runtime_settings()}}
+
+    def listar_presets_strata(self):
+        from tools.inference_backend import load_config
+        from tools.strata_backend import cli
+        try:
+            rows = cli.presets(load_config()['strata']['cli'])
+        except cli.StrataError as exc:
+            return {'ok': False, 'error': str(exc), 'presets': []}
+        # Never hand preset API keys to the page.
+        return {'ok': True, 'presets': [{'name': row.get('name'), 'model': row.get('model'),
+                                         'context': row.get('context'), 'tuned': bool(row.get('is_tuned'))}
+                                        for row in rows if row.get('name')]}
+
+    def definir_backend(self, backend, preset=None):
+        if not self._envio_lock.acquire(blocking=False):
+            return {'ok': False, 'error': 'Aguarde a geração terminar.'}
+        try:
+            from tools import inference_backend
+            result = inference_backend.switch(backend, preset)
+            for core in self._cores.values():
+                core._json_tool_mode = core._native_safe_mode = False
+                core._observacao_tokens = None
+            return {'ok': True, **result}
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {'ok': False, 'error': str(exc)}
+        finally:
+            self._envio_lock.release()
+
+    # --- backend updates ----------------------------------------------------------
+
+    def verificar_atualizacoes(self):
+        """Installed and available versions; each backend reports its own error."""
+        from tools import backend_updates as updates
+        from tools.inference_backend import load_config
+        from tools.llamacpp_backend.factory import configuration
+        llama = {}
+        try:
+            config = configuration()
+            root = updates.runtime_root(config)
+            llama['builds'] = [item['build'] for item in updates.llamacpp_builds(root)]
+            if config.get('executable'):
+                llama['installed'] = updates.llamacpp_installed(config['executable'])
+            latest = updates.llamacpp_latest()
+            llama['latest'] = {key: latest[key] for key in ('build', 'tag', 'asset', 'size')}
+        except (updates.UpdateError, OSError, ValueError) as exc:
+            llama['error'] = str(exc)
+        try:
+            strata = updates.strata_check(load_config()['strata']['cli'])
+        except Exception as exc:  # StrataError or UpdateError: shown on the Strata row only.
+            strata = {'error': str(exc)}
+        return {'ok': True, 'llamacpp': llama, 'strata': strata}
+
+    def iniciar_atualizacao(self, kind):
+        from tools import backend_updates as updates
+        return updates.JOBS.start(kind, busy=self._envio_lock.locked)
+
+    def status_atualizacao(self):
+        from tools import backend_updates as updates
+        return updates.JOBS.status()
 
     def aquecer_prefixo_em_segundo_plano(self):
         """Pre-read the shared prompt start so a new chat's first token comes sooner.
@@ -230,7 +312,7 @@ class VernaEngine(WorkspaceFeatures):
         runs, so a message sent meanwhile simply waits and then reuses it.
         """
         def run():
-            from tools.llamacpp_backend.factory import runtime_loaded
+            from tools.inference_backend import runtime_loaded
             # Brief wait: model selection releases this lock right after starting us.
             if not runtime_loaded() or not self._envio_lock.acquire(timeout=10):
                 return

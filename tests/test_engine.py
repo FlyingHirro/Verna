@@ -316,6 +316,75 @@ class EngineTests(unittest.TestCase):
         failed = self.engine.alternar_skill(self.cid, 'missing', True)
         self.assertEqual((failed['ok'], failed['error']), (False, 'Skill desconhecida'))
 
+    def test_engine_definir_backend_refuses_when_send_lock_held(self):
+        with patch('tools.inference_backend.switch') as switch:
+            self.engine._envio_lock.acquire()
+            try:
+                result = self.engine.definir_backend('strata', 'Office')
+            finally:
+                self.engine._envio_lock.release()
+            self.assertEqual(result, {'ok': False, 'error': 'Aguarde a geração terminar.'})
+            switch.assert_not_called()
+            switch.return_value = {'backend': 'strata', 'preset': 'Office'}
+            self.assertEqual(self.engine.definir_backend('strata', 'Office'),
+                             {'ok': True, 'backend': 'strata', 'preset': 'Office'})
+
+    def test_engine_lists_strata_presets_and_reports_backend(self):
+        presets = [{'name': 'Office', 'model': 'qwen', 'context': 131072, 'is_tuned': True, 'api_key': 'x'}]
+        with patch('tools.strata_backend.cli.presets', return_value=presets):
+            listed = self.engine.listar_presets_strata()
+        self.assertEqual(listed, {'ok': True, 'presets': [{'name': 'Office', 'model': 'qwen', 'context': 131072, 'tuned': True}]})
+        from tools.strata_backend.cli import StrataError
+        with patch('tools.strata_backend.cli.presets', side_effect=StrataError('Strata não encontrado.')):
+            self.assertEqual(self.engine.listar_presets_strata(), {'ok': False, 'error': 'Strata não encontrado.', 'presets': []})
+        with patch('tools.strata_backend.cli.locate', return_value='strata.cmd'):
+            backend = self.engine.obter_backend()
+        self.assertEqual((backend['ok'], backend['backend'], backend['strata']['installed']), (True, 'llamacpp', True))
+        self.assertIn('state', backend['strata']['state'])
+
+    def test_verificar_atualizacoes_reports_each_side_independently(self):
+        from tools import backend_updates as updates
+        with patch('tools.llamacpp_backend.factory.configuration', return_value={'executable': 'C:/r/llamacpp-rocm-b1/llama-server.exe'}), \
+             patch.object(updates, 'llamacpp_installed', return_value={'build': 12623, 'commit': 'e6d'}), \
+             patch.object(updates, 'llamacpp_latest', return_value={'build': 12638, 'tag': 'b12638', 'asset': 'a.zip', 'url': 'u', 'size': 1, 'sha256': 'x'}), \
+             patch.object(updates, 'llamacpp_builds', return_value=[{'build': 12623}]), \
+             patch.object(updates, 'strata_check', side_effect=updates.UpdateError('Strata não encontrado.')):
+            result = self.engine.verificar_atualizacoes()
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['llamacpp']['installed'], {'build': 12623, 'commit': 'e6d'})
+        self.assertEqual(result['llamacpp']['latest']['build'], 12638)
+        self.assertNotIn('url', result['llamacpp']['latest'])
+        self.assertEqual(result['llamacpp']['builds'], [12623])
+        self.assertEqual(result['strata'], {'error': 'Strata não encontrado.'})
+
+    def test_iniciar_atualizacao_refuses_mid_reply(self):
+        from tools import backend_updates as updates
+        with patch.object(updates.JOBS, 'start', wraps=updates.JOBS.start) as start, \
+             patch.object(updates, '_run_strata'):
+            self.engine._envio_lock.acquire()
+            try:
+                result = self.engine.iniciar_atualizacao('strata')
+            finally:
+                self.engine._envio_lock.release()
+        self.assertEqual(result, {'ok': False, 'error': 'Aguarde a geração terminar antes de atualizar.'})
+        start.assert_called_once()
+        self.assertIn('state', self.engine.status_atualizacao())
+
+    def test_llama_settings_never_load_a_chat_model_while_strata_is_active(self):
+        with patch('tools.inference_backend.name', return_value='strata'), \
+             patch('tools.llamacpp_backend.factory.update_settings', return_value={}) as update, \
+             patch('tools.llamacpp_backend.factory.select_model') as select:
+            self.assertTrue(self.engine.salvar_configuracao_modelo({'embedding_model': 'C:/m/e.gguf', 'load': True})['ok'])
+            self.assertTrue(self.engine.selecionar_modelo('C:/m/chat.gguf')['ok'])
+        self.assertEqual(update.call_args_list[0].args[0], {'embedding_model': 'C:/m/e.gguf', 'load': False})
+        self.assertEqual(update.call_args_list[1].args[0], {'model': 'C:/m/chat.gguf', 'load': False})
+        select.assert_not_called()
+
+    def test_llama_settings_still_load_with_llamacpp_active(self):
+        with patch('tools.llamacpp_backend.factory.update_settings', return_value={}) as update:
+            self.engine.salvar_configuracao_modelo({'model': 'C:/m/chat.gguf', 'load': True})
+        self.assertEqual(update.call_args.args[0], {'model': 'C:/m/chat.gguf', 'load': True})
+
     def test_stop_closes_shared_resources(self):
         with patch('tools.mcp_client.close_all') as mcp, \
                 patch('tools.llamacpp_backend.factory.shutdown') as shutdown, \

@@ -26,6 +26,11 @@ $total = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-
 
 
 def runtime_snapshot():
+    from tools import inference_backend
+    if inference_backend.name() != 'llamacpp':
+        info = inference_backend.metadata()
+        return {'context_window': info['context'], 'loaded': inference_backend.runtime_loaded(),
+                'quantization': None, 'draft_tokens': info.get('draft_tokens', 0)}
     from tools.llamacpp_backend import factory
     config = factory.configuration()
     from tools.llamacpp_backend.settings import chat_profile, context_window

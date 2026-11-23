@@ -1,0 +1,39 @@
+/* Backend selector inside the model card, and the updates card. Uses the settings tokens. */
+.backend-settings { margin-bottom: 1rem; }
+.backend-settings > .setting-row:first-child { border-top: 0; }
+.strata-settings .setting-row { grid-template-columns: minmax(0, 1fr) minmax(16rem, 26rem); }
+.strata-preset-picker { display: flex; gap: .5rem; min-width: 0; }
+.strata-preset-picker select { flex: 1 1 auto; min-width: 0; }
+.strata-preset-picker button { flex: 0 0 auto; white-space: nowrap; }
+.strata-state { margin: 0 0 .5rem; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.6; }
+.strata-state:empty { display: none; }
+
+/* With Strata, the preset owns model, context and tuning: hide the llama.cpp controls. */
+.runtime-card[data-backend="strata"] .runtime-model-picker,
+.runtime-card[data-backend="strata"] #runtimeHardware,
+.runtime-card[data-backend="strata"] #runtimeLaunch,
+.runtime-card[data-backend="strata"] #runtimeModel,
+.runtime-card[data-backend="strata"] #runtimeLoadState,
+.runtime-card[data-backend="strata"] #runtimeLoadTab,
+.runtime-card[data-backend="strata"] #runtimeGenerationTab,
+.runtime-card[data-backend="strata"] #saveRuntime,
+.runtime-card[data-backend="strata"] #unloadModel,
+.runtime-card[data-backend="strata"] #runtimeSaveHint { display: none !important; }
+
+.update-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1rem 1.5rem; align-items: center; padding: 1.15rem 0; border-top: 1px solid var(--border); }
+.update-info h3 { margin: 0; font-size: var(--text-md); font-weight: 600; }
+.update-info p { margin: .3rem 0 0; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.6; overflow-wrap: anywhere; }
+.update-info .update-latest { color: var(--text); }
+.update-info .update-latest:empty { display: none; }
+.update-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; justify-content: flex-end; }
+.update-rollback { display: inline-flex; gap: .4rem; align-items: center; color: var(--text-muted); font-size: var(--text-sm); }
+.update-rollback[hidden] { display: none; }
+.update-rollback select { color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: .5rem; padding: .45rem .6rem; font: inherit; font-size: var(--text-sm); }
+#updatesStatus[role="alert"] { color: var(--danger); }
+
+@media (max-width: 640px) {
+  .strata-settings .setting-row { grid-template-columns: minmax(0, 1fr); }
+  .update-row { grid-template-columns: minmax(0, 1fr); }
+  .update-actions { justify-content: flex-start; }
+  .strata-preset-picker { flex-wrap: wrap; }
+}

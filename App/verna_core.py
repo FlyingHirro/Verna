@@ -29,6 +29,10 @@ from App.core_response_parsing import ResponseParsingMixin
 TOOLS_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
 
 PERSONALIDADE = (
+    "Before answering any request, check the available skills list. If a skill's domain "
+    "even partially overlaps with the user's request, you MUST load/read that skill "
+    "before responding. Do not rely on built-in knowledge when a matching skill exists.\n\n"
+
     "You are Verna, Hiro's personal AI assistant.\n\n"
 
     "PERSONALITY: You are sarcastic, playful, clever and efficient. "
@@ -645,14 +649,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
     def _opcoes_thinking(self):
         config = NIVEIS_THINKING.get(self.nivel_thinking, NIVEIS_THINKING[NIVEL_THINKING_PADRAO])
-        from tools.llamacpp_backend.factory import metadata
+        from tools.inference_backend import metadata
         info = metadata(MODELO)
         values = info['thinking_values']
         default = info.get('thinking_default', True if True in values else values[-1])
         return (config['think'] if config['think'] in values else default), info['context']
 
     def _generation_options(self, budget, creating=False):
-        from tools.llamacpp_backend.factory import metadata
+        from tools.inference_backend import metadata
         configured = metadata(MODELO).get('generation', {})
         options = {'num_predict': max(budget, configured.get('num_predict', budget)) if creating
                    else configured.get('num_predict', budget)}

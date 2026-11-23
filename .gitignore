@@ -4,6 +4,8 @@ __pycache__/
 .cache/
 .runtime/
 config/llamacpp.json
+config/inference.json
+config/inference.tmp
 config/mcp.json
 config/mcp.json.tmp
 .toolkit-qa/
