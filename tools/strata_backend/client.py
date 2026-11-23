@@ -10,6 +10,9 @@ from tools.llamacpp_backend.provider_client import LlamaCppClient, ResponseView
 
 # Fields only llama-server understands; Strata has its own prompt cache and reasoning parser.
 LLAMA_ONLY_FIELDS = ('cache_prompt', 'reasoning_format', 'timings_per_token')
+# Sampling the llama.cpp builder always fills in. A Strata preset carries the model's tuned
+# sampling (and its drafter is fastest with it), so these go only when Verna sets them.
+SAMPLING_FIELDS = ('temperature', 'top_k', 'top_p', 'min_p', 'repeat_penalty', 'repeat_last_n')
 
 
 def descriptor(url, props, models):
@@ -37,7 +40,8 @@ class StrataClient(LlamaCppClient):
 
     def build_request(self, model, messages, **kwargs):
         body = super().build_request(model, messages, **kwargs)
-        for field in LLAMA_ONLY_FIELDS:
+        explicit = set(kwargs.get('options') or {})
+        for field in LLAMA_ONLY_FIELDS + tuple(f for f in SAMPLING_FIELDS if f not in explicit):
             body.pop(field, None)
         return body
 

@@ -47,6 +47,17 @@ class StrataClientTests(unittest.TestCase):
         self.assertEqual(body['stream_options'], {'include_usage': True})
         self.assertIn('reasoning_budget_tokens', body)  # Strata honours the thinking budget.
 
+    def test_hardcoded_sampling_defaults_are_left_to_strata(self):
+        client = self.make(lambda request: None)
+        body = client.build_request(model='qwen-flash', messages=[{'role': 'user', 'content': 'hi'}])
+        for field in ('temperature', 'top_k', 'top_p', 'min_p', 'repeat_penalty', 'repeat_last_n'):
+            self.assertNotIn(field, body)
+        explicit = client.build_request(model='qwen-flash', messages=[{'role': 'user', 'content': 'hi'}],
+                                        options={'temperature': 0.2, 'num_predict': 64})
+        self.assertEqual(explicit['temperature'], 0.2)
+        self.assertEqual(explicit['max_tokens'], 64)
+        self.assertNotIn('top_k', explicit)
+
     def test_authorization_header_sent_when_key_set(self):
         seen = []
         def handler(request):

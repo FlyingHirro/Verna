@@ -62,7 +62,10 @@ def run_json(args, timeout, configured=None):
     if payload is None:
         raise _failure(result)
     if payload.get('ok') is False:
-        raise StrataError(str(payload.get('error') or 'Strata recusou o comando.'))
+        error = payload.get('error')
+        if isinstance(error, dict):
+            error = error.get('message') or error.get('code')
+        raise StrataError(str(error or 'Strata recusou o comando.'))
     return payload
 
 

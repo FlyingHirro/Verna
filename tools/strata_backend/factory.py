@@ -1,0 +1,160 @@
+"""Strata's side of tools.inference_backend: the same surface as the llama.cpp factory."""
+import atexit
+import threading
+import weakref
+
+import httpx
+
+from tools.llamacpp_backend.settings import GENERATION_DEFAULTS
+from .client import StrataClient
+from .lifecycle import Lifecycle
+
+_lifecycle = Lifecycle()
+_clients = weakref.WeakSet()
+# Until the first connection there is no runtime to read; these keep prompt budgeting sane.
+_DEFAULT_CONTEXT = 32768
+
+
+class _Closer:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def close(self):
+        self.owner.cancelled.set()
+        with self.owner.active_lock:
+            if self.owner.active:
+                self.owner.active.close()
+
+
+class StrataManagedClient:
+    """Scoped chat through the current Strata connection; mirrors llamacpp ManagedClient."""
+
+    def __init__(self, lifecycle, timeout, client_kwargs=None):
+        self.lifecycle, self.timeout = lifecycle, timeout
+        self.client_kwargs = client_kwargs or {}
+        self.cancelled = threading.Event()
+        self.active_lock = threading.Lock()
+        self.active = None
+        self.config = {}
+        self._client = _Closer(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self._client.close()
+
+    def check(self):
+        if self.cancelled.is_set():
+            raise TimeoutError('Scoped backend request cancelled')
+
+    def _request(self, connection, kwargs):
+        runtime = connection['runtime']
+        options = dict(kwargs.get('options') or {})
+        options['num_ctx'] = runtime['context']  # Strata's preset owns the context size.
+        options.pop('draft_num_predict', None)    # ...and its drafter.
+        return {**kwargs, 'model': runtime['server_alias'], 'options': options}
+
+    def _call(self, kwargs):
+        for attempt in (1, 2):
+            connection = self.lifecycle.connection(self.check)
+            client = StrataClient(connection['url'], connection['runtime'], api_key=connection['api_key'],
+                                  timeout=self.timeout, **self.client_kwargs)
+            started = False
+            with self.active_lock:
+                self.active = client
+            try:
+                self.check()
+                request = self._request(connection, kwargs)
+                if request.get('stream'):
+                    stream = client.chat(**request)
+                    try:
+                        for response in stream:
+                            started = True
+                            self.check()
+                            yield response
+                    finally:
+                        stream.close()
+                else:
+                    yield client.chat(**request)
+                return
+            except httpx.HTTPStatusError as exc:
+                # A restarted Strata can come back with a new key: reconnect (re-reading it) once.
+                if exc.response.status_code != 401 or started or attempt == 2:
+                    raise
+                self.lifecycle.invalidate()
+            except httpx.TransportError:
+                # The server went away (stopped from the Strata app?): find or start it again next time.
+                self.lifecycle.invalidate()
+                raise
+            finally:
+                with self.active_lock:
+                    self.active = None
+                client.close()
+
+    def chat(self, **kwargs):
+        if kwargs.get('stream'):
+            return self._call(kwargs)
+        iterator = self._call(kwargs)
+        try:
+            return next(iterator)
+        finally:
+            iterator.close()
+
+    def show(self, model):
+        connection = self.lifecycle.connection(self.check)
+        with StrataClient(connection['url'], connection['runtime'], api_key=connection['api_key'],
+                          timeout=self.timeout, **self.client_kwargs) as client:
+            return client.show(connection['runtime']['server_alias'])
+
+    def embed(self, model, input, **kwargs):
+        # Embeddings always use the llama.cpp embedding runtime (see the design doc).
+        from tools.llamacpp_backend.factory import create_client
+        with create_client(self.timeout, self.client_kwargs) as client:
+            return client.embed(model, input, **kwargs)
+
+    def generate(self, **kwargs):
+        raise ValueError('Use chat() para gerar com o template do modelo.')
+
+
+def create_client(timeout, client_kwargs=None):
+    client = StrataManagedClient(_lifecycle, timeout, client_kwargs)
+    _clients.add(client)
+    return client
+
+
+def metadata(model=None):
+    connection = _lifecycle.current()
+    runtime = (connection or {}).get('runtime') or {}
+    values = runtime.get('thinking_values', [False, True])
+    return {'thinking_values': values,
+            'thinking_default': runtime.get('thinking_default', True if True in values else values[-1]),
+            'context': runtime.get('context', _DEFAULT_CONTEXT), 'provider': 'strata', 'draft_tokens': 0,
+            'model': runtime.get('server_alias', ''), 'model_path': runtime.get('model_path'),
+            'transport': 'strata', 'generation': {'num_predict': GENERATION_DEFAULTS['num_predict']}}
+
+
+def runtime_loaded():
+    return _lifecycle.current() is not None
+
+
+def runtime_settings():
+    return {'backend': 'strata', 'loaded': runtime_loaded(), **_lifecycle.state()}
+
+
+def busy():
+    return any(not client.cancelled.is_set() and client.active is not None for client in list(_clients))
+
+
+def unload_model():
+    _lifecycle.stop_if_ours()
+    return runtime_settings()
+
+
+def shutdown():
+    for client in list(_clients):
+        client._client.close()
+    _lifecycle.stop_if_ours()
+
+
+atexit.register(shutdown)

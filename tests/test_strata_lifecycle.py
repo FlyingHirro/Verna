@@ -1,0 +1,252 @@
+"""Strata preset lifecycle and backend factory; CLI and HTTP are mocked."""
+import json
+import threading
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from tools.strata_backend import cli, lifecycle
+from tools.strata_backend.cli import StrataError
+
+PROPS = {'default_generation_settings': {'n_ctx': 65536, 'params': {}}, 'model_alias': 'qwen-flash',
+         'chat_template': '{{ enable_thinking }}', 'chat_template_caps': {'supports_tools': True},
+         'modalities': {'vision': False}}
+MODELS = {'object': 'list', 'data': [{'id': 'qwen-flash'}]}
+NO_PRESET_ERROR = 'Strata não está rodando. Inicie um modelo no app Strata ou escolha um preset nas Configurações.'
+
+
+def config(preset=None, url=None, api_key=None):
+    return lambda: {'backend': 'strata', 'strata': {'preset': preset, 'cli': None, 'url': url, 'api_key': api_key}}
+
+
+class FakeServer:
+    """Answers /v1/models and /props once `up` is set; records auth headers."""
+    def __init__(self, up=True, key=None):
+        self.up, self.key, self.seen = up, key, []
+
+    def handler(self, request):
+        self.seen.append((request.url.path, request.headers.get('authorization')))
+        if not self.up:
+            raise httpx.ConnectError('refused', request=request)
+        if self.key and request.headers.get('authorization') != f'Bearer {self.key}':
+            return httpx.Response(401, json={'error': {'message': 'missing or wrong API key'}})
+        if request.url.path == '/v1/models':
+            return httpx.Response(200, json=MODELS)
+        if request.url.path == '/props':
+            return httpx.Response(200, json=PROPS)
+        return httpx.Response(404)
+
+    def http(self):
+        return httpx.Client(transport=httpx.MockTransport(self.handler))
+
+
+class LifecycleTests(unittest.TestCase):
+    def make(self, server, reader):
+        return lifecycle.Lifecycle(config_reader=reader, http_factory=server.http, sleep=lambda s: None)
+
+    def test_connects_to_running_preset_without_launching(self):
+        server = FakeServer()
+        rows = [{'name': 'office', 'profile': 'launch-office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        with patch.object(cli, 'running', return_value=rows), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json') as run:
+            connection = self.make(server, config(preset='Office')).connection()
+        run.assert_not_called()
+        self.assertEqual(connection['url'], 'http://127.0.0.1:8080')
+        self.assertFalse(connection['started_by_verna'])
+        self.assertEqual(connection['runtime']['context'], 65536)
+
+    def test_launches_preset_when_not_running_and_marks_ours(self):
+        server = FakeServer()
+        launched = {'ok': True, 'urls': ['http://192.168.0.2:8090', 'http://127.0.0.1:8090/v1'], 'reused': False}
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value='sk-9'), \
+             patch.object(cli, 'run_json', return_value=launched) as run:
+            connection = self.make(server, config(preset='Office')).connection()
+        self.assertEqual(run.call_args[0][0], ['launch', '--preset', 'Office', '--no-tui', '--yes'])
+        self.assertEqual(connection['url'], 'http://127.0.0.1:8090')
+        self.assertEqual(connection['api_key'], 'sk-9')
+        self.assertTrue(connection['started_by_verna'])
+
+    def test_reused_launch_is_not_ours(self):
+        server = FakeServer()
+        launched = {'ok': True, 'urls': ['http://127.0.0.1:8090'], 'reused': True}
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json', return_value=launched):
+            self.assertFalse(self.make(server, config(preset='Office')).connection()['started_by_verna'])
+
+    def test_no_preset_and_nothing_running_raises_clear_error(self):
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'run_json') as run:
+            with self.assertRaises(StrataError) as caught:
+                self.make(FakeServer(), config()).connection()
+        run.assert_not_called()
+        self.assertEqual(str(caught.exception), NO_PRESET_ERROR)
+
+    def test_without_preset_uses_any_ready_instance(self):
+        rows = [{'name': 'a', 'state': 'starting', 'url': 'http://127.0.0.1:1'},
+                {'name': 'b', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        with patch.object(cli, 'running', return_value=rows), patch.object(cli, 'show_key', return_value=None):
+            self.assertEqual(self.make(FakeServer(), config()).connection()['url'], 'http://127.0.0.1:8080')
+
+    def test_stop_if_ours_leaves_foreign_instance(self):
+        rows = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        with patch.object(cli, 'running', return_value=rows), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json') as run:
+            life = self.make(FakeServer(), config(preset='Office'))
+            life.connection()
+            life.stop_if_ours()
+        run.assert_not_called()
+
+    def test_stop_if_ours_stops_instance_we_started(self):
+        launched = {'ok': True, 'urls': ['http://127.0.0.1:8090'], 'reused': False}
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json', return_value=launched) as run:
+            life = self.make(FakeServer(), config(preset='Office'))
+            life.connection()
+            life.stop_if_ours()
+        self.assertEqual(run.call_args[0][0], ['launch', '--stop', '--preset', 'Office'])
+        self.assertEqual(life.state()['state'], 'stopped')
+
+    def test_cancel_during_start_stops_waiting(self):
+        server = FakeServer(up=False)
+        calls = []
+        def check():
+            calls.append(1)
+            if len(calls) >= 2:
+                raise TimeoutError('cancelled')
+        release = threading.Event()
+        def slow_launch(args, timeout, configured=None):
+            release.wait(5)
+            return {'ok': True, 'urls': ['http://127.0.0.1:8090'], 'reused': False}
+        with patch.object(cli, 'running', return_value=[]), patch.object(cli, 'show_key', return_value=None), \
+             patch.object(cli, 'run_json', side_effect=slow_launch):
+            life = self.make(server, config(preset='Office'))
+            with self.assertRaises(TimeoutError):
+                life.connection(check=check)
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name == 'verna-strata-launch':
+                    thread.join(5)
+            # The launch finished after the cancel: Verna started it, so exit must stop it.
+            self.assertTrue(life.state()['started_by_verna'])
+
+    def test_failed_launch_reports_strata_message(self):
+        with patch.object(cli, 'running', return_value=[]), \
+             patch.object(cli, 'run_json', side_effect=StrataError('not enough memory')):
+            life = self.make(FakeServer(), config(preset='Office'))
+            with self.assertRaises(StrataError) as caught:
+                life.connection()
+        self.assertEqual(str(caught.exception), 'not enough memory')
+        self.assertEqual(life.state()['state'], 'error')
+
+    def test_401_rereads_key_once(self):
+        server = FakeServer(key='new')
+        rows = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        with patch.object(cli, 'running', return_value=rows), \
+             patch.object(cli, 'show_key', side_effect=['old', 'new']) as show:
+            connection = self.make(server, config(preset='Office')).connection()
+        self.assertEqual(connection['api_key'], 'new')
+        self.assertEqual(show.call_count, 2)
+
+    def test_second_401_raises(self):
+        server = FakeServer(key='right')
+        rows = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        with patch.object(cli, 'running', return_value=rows), patch.object(cli, 'show_key', return_value='wrong'):
+            with self.assertRaises(StrataError) as caught:
+                self.make(server, config(preset='Office')).connection()
+        self.assertIn('chave', str(caught.exception))
+
+    def test_manual_url_must_be_loopback(self):
+        with self.assertRaises(StrataError):
+            self.make(FakeServer(), config(url='http://10.1.1.1:8080')).connection()
+        connection = self.make(FakeServer(key='typed'), config(url='http://localhost:8080', api_key='typed')).connection()
+        self.assertEqual(connection['api_key'], 'typed')
+        self.assertFalse(connection['started_by_verna'])
+
+    def test_connection_is_cached_until_invalidated(self):
+        rows = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        with patch.object(cli, 'running', return_value=rows) as running, patch.object(cli, 'show_key', return_value=None):
+            life = self.make(FakeServer(), config(preset='Office'))
+            life.connection(); life.connection()
+            self.assertEqual(running.call_count, 1)
+            life.invalidate(); life.connection()
+            self.assertEqual(running.call_count, 2)
+
+
+class FactoryTests(unittest.TestCase):
+    def test_metadata_before_connection_uses_safe_defaults(self):
+        from tools.strata_backend import factory
+        with patch.object(factory, '_lifecycle', lifecycle.Lifecycle(config_reader=config('Office'))):
+            info = factory.metadata()
+        self.assertEqual(info['context'], 32768)
+        self.assertEqual(info['thinking_values'], [False, True])
+        self.assertEqual(info['provider'], 'strata')
+        self.assertEqual(info['draft_tokens'], 0)
+
+    def test_metadata_after_connection_reads_runtime(self):
+        from tools.strata_backend import factory
+        rows = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+        life = lifecycle.Lifecycle(config_reader=config('Office'), http_factory=FakeServer().http, sleep=lambda s: None)
+        with patch.object(cli, 'running', return_value=rows), patch.object(cli, 'show_key', return_value=None):
+            life.connection()
+        with patch.object(factory, '_lifecycle', life):
+            info = factory.metadata()
+            self.assertTrue(factory.runtime_loaded())
+        self.assertEqual(info['context'], 65536)
+        self.assertEqual(info['model'], 'qwen-flash')
+
+
+class CliErrorShapeTests(unittest.TestCase):
+    def test_structured_error_uses_its_message(self):
+        import subprocess
+        result = subprocess.CompletedProcess([], 1, '{"ok": false, "error": {"code": "x", "message": "No preset named Foo"}}', '')
+        with patch.object(cli, 'locate', return_value='strata.cmd'), patch('subprocess.run', return_value=result):
+            with self.assertRaises(StrataError) as caught:
+                cli.run_json(['launch'], 5)
+        self.assertEqual(str(caught.exception), 'No preset named Foo')
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class ManagedClientTests(unittest.TestCase):
+    ROWS = [{'name': 'office', 'state': 'ready', 'url': 'http://127.0.0.1:8080'}]
+
+    def run_chat(self, chat_handler, keys):
+        from tools.strata_backend import factory
+        server = FakeServer()
+        posted = []
+        def handler(request):
+            if request.url.path == '/v1/chat/completions':
+                posted.append((json.loads(request.content), request.headers.get('authorization')))
+                return chat_handler(len(posted))
+            return server.handler(request)
+        transport = httpx.MockTransport(handler)
+        life = lifecycle.Lifecycle(config_reader=config('Office'), sleep=lambda s: None,
+                                   http_factory=lambda: httpx.Client(transport=transport))
+        real_init = factory.StrataClient.__init__
+        def init(client, *args, **kwargs):
+            real_init(client, *args, **kwargs)
+            client._client._transport = transport
+        with patch.object(cli, 'running', return_value=self.ROWS), patch.object(cli, 'show_key', side_effect=keys), \
+             patch.object(factory.StrataClient, '__init__', init):
+            client = factory.StrataManagedClient(life, timeout=5)
+            result = client.chat(model='verna', messages=[{'role': 'user', 'content': 'oi'}],
+                                 options={'num_ctx': 32768, 'draft_num_predict': 3, 'num_predict': 100})
+        return result, posted
+
+    def test_chat_uses_preset_context_and_server_alias(self):
+        ok = lambda n: httpx.Response(200, json={'choices': [{'message': {'content': 'olá'}, 'finish_reason': 'stop'}]})
+        result, posted = self.run_chat(ok, [None])
+        self.assertEqual(result.message.content, 'olá')
+        self.assertEqual(posted[0][0]['model'], 'qwen-flash')
+        self.assertEqual(posted[0][0]['max_tokens'], 100)
+
+    def test_chat_401_reconnects_with_fresh_key_once(self):
+        def chat(n):
+            if n == 1:
+                return httpx.Response(401, json={'error': {'message': 'missing or wrong API key'}})
+            return httpx.Response(200, json={'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]})
+        result, posted = self.run_chat(chat, ['old', 'new'])
+        self.assertEqual(result.message.content, 'ok')
+        self.assertEqual([auth for _, auth in posted], ['Bearer old', 'Bearer new'])
