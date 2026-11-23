@@ -26,6 +26,32 @@ aplicativo verifica o carregamento e só então salva a seleção.
 A configuração fica em `config/llamacpp.json`, fora do Git. Dados pessoais
 usam `%USERPROFILE%\.verna` ou a pasta indicada por `VERNA_DATA_DIR`.
 
+## Terminal (`verna`)
+
+Para usar a Verna em qualquer terminal, adicione `bin` ao PATH do usuário uma vez
+e abra um terminal novo:
+
+```powershell
+.\.venv\Scripts\python.exe App\verna_cli.py --install-path
+```
+
+Em qualquer pasta, `verna` abre uma sessão de chat com essa pasta como pasta de
+trabalho. Com o aplicativo aberto, o terminal usa o motor dele; sem o aplicativo,
+o próprio terminal carrega o modelo (só chat: sem rotinas, lembretes, voz ou
+celular). As conversas aparecem também no aplicativo. A interface do terminal
+fica em inglês.
+
+| Uso | Faz |
+|---|---|
+| `verna` / `verna "pedido"` | sessão interativa (opcionalmente já enviando o pedido) |
+| `verna -c` / `verna -r [id]` | continua a última conversa da pasta / escolhe uma |
+| `verna -p "pedido"` | responde e sai; `--output-format text\|json\|stream-json`; stdin em pipe é anexado |
+| `--model`, `--effort`, `--permission`, `--auto` | modelo, nível de raciocínio, permissão só desta sessão, tarefa autônoma |
+| `/model`, `/effort`, `/permissions` | troca modelo (global e salvo), raciocínio, permissão da sessão |
+| `/resume`, `/new`, `/auto <tarefa>`, `/status`, `/help`, `/exit` | conversas, tarefa autônoma, estado, ajuda, sair |
+| `@arquivo`, `!comando` | anexa um arquivo; executa um comando na pasta e envia a saída junto |
+| Enter / Shift+Enter / Esc | envia / nova linha / interrompe a resposta |
+
 ## Validar
 
 ```powershell

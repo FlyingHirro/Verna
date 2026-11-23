@@ -250,6 +250,7 @@ Keep this guide compact to leave context room for task history and tool results.
 | Agents | App/agent_team.py, App/subagentes.py |
 | Skills/tools | tools/skills.py, skills/, tools/generated_tool_support.py, tools/generated/ |
 | Discord/Android | App/discord_service.py, App/mobile_server.py, App/ui/mobile.js, android/ |
+| CLI | App/verna_cli.py, App/cli/, App/engine.py, App/local_host.py, App/cli_sessions.py, bin/verna.cmd |
 | Tests/evaluations | tests/, experiments/, ignored output/ |
 
 Unprefixed filenames in a source row share its directory. Simulated transports do
@@ -297,6 +298,17 @@ creates a task. Main requests/routines share a serial queue; agents can parallel
 Restart marks unfinished runs interrupted; resume never replays actions and source
 tests must be current. Artifacts allow previews/open/reveal (20 MB); PDFs paginate,
 HTML isolates scripts/network/bridge. Chip removal does not delete imported files.
+
+Terminal CLI (`verna`, bin\verna.cmd; PATH via `--install-path`): one process owns
+the engine/GPU and serves a loopback host (token, cli-host.json); others attach.
+`verna` attaches to the desktop if open, else runs a headless engine and hosts it;
+on loss, attached terminals fail over. Its cwd is the session folder, stored per
+conversation; tools run there (or in the enclosing project's folder). Trusted
+project treats it as the trusted folder, except home or a drive root (= Ask).
+Permission level is per session (--permission, /permissions); the global setting
+is untouched. Headless runs chat only: no routines, triggers, reminders, Discord,
+voice or mobile. While a terminal owns the model the desktop yields with a notice:
+no model loads or turns; task resumes are refused and routines marked missed.
 
 The right contextual panel shows one tab at a time: File, Plan, Changes, Browser,
 Activity or Inference. App/contextual_activity.py projects conversation-scoped
