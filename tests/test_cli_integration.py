@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.output.plain_text import PlainTextOutput
 from rich.console import Console
 
 from App.cli import repl
@@ -103,10 +104,11 @@ class ReplOnRealHostTests(unittest.TestCase):
 
         engine = make_engine(run)
         real_confirm = repl.approvals.ask_confirm
+        rendered = io.StringIO()
 
         def confirm(event, **kw):
             asking.set()  # The live prompt has closed; the next keys reach this approval prompt.
-            return real_confirm(event, **kw)
+            return real_confirm(event, **{**kw, 'output': PlainTextOutput(rendered)})
 
         def feed(inp):
             self.assertTrue(asking.wait(10), 'no approval prompt')
@@ -123,10 +125,44 @@ class ReplOnRealHostTests(unittest.TestCase):
         self.assertIn('All done.', out)
         self.assertNotIn('Interrupted', out)
         self.assertNotIn('Reconnecting', out)
+        # The approval shows what the host asked about, not a bare 'tool'.
+        self.assertIn('Verna wants to run: file_ops (write) -> x.txt', rendered.getvalue())
         call = engine._run_desktop_task.call_args
         self.assertEqual(call.args[1], 'the tests')
         self.assertEqual(call.kwargs['working_folder'].casefold(), str(self.folder).casefold())
         self.assertEqual(call.kwargs['permission_level'], permissions.ASK)
+
+    def test_menu_round_trip_through_host(self):
+        answers = queue.Queue()
+        asking = threading.Event()
+
+        def run(cid, text, attachments, deep, autonomous, *, ui_request_id, channel, **kw):
+            answers.put(channel.interact('task-1', cid, {'question': 'Which colour?', 'options': ['red', 'green'],
+                                                         'allow_custom': False}))
+            delta(engine, cid, ui_request_id, 'Picked.\n')
+            return 'Picked.'
+
+        engine = make_engine(run)
+        real_menu = repl.approvals.ask_menu
+        rendered = io.StringIO()
+
+        def menu(event, **kw):
+            asking.set()
+            return real_menu(event, **{**kw, 'output': PlainTextOutput(rendered)})
+
+        def feed(inp):
+            self.assertTrue(asking.wait(10), 'no menu prompt')
+            time.sleep(0.2)
+            inp.send_text('\x1b[B\r')  # Down, Enter: the second option.
+            self.assertEqual(answers.get(timeout=10), {'cancelled': False, 'answer': 'green', 'timed_out': False})
+            time.sleep(0.3)
+            inp.send_text('/exit\r')
+
+        with patch.object(repl.approvals, 'ask_menu', menu):
+            code, out = self.run_repl(engine, 'pick one\r', feed)
+        self.assertEqual(code, 0)
+        self.assertIn('Which colour?', rendered.getvalue())
+        self.assertIn('Picked.', out)
 
     def test_escape_during_turn_cancels_on_host_once_through_session(self):
         started = threading.Event()

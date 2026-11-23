@@ -101,6 +101,7 @@ class Session:
         self.folder = folder
         self.options = options
         self.lost = False
+        self.sent = True          # False after a turn whose message never reached the host.
         self.deep_next = False
         self.turn_detached = False
         self.effort = None
@@ -112,6 +113,9 @@ class Session:
         self._closing = False
         self._lock = threading.Lock()
         self._turn_state = None
+        self._open_prompt = None  # id of the approval/menu whose callback is running.
+        self.on_lost = None       # Reader thread: called once the host is gone or closing.
+        self.on_expired = None    # Reader thread: called with the id of an open prompt the host closed.
         self.client.open_session(folder, conversation_id=conversation_id,
                                  continue_latest=bool(options.continue_latest))
         self._reader = threading.Thread(target=self._read, name='verna-cli-events', daemon=True)
@@ -157,12 +161,36 @@ class Session:
                     if self._closing:
                         break
                     self._events.put(event)
+                    self._watch_event(event)
         except Exception as exc:  # Any end of the stream other than close() means the host is unreachable.
             if not self._closing:
                 self._events.put(exc if isinstance(exc, HostLost)
                                  else HostLost(str(exc) or 'The connection to the Verna engine failed.'))
+                self._mark_lost()
                 return
         self._events.put(_END)
+
+    def _watch_event(self, event):
+        """Reader thread: notice a closing host and approvals that expired while their prompt is open."""
+        kind = event.get('kind') if isinstance(event, dict) else None
+        data = event.get('data') if isinstance(event, dict) and isinstance(event.get('data'), dict) else {}
+        if kind == 'host_closing':
+            self._mark_lost()
+        elif kind in ('confirm_closed', 'menu_closed') and data.get('id') is not None \
+                and data.get('id') == self._open_prompt:
+            self._notify(self.on_expired, data['id'])
+
+    def _mark_lost(self):
+        self.lost = True
+        self._notify(self.on_lost)
+
+    def _notify(self, callback, *args):
+        if callback is None or self._closing:
+            return
+        try:
+            callback(*args)
+        except Exception:  # A display hook must never stop the reader.
+            pass
 
     def _take(self):
         try:
@@ -300,6 +328,10 @@ class Session:
         ``CANCEL_GRACE`` seconds for the host to finish it; a second one, or the deadline,
         stops waiting (status 'cancelled', ``turn_detached`` set). ``cancel()`` from another
         thread does the same. The callbacks all run on this thread, one at a time.
+
+        ``on_event`` gets each event as the host sends it (``{'seq', 'kind', 'data'}``);
+        ``on_confirm`` and ``on_menu`` get only that event's ``data`` (``id``, ``name``,
+        ``args`` / ``question``, ``options``, ``allow_custom``...) and return the answer.
         """
         parts = []
         turn = _Turn()
@@ -318,6 +350,7 @@ class Session:
                 self._turn_state = None
 
     def _turn(self, turn, parts, text, attachments, autonomous, on_event, on_confirm, on_menu):
+        self.sent = False
         if not self.lost:
             self._drain_stale()
         if self.lost:
@@ -341,6 +374,7 @@ class Session:
             return TurnResult('', 'cancelled')
         with self._lock:
             turn.request_id = request_id
+        self.sent = True
         self.turn_detached = False
         if interrupted:  # Ctrl+C while the host was accepting the message: cancel and drain as usual.
             self._request_cancel(turn)
@@ -382,16 +416,25 @@ class Session:
                         parts.clear()
                 on_event(item)
                 if kind == 'confirm' and isinstance(data.get('id'), str):
-                    answer = 'no' if turn.requests else on_confirm(item)
+                    answer = 'no' if turn.requests else self._ask(on_confirm, data)
                     self._answer(self.client.confirm, data['id'], 'no' if turn.requests else answer)
                 elif kind == 'menu' and isinstance(data.get('id'), str):
-                    answer = None if turn.requests else on_menu(item)
+                    answer = None if turn.requests else self._ask(on_menu, data)
                     self._answer(self.client.menu, data['id'], None if turn.requests else answer)
             except KeyboardInterrupt:
                 self._request_cancel(turn)  # First: cancel on the host; second: stop waiting.
             except HostLost:
                 self.lost = True
                 return TurnResult(''.join(parts), 'interrupted')
+
+    def _ask(self, callback, data):
+        """Run an approval/menu callback with the host's ``data``; while it is open,
+        a ``*_closed`` event for its id calls ``on_expired`` (from the reader thread)."""
+        self._open_prompt = data['id']
+        try:
+            return callback(data)
+        finally:
+            self._open_prompt = None
 
     @staticmethod
     def _answer(post, pending_id, value):

@@ -24,7 +24,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 
 from App.cli import approvals, bootstrap, commands, keys
 from App.cli.client import HostLost
-from App.cli.render import Renderer
+from App.cli.render import Renderer, parse_args, tool_ok, tool_summary
 from App.cli.session_types import TurnResult
 from tools.toolkit_support import DATA_DIR
 
@@ -153,7 +153,8 @@ class Repl:
         self.session_factory = session_factory or _default_session_factory
         self.state = {}                      # model, effort_default, ctx_used, ctx_max, rate, queue, skills
         self.names = {'skills': [], 'tools': []}
-        self.ctx = commands.ReplContext(session=session, state=self.state, pick=self.pick)
+        self.ctx = commands.ReplContext(session=session, state=self.state, pick=self.pick,
+                                        say=lambda text: self.say(text, 'dim'))
         self.shell_context = []
         self.queued = []
         self.draft = ''
@@ -171,6 +172,10 @@ class Repl:
         self.tool_started = {}
         self.created_connections = []
         self.created_sessions = []
+        self.expired = set()                 # Approval/menu ids the host closed before they were answered.
+        self.task_status = None              # 'queued' / 'waiting' while the turn's task waits.
+        self.exit_code = 0
+        self._hook(session)
         if history is None:
             path = history_path(session.folder)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -203,8 +208,28 @@ class Repl:
         if getattr(self.session, 'deep_next', False):
             line += ' · deep next'
         if self.busy():
-            line = 'working… Esc to interrupt · ' + line
+            doing = {'queued': 'queued', 'waiting': 'waiting for approval'}.get(self.task_status, 'working')
+            line = f'{doing}… Esc to interrupt · ' + line
         return line
+
+    def _hook(self, session):
+        """Let the session's reader thread tell us about a lost host and expired prompts."""
+        _set(session, 'on_lost', self._on_lost)
+        _set(session, 'on_expired', self._on_expired)
+
+    def _session_lost(self):
+        return self.lost or bool(getattr(self.session, 'lost', False))
+
+    def _on_lost(self):
+        """Reader thread: the host went away. Close an idle prompt so the main loop reconnects now."""
+        if not self.busy():
+            self.wake()
+
+    def _on_expired(self, pending_id):
+        """Reader thread: the host closed an approval/menu (timeout, cancel) before it was answered."""
+        with self.lock:
+            self.expired.add(pending_id)
+        approvals.expire()
 
     def _invalidate(self):
         try:
@@ -242,7 +267,8 @@ class Repl:
                 self.state['ctx_max'] = st['context']
             self.state['queue'] = st.get('queue_length')
             skills = client.skills() or {}
-            self.state['skills'] = [str(s) for s in skills.get('active') or []]
+            self.state['skills'] = [str(s.get('name') or '?') if isinstance(s, dict) else str(s)
+                                    for s in skills.get('active') or []]
             catalog = skills.get('catalog') or {}
             self.names['skills'] = [s['name'] for s in catalog.get('skills') or [] if isinstance(s, dict)]
             self.state['effort_default'] = (client.thinking() or {}).get('current')
@@ -330,7 +356,12 @@ class Repl:
                 if not self.requests:
                     return
                 fn, data, future = self.requests.pop(0)
+                expired = isinstance(data, dict) and data.get('id') in self.expired
             self.flush_text()
+            if expired:  # Closed by the host before its prompt could open.
+                self.say(approvals.EXPIRED_TEXT, 'yellow')
+                future.set_result(None if fn == self._menu else 'no')
+                continue
             try:
                 future.set_result(fn(data))
             except BaseException as exc:  # The turn thread must always get an answer.
@@ -416,17 +447,9 @@ class Repl:
                 self.thought_delta(str(data.get('text') or ''))
             elif kind == 'tool':
                 self.flush_text()
-                name = str(data.get('name') or 'tool')
-                detail = str(data.get('detail') or '')
-                if data.get('done'):
-                    started = self.tool_started.pop(name, None)
-                    duration = time.monotonic() - started if started else None
-                    failed = data.get('ok') is False or bool(data.get('error'))
-                    status = data.get('status') or ('error' if failed else 'ok')
-                    self.renderer.tool_result(name, detail, status, duration)
-                else:
-                    self.tool_started[name] = time.monotonic()
-                    self.renderer.tool_start(name, detail)
+                self.tool_event(data)
+            elif kind == 'task':
+                self.task_event(data)
             elif kind == 'progress':
                 self.flush_text()
                 if isinstance(data.get('steps'), list):
@@ -438,6 +461,42 @@ class Repl:
         except Exception as exc:  # Rendering must never kill the turn.
             self.say(f'(could not show an event: {type(exc).__name__})', 'dim')
         self._invalidate()
+
+    def tool_event(self, data):
+        """A tool start/result as the engine publishes it: name, done, detail (arguments
+        or result as text) and, on results, status (action_log.outcome)."""
+        name = str(data.get('name') or 'tool')
+        detail = str(data.get('detail') or '')
+        is_plan = name.rsplit(' ', 1)[-1] == 'update_plan'
+        if data.get('done'):
+            started, summary = self.tool_started.pop(name, (None, ''))
+            duration = time.monotonic() - started if started else None
+            failed = data.get('ok') is False or bool(data.get('error'))
+            status = data.get('status') or ('error' if failed else 'ok')
+            if is_plan and tool_ok(status):
+                return  # The checklist was shown when the plan was sent.
+            self.renderer.tool_result(name, summary, status, duration, detail=detail)
+            return
+        args = parse_args(detail)
+        if is_plan and args is not None and isinstance(args.get('plan'), list):
+            self.tool_started[name] = (time.monotonic(), 'plan')
+            self.renderer.checklist(args['plan'])
+            return
+        summary = tool_summary(name, detail)
+        self.tool_started[name] = (time.monotonic(), summary)
+        self.renderer.tool_start(name, summary)
+
+    def task_event(self, data):
+        """The turn's task waits behind another request, or for an approval."""
+        status = data.get('status')
+        if status == 'queued':
+            if data.get('queued_behind') and self.task_status != 'queued':
+                self.task_status = 'queued'
+                self.say('Queued behind another request…', 'dim')
+        elif status == 'waiting':
+            self.task_status = 'waiting'
+        elif status is not None:
+            self.task_status = None
 
     # --- turns -------------------------------------------------------------------
 
@@ -463,20 +522,33 @@ class Repl:
             self.shell_context.clear()
         if not body.strip() and not attachments:
             return
+        self._send_body(body, attachments, autonomous)
+
+    def _send_body(self, body, attachments, autonomous, retry=True):
         self.result = None
         self.interrupts = 0
         self.text_buf = self.thought_buf = ''
         self.tool_started.clear()
+        self.task_status = None
+        with self.lock:
+            self.expired.clear()
         self.turn_done.clear()
         worker = threading.Thread(target=self._turn_thread, args=(body, attachments, autonomous),
                                   name='verna-turn', daemon=True)
         worker.start()
         self._busy_loop()
         worker.join(5)
+        self.task_status = None
         self.flush_text()
         self.renderer.finish()
         _set(self.session, 'deep_next', False)
         result = self.result or TurnResult('', 'error')
+        if (retry and result.status == 'interrupted' and getattr(self.session, 'sent', True) is False
+                and self._session_lost()):
+            # The host was gone before the message left: reconnect and send it there.
+            if self.ensure_host():
+                self._send_body(body, attachments, autonomous, retry=False)
+            return
         if result.status in ('cancelled', 'interrupted') and not self.lost:
             self.say('Interrupted.', 'yellow')
         elif result.status == 'incomplete':
@@ -554,8 +626,16 @@ class Repl:
         if line.startswith('!'):
             self.shell(line[1:].strip())
             return
+        if not self.ensure_host():
+            return
         try:
-            result = commands.dispatch(line, self.ctx)
+            try:
+                result = commands.dispatch(line, self.ctx)
+            except HostLost:  # Lost while the command ran: reconnect and run it once more there.
+                self.lost = True
+                if not self.ensure_host():
+                    return
+                result = commands.dispatch(line, self.ctx)
         except HostLost:
             self.lost = True
             return
@@ -595,6 +675,18 @@ class Repl:
 
     # --- failover ----------------------------------------------------------------
 
+    def ensure_host(self):
+        """Before a message or command: if the host went away meanwhile, reconnect first so
+        nothing typed is lost. False (and the REPL ends with code 1) when that fails."""
+        self.apply_idle_events()  # Also notices a stream that ended while idle.
+        if not self._session_lost():
+            return True
+        if self.reconnect():
+            return True
+        self.exit_code = 1
+        self.exit_now = True
+        return False
+
     def reconnect(self):
         old = self.session
         self.say('Lost the connection to the Verna engine. Reconnecting…', 'yellow')
@@ -622,6 +714,7 @@ class Repl:
         self.created_sessions.append(new)
         _set(new, 'permission', old.permission)
         _set(new, 'effort', old.effort)
+        self._hook(new)
         self.session = new
         self.ctx.session = new
         self.lost = False
@@ -632,14 +725,20 @@ class Repl:
     # --- main loop ---------------------------------------------------------------
 
     def _prompt_idle(self):
+        draft, self.draft = self.draft, ''
         try:
-            return self.ps.prompt(PROMPT, default=self.draft)
+            line = self.ps.prompt(PROMPT, default=draft, pre_run=self._close_if_lost)
         except EOFError:
             return EOF
         except KeyboardInterrupt:
             return ''
-        finally:
-            self.draft = ''
+        if line is WAKE:  # The host went away; keep what was typed for after the reconnect.
+            self.draft = self.ps.default_buffer.text
+        return line
+
+    def _close_if_lost(self):
+        if self._session_lost():
+            self.ps.app.exit(result=WAKE)
 
     def run(self) -> int:
         keys.install_shift_enter()
@@ -658,6 +757,8 @@ class Repl:
                     continue
                 self.apply_idle_events()
                 line = self.queued.pop(0) if self.queued else self._prompt_idle()
+                if line is WAKE:
+                    continue
                 if line is EOF:
                     break
                 if line is EXIT:
@@ -668,7 +769,7 @@ class Repl:
                     self.handle(line)
                 except KeyboardInterrupt:
                     self.say('Interrupted.', 'yellow')
-            return 0
+            return self.exit_code
         finally:
             for made in self.created_sessions:  # The caller closes the session it gave us.
                 try:

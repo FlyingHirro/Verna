@@ -150,11 +150,13 @@ def run_shell(cmd: str, folder: str, timeout: float = SHELL_TIMEOUT) -> ShellRes
 @dataclass
 class ReplContext:
     """What a command may touch: the session (and its client), the REPL's status
-    numbers (ctx_used, ctx_max, rate, ...), and an optional picker
-    ``pick(title, labels) -> index | None`` for interactive choices."""
+    numbers (ctx_used, ctx_max, rate, ...), an optional picker
+    ``pick(title, labels) -> index | None`` for interactive choices, and an optional
+    ``say(text)`` for progress shown before a slow command finishes."""
     session: Any
     state: dict = field(default_factory=dict)
     pick: Optional[Callable[[str, list], Optional[int]]] = None
+    say: Optional[Callable[[str], None]] = None
 
 
 @dataclass
@@ -236,11 +238,21 @@ def _model_names(m):
     return [str(m.get('name') or ''), Path(path).stem, Path(path).name, path]
 
 
+DESKTOP_MODEL_NOTE = 'This also changes the model in the Verna desktop app.'
+
+
+def _desktop_note(ctx):
+    """Model changes are global: say so when the desktop app hosts the engine."""
+    return [DESKTOP_MODEL_NOTE] if getattr(ctx.session.connection, 'owner', None) == 'desktop' else []
+
+
 def _switch_model(ctx, model):
     client = ctx.session.client
-    result = client.set_model(model['path'])
     label = model.get('name') or model_label(model['path'])
-    lines = [f'Switched to {label}.']
+    if ctx.say:
+        ctx.say(f'Loading {label}…')
+    result = client.set_model(model['path'])
+    lines = [f'Switched to {label}.'] + _desktop_note(ctx)
     options = result.get('thinking') if isinstance(result, dict) else None
     effort = getattr(ctx.session, 'effort', None)
     if effort and isinstance(options, list) and effort not in {o.get('value') for o in options if isinstance(o, dict)}:
@@ -253,7 +265,8 @@ def _cmd_model(ctx, arg):
     client = ctx.session.client
     if arg.lower() == 'unload':
         client.unload_model()
-        return CommandResult('Model unloaded. It loads again with the next message.', refresh=True)
+        return CommandResult('\n'.join(['Model unloaded. It loads again with the next message.']
+                                       + _desktop_note(ctx)), refresh=True)
     models = [m for m in (client.models().get('models') or []) if isinstance(m, dict) and m.get('path')]
     if not models:
         return CommandResult('No models found in the Verna model library.')

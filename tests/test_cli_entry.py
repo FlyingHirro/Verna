@@ -107,7 +107,9 @@ class PrintModeTests(unittest.TestCase):
         self.assertEqual(json.loads(lines[2])["result"], "Hello")
 
     def test_print_mode_declines_approvals(self):
-        s = FakeSession(result=TurnResult("x", "completed"), confirm={"id": "1"})
+        s = FakeSession(result=TurnResult("x", "completed"),
+                        confirm={"id": "1", "name": "run_command", "args": {"command": "dir"},
+                                 "conversation_id": 41, "task_id": "t1"})
         run(self.opts(), s)
         self.assertEqual(s.answers, ["no"])
 
@@ -241,6 +243,7 @@ class FakeClient:
         self.streams_opened = 0
         self.closed = False
         self.send_error = None
+        self.seq = 0
 
     def open_session(self, folder, conversation_id=None, continue_latest=False):
         self.opened = (folder, conversation_id, continue_latest)
@@ -263,7 +266,8 @@ class FakeClient:
         self.queue.put(None)
 
     def push(self, event_kind, /, **data):
-        self.queue.put({"kind": event_kind, "data": data})
+        self.seq += 1  # The host's wire shape: {"seq", "kind", "data"}.
+        self.queue.put({"seq": self.seq, "kind": event_kind, "data": data})
 
     def send(self, text, *, attachments=(), autonomous=False, deep=False, thinking=None, permission):
         request_id = f"r{len(self.sent) + 1}"
@@ -391,12 +395,42 @@ class SessionTests(unittest.TestCase):
         client = FakeClient(script)
         session = self.session(client)
         seen = []
-        result, _ = self.turn(session, on_confirm=lambda e: seen.append(e["data"]["name"]) or "conversation",
-                              on_menu=lambda e: seen.append(e["data"]["question"]) or "b")
+        result, _ = self.turn(session, on_confirm=lambda d: seen.append(d["name"]) or "conversation",
+                              on_menu=lambda d: seen.append(d["question"]) or "b")
         self.assertEqual(result.status, "completed")
         self.assertEqual(seen, ["run_command", "Pick"])
         self.assertEqual(client.confirms, [("k1", "conversation")])
         self.assertEqual(client.menus, [("m1", "b")])
+
+    def test_session_reports_expired_open_prompt(self):
+        def script(client, rid):
+            client.push("confirm", id="k1", name="run_command", args={"command": "dir"},
+                        conversation_id=41, task_id="t1")
+
+        client = FakeClient(script)
+        session = self.session(client)
+        expired = threading.Event()
+        seen = []
+        session.on_expired = lambda pending_id: seen.append(pending_id) or expired.set()
+
+        def confirm(data):
+            client.push("confirm_closed", id=data["id"])  # The host timed the approval out.
+            self.assertTrue(expired.wait(5), "on_expired was not called for the open prompt")
+            client.push("finished", request_id="r1", status="cancelled", result="")
+            return "no"
+
+        result, _ = self.turn(session, on_confirm=confirm)
+        self.assertEqual(seen, ["k1"])
+        self.assertEqual(result.status, "cancelled")
+
+    def test_session_marks_lost_on_host_closing_while_idle(self):
+        client = FakeClient()
+        session = self.session(client)
+        lost = threading.Event()
+        session.on_lost = lost.set
+        client.push("host_closing", instance="abc")
+        self.assertTrue(lost.wait(5))
+        self.assertTrue(session.lost)
 
     def test_session_keyboard_interrupt_cancels_and_drains(self):
         def script(client, rid):

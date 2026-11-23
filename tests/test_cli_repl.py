@@ -687,15 +687,17 @@ class ReplTests(unittest.TestCase):
 
         class Client:
             conversation_id = None
+            closed = threading.Event()
 
             def open_session(self, folder, conversation_id=None, continue_latest=False):
                 made.append((folder, conversation_id, continue_latest))
 
             def events(self, after=0):
+                self.closed.wait(20)  # A live stream stays open until close_events().
                 return iter(())
 
             def close_events(self):
-                pass
+                self.closed.set()
 
         def lose(session, text, on_event, on_confirm, on_menu):
             session.lost = True
@@ -787,6 +789,228 @@ class ReplCarryOverTests(unittest.TestCase):
         self.assertEqual(''.join(shown), 'Let me look.\nThe file is small\n')
         out = self.repl.console.file.getvalue()
         self.assertLess(out.index('The file is small'), out.index('Done.'))
+
+
+# --- Final review: real engine/host event shapes ------------------------------
+
+import json
+from App.cli.client import HostLost
+
+
+def wire(seq, kind, **data):
+    """An event as the host sends it."""
+    return {'seq': seq, 'kind': kind, 'data': data}
+
+
+def error_result(message):
+    return json.dumps({'result_version': 1, 'ok': False, 'status': 'error', 'data': message,
+                       'error': {'code': 'error', 'message': message, 'retryable': None}})
+
+
+class EngineShapedEventTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.session = FakeSession(self.dir.name)
+        self.console = Console(file=io.StringIO(), width=200, color_system=None)
+        self.repl = repl.Repl(self.session, Options(), input=None, output=DummyOutput(), console=self.console,
+                              history=InMemoryHistory())
+
+    def out(self):
+        return self.console.file.getvalue()
+
+    def test_tool_lines_are_short_summaries_with_failure_marks(self):
+        big = 'x' * 12000
+        self.repl.on_event(wire(1, 'tool', conversation_id=5, name='file_ops', done=False,
+                                detail=json.dumps({'action': 'write', 'path': 'src/app.py', 'content': big})))
+        self.repl.on_event(wire(2, 'tool', conversation_id=5, name='file_ops', done=True,
+                                detail='{"ok": true}', status='returned'))
+        self.repl.on_event(wire(3, 'tool', conversation_id=5, name='run_command', done=False,
+                                detail=json.dumps({'command': 'dir /s', 'cwd': self.dir.name})))
+        self.repl.on_event(wire(4, 'tool', conversation_id=5, name='run_command', done=True,
+                                detail=error_result('Access is denied.'), status='error'))
+        out = self.out()
+        self.assertIn('⚙ file_ops write src/app.py', out)
+        self.assertIn('✓ file_ops write src/app.py', out)
+        self.assertIn('✗ run_command $ dir /s — Access is denied.', out)
+        self.assertNotIn('xxxxxxxxxx', out)
+        self.assertTrue(all(len(line) <= 160 for line in out.splitlines()), out)
+        self.repl.expand_tool()  # Ctrl+O still shows the whole result.
+        self.assertIn('Access is denied.', self.out().splitlines()[-1])
+
+    def test_long_tool_arguments_are_truncated_to_one_line(self):
+        self.repl.on_event(wire(1, 'tool', conversation_id=5, name='fetch_page', done=False,
+                                detail=json.dumps({'url': 'https://example.com/' + 'a/' * 200})))
+        line = [l for l in self.out().splitlines() if 'fetch_page' in l][0]
+        self.assertLessEqual(len(line), 120)
+        self.assertTrue(line.endswith('…'))
+
+    def test_update_plan_renders_as_checklist(self):
+        plan = [{'step': 'Read the code', 'status': 'completed'},
+                {'step': 'Fix the bug', 'status': 'in_progress'},
+                {'step': 'Run the tests', 'status': 'pending'}]
+        self.repl.on_event(wire(1, 'tool', conversation_id=5, name='update_plan', done=False,
+                                detail=json.dumps({'plan': plan, 'explanation': ''})))
+        self.repl.on_event(wire(2, 'tool', conversation_id=5, name='update_plan', done=True,
+                                detail='Plan updated.', status='returned'))
+        out = self.out()
+        self.assertIn('[x] Read the code', out)
+        self.assertIn('[>] Fix the bug', out)
+        self.assertIn('[ ] Run the tests', out)
+        self.assertNotIn('"plan"', out)
+
+    def test_task_events_show_queue_and_waiting(self):
+        self.repl.turn_done.clear()  # As during a turn.
+        self.repl.on_event(wire(1, 'task', task_id='t', conversation_id=5, status='queued',
+                                ui_request_id='r', queued_behind=0))
+        self.assertNotIn('Queued behind', self.out())  # Nothing ahead: it starts at once.
+        self.repl.on_event(wire(2, 'task', task_id='t', conversation_id=5, status='queued',
+                                ui_request_id='r', queued_behind=1))
+        self.repl.on_event(wire(3, 'task', task_id='t', conversation_id=5, status='queued',
+                                ui_request_id='r', queued_behind=1))
+        self.assertEqual(self.out().count('Queued behind another request…'), 1)
+        self.assertTrue(self.repl.toolbar().startswith('queued…'))
+        self.repl.on_event(wire(4, 'task', task_id='t', conversation_id=5, status='running', ui_request_id='r'))
+        self.assertTrue(self.repl.toolbar().startswith('working…'))
+        self.repl.on_event(wire(5, 'task', task_id='t', conversation_id=5, status='waiting', ui_request_id='r'))
+        self.assertTrue(self.repl.toolbar().startswith('waiting for approval…'))
+        self.repl.turn_done.set()
+
+    def test_active_skills_show_names(self):
+        self.session.client.skills = lambda: {
+            'catalog': {'skills': [{'name': 'review-code', 'description': 'Review code'}]},
+            'active': [{'name': 'review-code', 'description': 'Review code'}]}
+        self.repl.refresh()
+        self.assertEqual(self.repl.state['skills'], ['review-code'])
+        self.assertIn('skills: review-code', self.repl.toolbar())
+        self.assertNotIn("{'name'", self.repl.toolbar())
+
+    def test_request_expired_before_its_prompt_opened(self):
+        import concurrent.futures
+        self.repl._on_expired('k1')
+        future = concurrent.futures.Future()
+        with mock.patch.object(repl.approvals, 'ask_confirm', side_effect=AssertionError('must not ask')):
+            self.repl.requests.append((self.repl._confirm, {'id': 'k1', 'name': 'run_command',
+                                                            'args': {'command': 'dir'}}, future))
+            self.repl._process_requests()
+        self.assertEqual(future.result(1), 'no')
+        self.assertIn('That request expired.', self.out())
+
+
+class ExpiredPromptTests(unittest.TestCase):
+    def test_expire_closes_open_confirm_and_menu(self):
+        from prompt_toolkit.output.plain_text import PlainTextOutput
+        for ask, data, expected in ((approvals.ask_confirm, {'id': '1', 'name': 'run_command',
+                                                             'args': {'command': 'dir'}}, 'no'),
+                                    (approvals.ask_menu, {'id': '2', 'question': 'Which?',
+                                                          'options': ['a', 'b'], 'allow_custom': False}, None)):
+            rendered = io.StringIO()
+            box = {}
+            with create_pipe_input() as inp:
+                worker = threading.Thread(target=lambda: box.__setitem__(
+                    'answer', ask(data, input=inp, output=PlainTextOutput(rendered))), daemon=True)
+                worker.start()
+                deadline = time.monotonic() + 5
+                while approvals._active['app'] is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.2)
+                self.assertTrue(approvals.expire())
+                worker.join(5)
+            self.assertFalse(worker.is_alive(), 'the prompt stayed open')
+            self.assertEqual(box['answer'], expected)
+            self.assertIn('That request expired.', rendered.getvalue())
+
+
+class IdleHostLossTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def run_repl(self, first, second, feed, text=''):
+        console = Console(file=io.StringIO(), width=120, color_system=None)
+        out = {}
+        conn = FakeConnection('cli')
+        with create_pipe_input() as inp:
+            inp.send_text(text)
+            runner = threading.Thread(target=lambda: out.__setitem__('code', repl.run(
+                first, Options(), input=inp, output=DummyOutput(), console=console, history=InMemoryHistory(),
+                connect=lambda folder: conn, session_factory=lambda c, f, o: second)), daemon=True)
+            runner.start()
+            feed(inp, console)
+            runner.join(20)
+        self.assertFalse(runner.is_alive(), 'REPL did not finish')
+        return out.get('code'), console.file.getvalue()
+
+    def test_message_typed_after_silent_loss_goes_to_new_host(self):
+        first, second = FakeSession(self.dir.name), FakeSession(self.dir.name)
+
+        def feed(inp, console):
+            time.sleep(0.5)
+            first.lost = True  # The stream ended while the prompt was idle.
+            inp.send_text('hello\r/exit\r')
+
+        code, out = self.run_repl(first, second, feed)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(first.turns, [])
+        self.assertEqual([t[0] for t in second.turns], ['hello'])
+        self.assertIn('Reconnected', out)
+        self.assertLess(out.index('Reconnected'), len(out))
+
+    def test_loss_while_idle_is_announced_at_once(self):
+        first, second = FakeSession(self.dir.name), FakeSession(self.dir.name)
+
+        def feed(inp, console):
+            time.sleep(0.5)
+            first.lost = True
+            first.on_lost()  # What the session's reader thread does on HostLost/host_closing.
+            deadline = time.monotonic() + 5
+            while 'Reconnected' not in console.file.getvalue() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertIn('Lost the connection', console.file.getvalue())
+            inp.send_text('ft\r/exit\r')
+
+        code, out = self.run_repl(first, second, feed, text='half a dra')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(first.turns, [])
+        self.assertEqual([t[0] for t in second.turns], ['half a draft'])  # The draft survived the reconnect.
+
+    def test_command_retried_on_new_host_after_host_lost(self):
+        first, second = FakeSession(self.dir.name), FakeSession(self.dir.name)
+
+        def gone():
+            first.lost = True
+            raise HostLost('The Verna engine closed the connection.')
+
+        first.client.tools = gone
+
+        def feed(inp, console):
+            time.sleep(0.3)
+            inp.send_text('/tools\r/exit\r')
+
+        code, out = self.run_repl(first, second, feed)
+        self.assertEqual(code, 0, out)
+        self.assertIn('Tools:', out)  # The command ran again, on the new host.
+        self.assertIn('run_command', out)
+
+
+class ModelSwitchMessagesTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def test_switch_says_loading_and_desktop_effect(self):
+        said = []
+        session = FakeSession(self.dir.name, connection=FakeConnection('desktop'))
+        ctx = commands.ReplContext(session=session, state={}, say=said.append)
+        res = commands.dispatch('/model gemma', ctx)
+        self.assertEqual(said, ['Loading Gemma 3 12B…'])
+        self.assertIn('Switched to Gemma 3 12B.', res.output)
+        self.assertIn('desktop app', res.output)
+        res = commands.dispatch('/model unload', ctx)
+        self.assertIn('desktop app', res.output)
+        session = FakeSession(self.dir.name, connection=FakeConnection('cli', owned=(object(), FakeHost(1))))
+        res = commands.dispatch('/model gemma', commands.ReplContext(session=session, state={}))
+        self.assertNotIn('desktop', res.output)
 
 
 if __name__ == '__main__':

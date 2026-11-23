@@ -9,6 +9,7 @@ import requests
 from App.local_host import HEARTBEAT
 
 TIMEOUT = 10
+MODEL_TIMEOUT = 600  # POST /v1/model loads llama-server synchronously; big models take minutes.
 STREAM_TIMEOUT = (TIMEOUT, 2 * HEARTBEAT + 5)  # Several missed heartbeats mean the host hung.
 
 
@@ -47,7 +48,7 @@ class HostClient:
     another thread is reading, safely (it shuts the socket down instead of closing the
     response, which can deadlock on Windows).
 
-    Every call except the stream uses a 10 s timeout. Connection failures raise
+    Every call except the stream and model load/unload (600 s) uses a 10 s timeout. Connection failures raise
     ``HostLost``; non-2xx answers raise ``HostError`` (503, the host closing, raises
     ``HostLost``). ``tools()`` and ``conversations()`` return lists; the other calls
     return the host's JSON object.
@@ -86,11 +87,11 @@ class HostClient:
             raise HostLost(message)
         raise HostError(message, response.status_code)
 
-    def _request(self, method, path, data=None, params=None):
+    def _request(self, method, path, data=None, params=None, timeout=TIMEOUT):
         try:
             with _session() as session:
                 response = session.request(method, self.base_url + path, json=data, params=params,
-                                           headers=self._headers(), timeout=TIMEOUT)
+                                           headers=self._headers(), timeout=timeout)
                 return self._check(response)
         except requests.RequestException as exc:
             raise HostLost(f'Lost the connection to the Verna engine ({type(exc).__name__}).') from None
@@ -141,10 +142,10 @@ class HostClient:
         return self._request('GET', '/v1/models')
 
     def set_model(self, path: str):
-        return self._request('POST', '/v1/model', {'path': path})
+        return self._request('POST', '/v1/model', {'path': path}, timeout=MODEL_TIMEOUT)
 
     def unload_model(self):
-        return self._request('POST', '/v1/model', {'unload': True})
+        return self._request('POST', '/v1/model', {'unload': True}, timeout=MODEL_TIMEOUT)
 
     def thinking(self):
         return self._request('GET', '/v1/thinking')
