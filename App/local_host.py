@@ -33,6 +33,7 @@ HEARTBEAT = 15.0
 BODY_LIMIT = 1048576
 TEXT_LIMIT = 200000
 EVENT_BACKLOG = 4096
+START_SLACK = 2.0  # Seconds; process create_time vs registration `started` clock granularity.
 CONVERSATION_KINDS = frozenset({'text', 'thought', 'tool', 'progress', 'task'})
 _registration_lock = threading.Lock()
 _live_instances = set()  # Hosts running in this process; same-pid registrations of these are never stolen.
@@ -50,9 +51,20 @@ def _load(path):
     return data if isinstance(data, dict) else None
 
 
+def _owner_alive(data):
+    """The pid is alive and is still the process that registered (not a reused pid)."""
+    pid, started = data.get('pid'), data.get('started')
+    if not _alive(pid) or isinstance(started, bool) or not isinstance(started, (int, float)):
+        return False
+    try:
+        return psutil.Process(pid).create_time() <= started + START_SLACK
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
+
+
 def read_registration(path=REGISTRATION):
     data = _load(path)
-    return data if data and _alive(data.get('pid')) else None
+    return data if data and _owner_alive(data) else None
 
 
 def live_cli_host(path=REGISTRATION):

@@ -326,6 +326,7 @@ class CliClientTests(unittest.TestCase):
             client.set_model('C:/elsewhere/x.gguf')
         self.assertEqual(caught.exception.status, 400)
         self.assertIn('model library', str(caught.exception))
+        self.assertEqual(client.cancel(), {'ok': True})  # Running: the client's turn is cancelled.
         release.set()
         reader.next('finished')
 
@@ -356,7 +357,8 @@ class CliClientTests(unittest.TestCase):
         self.assertIsNone(client.conversation_id)
         client.conversation('open', conversation_id=cid)
         self.assertEqual(client.conversation_id, cid)
-        self.assertEqual(client.cancel(), {'ok': True})
+        self.assertEqual(client.cancel(), {'ok': False})  # Idle: nothing of this client's to cancel.
+        engine.cancelar_modo_autonomo.assert_not_called()
         with self.assertRaises(HostError):
             client.menu('missing', None)
         # continue_latest maps to the host's `continue` flag.

@@ -174,10 +174,32 @@ class LocalHostTests(unittest.TestCase):
 
     # --- registration ------------------------------------------------------
 
-    def write_registration(self, pid, owner='desktop', instance='other'):
+    def write_registration(self, pid, owner='desktop', instance='other', started=None):
+        started = time.time() if started is None else started
         self.registration.write_text(json.dumps({'pid': pid, 'port': 1, 'token': 't', 'owner': owner,
-                                                 'instance': instance, 'started': 0}), encoding='utf-8')
+                                                 'instance': instance, 'started': started}), encoding='utf-8')
         return self.registration.read_bytes()
+
+    def test_read_registration_rejects_reused_pid(self):
+        import psutil
+        parent = os.getppid()
+        born = psutil.Process(parent).create_time()
+        self.write_registration(parent, started=born + 1)
+        self.assertEqual(read_registration(self.registration)['pid'], parent)
+        self.write_registration(parent, started=born - 1)  # Within the clock-granularity slack.
+        self.assertIsNotNone(read_registration(self.registration))
+        # The pid is alive but its process was created after the host registered: a reused pid.
+        self.write_registration(parent, started=born - 60)
+        self.assertIsNone(read_registration(self.registration))
+        self.assertTrue(self.host.register())  # A reused pid's registration is replaced.
+        self.write_registration(parent, started=born + 1)
+        with patch('psutil.Process', side_effect=psutil.AccessDenied(parent)):
+            self.assertIsNone(read_registration(self.registration))
+        with patch('psutil.Process', side_effect=psutil.NoSuchProcess(parent)):
+            self.assertIsNone(read_registration(self.registration))
+        self.registration.write_text(json.dumps({'pid': parent, 'port': 1, 'token': 't', 'owner': 'desktop',
+                                                 'instance': 'x'}), encoding='utf-8')
+        self.assertIsNone(read_registration(self.registration))  # No start time: cannot prove it is the owner.
 
     def test_register_does_not_overwrite_live_other_pid(self):
         before = self.write_registration(os.getppid())
