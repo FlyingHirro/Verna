@@ -149,12 +149,20 @@ def event(task_id, kind, text, **extra):
 
 
 def owned_by_live_process(task):
-    """Whether another, still running process (e.g. the CLI host) owns this task."""
+    """Whether another, still running process (e.g. the CLI host) owns this task.
+
+    A process created after the task started is a reused PID, not the owner.
+    """
     owner = task.get('owner_pid')
     if not owner or owner == os.getpid():
         return False
     import psutil
-    return psutil.pid_exists(owner)
+    try:
+        if not psutil.pid_exists(owner):
+            return False
+        return psutil.Process(owner).create_time() <= task.get('started', 0)
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return False
 
 
 def interrupt_stale(skip_live_owners=True):

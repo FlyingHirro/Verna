@@ -226,19 +226,10 @@ class Api(VernaEngine):
         return [item for item in suggest(texto, exclude=active) if not item['auto']]
 
     def listar_skills_ativas(self):
-        core = self._cores.get(self.conversation_id_ativa)
-        return core.active_skills() if core else []
+        return self.skills_ativas(self.conversation_id_ativa)
 
     def desativar_skill(self, nome):
-        # History is edited in place; never while that conversation is generating.
-        with self._state_lock:
-            core = self._cores.get(self.conversation_id_ativa)
-            if core is not None and core is self._core_ativo:
-                return {'ok': False, 'active': core.active_skills(),
-                        'error': 'Aguarde a resposta terminar para desativar a skill.'}
-            released = bool(core and core._release_skill(nome))
-            return {'ok': released, 'active': core.active_skills() if core else [],
-                    **({} if released else {'error': f'A skill {nome} não está ativa.'})}
+        return self.alternar_skill(self.conversation_id_ativa, nome, False)
 
     def obter_configuracao_modelo(self):
         from tools.llamacpp_backend.factory import runtime_settings

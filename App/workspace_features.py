@@ -16,11 +16,11 @@ from App.voice_service import VoiceService
 
 
 class WorkspaceFeatures:
-    def _init_workspace(self):
+    def _init_workspace(self, voice=True):
         self._workspace_stop = threading.Event()
         self._workspace_thread = None
         self._workspace_task = None
-        self._voice = VoiceService()
+        self._voice = VoiceService() if voice else None  # A headless engine has no voice.
         self._routine_lock = threading.Lock()
         self._artifact_candidates = {}
         self._task_queue = []
@@ -74,7 +74,8 @@ class WorkspaceFeatures:
         if self._event_triggers:
             self._event_triggers.close()
         self.cancelar_modo_autonomo()
-        self._voice.close()
+        if self._voice:
+            self._voice.close()
         if self._workspace_thread:
             self._workspace_thread.join(timeout=2)
 
@@ -228,9 +229,10 @@ class WorkspaceFeatures:
                 core._on_tool_result = lambda n, r: self._execution_tool(task_id, conversation_id, n, r, True)
                 if channel is not None:
                     core._confirm = lambda n, a: self._channel_call(
-                        task_id, lambda: channel.confirm(task_id, conversation_id, n, a))
+                        task_id, lambda: channel.confirm(task_id, conversation_id, n, a), False)
                     core._interact = lambda a: self._channel_call(
-                        task_id, lambda: channel.interact(task_id, conversation_id, a))
+                        task_id, lambda: channel.interact(task_id, conversation_id, a),
+                        {'cancelled': True, 'reason': 'Owning task is no longer active'})
                 else:
                     core._confirm = lambda n, a: self._confirm_task(task_id, conversation_id, n, a)
                     core._interact = lambda a: self._interact_task(task_id, conversation_id, a)
@@ -341,8 +343,13 @@ class WorkspaceFeatures:
             return {'cancelled': True, 'reason': 'Owning task is no longer active'}
         return self._interact(args, task_id, conversation_id)
 
-    def _channel_call(self, task_id, ask):
-        """A client answers this task's approval; the task waits meanwhile, as with the desktop dialog."""
+    def _channel_call(self, task_id, ask, inactive):
+        """A client answers this task's approval; the task waits meanwhile, as with the desktop dialog.
+
+        Like _confirm_task, a task that is no longer the active one gets `inactive` and nobody is asked.
+        """
+        if self._workspace_task != task_id:
+            return inactive
         store.update('task', task_id, {'status': 'waiting'})
         self._workspace_push(task_id)
         try:

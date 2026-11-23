@@ -25,7 +25,7 @@ class VernaEngine(WorkspaceFeatures):
         self._listeners = []
         self._listeners_lock = threading.Lock()
         self._window = None
-        self._init_workspace()
+        self._init_workspace(voice=not headless)
         self._confirm_event = threading.Event()
         self._confirm_result = False
         self._confirm_lock = threading.Lock()
@@ -68,13 +68,12 @@ class VernaEngine(WorkspaceFeatures):
 
     def _recover_own_tasks(self):
         """Mark CLI tasks whose owning process is gone as interrupted; never touch desktop tasks."""
-        import psutil
         from tools import workspace_store
         for task in workspace_store.listing('task'):
             if task.get('origin') != 'cli' or task.get('status') not in ACTIVE_TASK_STATUSES:
                 continue
-            owner = task.get('owner_pid')
-            if owner and psutil.pid_exists(owner):
+            # At startup a task carrying this host's own pid is stale too (owned_by_live_process says no).
+            if workspace_store.owned_by_live_process(task):
                 continue
             workspace_store.update('task', task['id'], {'status': 'interrupted'})
 
@@ -101,7 +100,7 @@ class VernaEngine(WorkspaceFeatures):
             try:
                 listener(kind, data)
             except Exception as exc:  # One broken client must not stop a task.
-                print(f'[engine] listener failed on {kind}: {type(exc).__name__}: {exc}')
+                print(f'[engine] listener failed on {kind}: {type(exc).__name__}')  # Never log conversation text.
 
     # --- conversation core cache --------------------------------------------
 

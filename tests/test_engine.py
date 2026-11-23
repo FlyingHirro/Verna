@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -59,7 +60,6 @@ class EngineTests(unittest.TestCase):
         FakeCore.instances = []
         from App.engine import VernaEngine
         self.engine = VernaEngine(headless=True)
-        self.addCleanup(self.engine._voice.close)
         self.cid = chats.criar_conversa('Engine')
 
     def test_headless_engine_has_no_window_or_scheduler(self):
@@ -69,6 +69,14 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(self.engine._event_triggers)
         for name in ('_reminder_scheduler', '_runtime_services', '_mobile', '_speaker', '_handsfree'):
             self.assertFalse(hasattr(self.engine, name), name)
+
+    def test_headless_engine_has_no_voice(self):
+        self.assertIsNone(self.engine._voice)
+        with patch('App.workspace_features.VoiceService') as voice:
+            from App.engine import VernaEngine
+            VernaEngine(headless=True)
+        voice.assert_not_called()
+        self.engine._stop_workspace()  # Shutting down without voice is fine.
 
     def test_engine_import_does_not_load_webview(self):
         code = 'import sys, App.engine; print("webview" in sys.modules)'
@@ -80,11 +88,16 @@ class EngineTests(unittest.TestCase):
     def test_listener_receives_published_events_and_unsubscribes(self):
         seen = []
         unsubscribe = self.engine.add_listener(lambda kind, data: seen.append((kind, data)))
-        self.engine.add_listener(Mock(side_effect=RuntimeError('broken listener')))
-        self.engine._publish('progress', {'conversation_id': 1, 'text': 'a'})
+        self.engine.add_listener(Mock(side_effect=RuntimeError('secret conversation text')))
+        with patch('builtins.print') as log:
+            self.engine._publish('progress', {'conversation_id': 1, 'text': 'a'})
         self.assertEqual(seen, [('progress', {'conversation_id': 1, 'text': 'a'})])
+        logged = ' '.join(str(c.args) for c in log.call_args_list)
+        self.assertIn('RuntimeError', logged)
+        self.assertNotIn('secret', logged)  # Never log conversation text.
         unsubscribe()
-        self.engine._publish('progress', {'conversation_id': 1, 'text': 'b'})
+        with patch('builtins.print'):
+            self.engine._publish('progress', {'conversation_id': 1, 'text': 'b'})
         self.assertEqual(len(seen), 1)
         unsubscribe()  # Repeatable.
 
@@ -130,6 +143,25 @@ class EngineTests(unittest.TestCase):
         channel.interact.assert_called_once_with(task['id'], self.cid, {'question': 'Q?'})
         self.assertEqual(answer['answer'], 'A')
 
+    def test_channel_guard_after_task_end(self):
+        channel = Mock()
+        captured = {}
+
+        def grab(text, **kwargs):
+            core = FakeCore.instances[0]
+            captured['confirm'], captured['interact'] = core._confirm, core._interact
+            return 'done'
+        with patch.object(FakeCore, 'enviar_mensagem', side_effect=grab):
+            self.engine._run_desktop_task(self.cid, 'x', channel=channel)
+        task = store.listing('task')[0]
+        # The task has ended: a late approval request must not reach the client.
+        self.assertIs(captured['confirm']('write_file', {'path': 'late.txt'}), False)
+        self.assertEqual(captured['interact']({'question': 'Q?'}),
+                         {'cancelled': True, 'reason': 'Owning task is no longer active'})
+        channel.confirm.assert_not_called()
+        channel.interact.assert_not_called()
+        self.assertEqual(store.get('task', task['id'])['status'], 'completed')
+
     def test_without_channel_headless_confirm_is_denied(self):
         answer = self.engine._run_desktop_task(self.cid, 'x')
         self.assertEqual(answer, 'decision=False')
@@ -154,7 +186,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(tasks['y']['owner_pid'], os.getpid())
 
     def test_interrupt_stale_skips_live_other_owner(self):
-        store.save('task', {'status': 'running', 'owner_pid': os.getppid()}, 'live')
+        store.save('task', {'status': 'running', 'owner_pid': os.getppid(), 'started': time.time()}, 'live')
         store.save('task', {'status': 'running', 'owner_pid': DEAD_PID}, 'dead')
         store.save('task', {'status': 'waiting', 'owner_pid': os.getpid()}, 'mine')
         store.save('task', {'status': 'queued'}, 'legacy')
@@ -165,9 +197,24 @@ class EngineTests(unittest.TestCase):
         store.interrupt_stale(skip_live_owners=False)
         self.assertEqual(store.get('task', 'live')['status'], 'interrupted')
 
+    def test_owned_by_live_process_rejects_reused_pid(self):
+        import psutil
+        parent = os.getppid()
+        born = psutil.Process(parent).create_time()
+        self.assertTrue(store.owned_by_live_process({'owner_pid': parent, 'started': born + 1}))
+        # The pid is alive but the process was created after the task started: a reused pid.
+        self.assertFalse(store.owned_by_live_process({'owner_pid': parent, 'started': born - 60}))
+        self.assertFalse(store.owned_by_live_process({'owner_pid': DEAD_PID, 'started': born + 1}))
+        self.assertFalse(store.owned_by_live_process({'owner_pid': os.getpid(), 'started': born + 1}))
+        with patch('psutil.Process', side_effect=psutil.AccessDenied(parent)):
+            self.assertFalse(store.owned_by_live_process({'owner_pid': parent, 'started': born + 1}))
+        store.save('task', {'status': 'running', 'owner_pid': parent, 'started': born - 60}, 'reused')
+        store.interrupt_stale()
+        self.assertEqual(store.get('task', 'reused')['status'], 'interrupted')
+
     def test_desktop_recovery_leaves_live_cli_tasks_alone(self):
         from App.ui_session import recover
-        store.save('task', {'status': 'running', 'owner_pid': os.getppid(), 'origin': 'cli',
+        store.save('task', {'status': 'running', 'owner_pid': os.getppid(), 'origin': 'cli', 'started': time.time(),
                             'conversation_id': self.cid, 'objective': 'x'}, 'live')
         store.save('task', {'status': 'running', 'conversation_id': self.cid, 'objective': 'x'}, 'old')
         result = recover()
@@ -177,13 +224,15 @@ class EngineTests(unittest.TestCase):
 
     def test_recover_own_tasks_only_touches_dead_cli_tasks(self):
         store.save('task', {'status': 'running', 'origin': 'cli', 'owner_pid': DEAD_PID}, 'cli-dead')
-        store.save('task', {'status': 'waiting', 'origin': 'cli', 'owner_pid': os.getppid()}, 'cli-live')
+        store.save('task', {'status': 'waiting', 'origin': 'cli', 'owner_pid': os.getppid(), 'started': time.time()}, 'cli-live')
+        store.save('task', {'status': 'running', 'origin': 'cli', 'owner_pid': os.getpid(), 'started': time.time()}, 'cli-own')
         store.save('task', {'status': 'running', 'origin': 'desktop', 'owner_pid': DEAD_PID}, 'desktop-dead')
         store.save('task', {'status': 'running', 'owner_pid': DEAD_PID}, 'no-origin')
         store.save('task', {'status': 'completed', 'origin': 'cli', 'owner_pid': DEAD_PID}, 'cli-done')
         self.engine.start()
         self.assertEqual(store.get('task', 'cli-dead')['status'], 'interrupted')
         self.assertEqual(store.get('task', 'cli-live')['status'], 'waiting')
+        self.assertEqual(store.get('task', 'cli-own')['status'], 'interrupted')  # Host's own pid at startup is stale.
         self.assertEqual(store.get('task', 'desktop-dead')['status'], 'running')
         self.assertEqual(store.get('task', 'no-origin')['status'], 'running')
         self.assertEqual(store.get('task', 'cli-done')['status'], 'completed')
