@@ -387,7 +387,7 @@ class EngineTests(unittest.TestCase):
 
     def test_stop_closes_shared_resources(self):
         with patch('tools.mcp_client.close_all') as mcp, \
-                patch('tools.llamacpp_backend.factory.shutdown') as shutdown, \
+                patch('tools.inference_backend.shutdown') as shutdown, \
                 patch('tools.action_log.close_session') as close:
             self.engine._stop()
         mcp.assert_called_once()

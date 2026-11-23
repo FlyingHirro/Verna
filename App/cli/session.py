@@ -148,10 +148,15 @@ class Session:
     def select_model(self, spec, on_loading=None):
         """Switch to the model ``spec`` names (unless it is already selected); ``on_loading(path)``
         is called before the switch, which can take minutes while the model loads."""
-        models = self.client.models().get('models') or []
+        data = self.client.models() or {}
+        if data.get('backend') == 'strata' and data.get('error'):
+            raise ModelChoiceError(str(data['error']))
+        models = data.get('models') or []
+        if data.get('backend') == 'strata' and not models:
+            raise ModelChoiceError('No Strata presets found. Save one in the Strata app first.')
         path = resolve_model(spec, models)
         if not any(isinstance(m, dict) and m.get('path') == path and m.get('selected') for m in models):
-            if on_loading:
+            if on_loading and data.get('backend') != 'strata':  # A Strata preset is saved, not loaded, here.
                 on_loading(path)
             self.client.set_model(path)
         return path

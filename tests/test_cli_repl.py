@@ -1100,6 +1100,93 @@ class ModelSwitchMessagesTests(unittest.TestCase):
         self.assertNotIn('desktop', res.output)
 
 
+class StrataClient(FakeClient):
+    """What the host answers when Strata is the active backend: presets, not GGUFs."""
+
+    def __init__(self, presets=None, stopped=True, error=None):
+        super().__init__()
+        self.model_list = presets if presets is not None else [
+            {'name': 'Qwen Flash', 'path': 'Qwen Flash', 'backend': 'strata', 'model': 'Qwen3.5-35B', 'selected': True},
+            {'name': 'Gemma Fast', 'path': 'Gemma Fast', 'backend': 'strata', 'model': None, 'selected': False}]
+        self.stopped, self.error = stopped, error
+
+    def models(self):
+        return {'backend': 'strata', 'directory': '', 'models': self.model_list, 'loaded': False,
+                **({'error': self.error} if self.error else {})}
+
+    def set_model(self, path):
+        self.calls.append(('set_model', path))
+        return {'ok': True, 'backend': 'strata', 'preset': path}
+
+    def unload_model(self):
+        self.calls.append(('unload_model',))
+        return {'ok': True, 'backend': 'strata', 'stopped': self.stopped}
+
+    def state(self):
+        return {**super().state(), 'backend': 'strata', 'model': 'Qwen Flash', 'loaded': False}
+
+
+class StrataModelCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.session = FakeSession(self.dir.name)
+        self.said = []
+        self.ctx = commands.ReplContext(session=self.session, state={}, say=self.said.append)
+
+    def use(self, client):
+        self.session.client = client
+        return client
+
+    def test_model_lists_and_picks_strata_presets(self):
+        client = self.use(StrataClient())
+        out = commands.dispatch('/model', self.ctx).output
+        self.assertIn('* Qwen Flash  (Strata preset: Qwen3.5-35B)', out)
+        self.assertIn('  Gemma Fast  (Strata preset)', out)
+        self.assertNotIn('.gguf', out)
+        res = commands.dispatch('/model gemma', self.ctx)
+        self.assertEqual(client.calls, [('set_model', 'Gemma Fast')])
+        self.assertIn('Strata preset Gemma Fast', res.output)
+        self.assertEqual(self.said, [])  # Nothing is loaded here: no "Loading…" line.
+
+    def test_model_unload_under_strata_says_what_happened(self):
+        self.use(StrataClient(stopped=True))
+        self.assertIn('Strata model stopped', commands.dispatch('/model unload', self.ctx).output)
+        self.use(StrataClient(stopped=False))
+        self.assertIn('stop it in the Strata app', commands.dispatch('/model unload', self.ctx).output)
+
+    def test_no_presets_or_listing_error(self):
+        self.use(StrataClient(presets=[]))
+        self.assertIn('No Strata presets found', commands.dispatch('/model', self.ctx).output)
+        client = self.use(StrataClient(error='The active backend is Strata and its presets could not be listed; '
+                                             'pick a preset in the desktop Settings.'))
+        self.assertIn('desktop Settings', commands.dispatch('/model x', self.ctx).output)
+        self.assertEqual(client.calls, [])
+
+    def test_status_shows_backend_and_model(self):
+        self.use(StrataClient())
+        out = commands.dispatch('/status', self.ctx).output
+        self.assertRegex(out, r'Backend:\s+Strata')
+        self.assertIn('Qwen Flash (not loaded)', out)
+        self.use(FakeClient())
+        self.assertRegex(commands.dispatch('/status', self.ctx).output, r'Backend:\s+llama\.cpp')
+
+    def test_model_flag_picks_a_preset_without_loading_notice(self):
+        from App.cli.session import ModelChoiceError, Session
+        session = Session.__new__(Session)  # select_model only needs the client.
+        session.client = StrataClient()
+        loading = []
+        self.assertEqual(session.select_model('gemma fast', on_loading=loading.append), 'Gemma Fast')
+        self.assertEqual(session.client.calls, [('set_model', 'Gemma Fast')])
+        self.assertEqual(loading, [])
+        session.client = StrataClient(presets=[])
+        with self.assertRaisesRegex(ModelChoiceError, 'No Strata presets'):
+            session.select_model('x')
+        session.client = StrataClient(error='presets could not be listed')
+        with self.assertRaisesRegex(ModelChoiceError, 'could not be listed'):
+            session.select_model('x')
+
+
 if __name__ == '__main__':
     unittest.main()
 

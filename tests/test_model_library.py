@@ -25,7 +25,7 @@ class ModelLibraryTests(unittest.TestCase):
         self.assertEqual(info['thinking_values'],[False,'low','medium','xhigh'])
         self.assertEqual(info['thinking_default'],'medium')
         info['context']=8192
-        with patch.object(factory,'metadata',return_value=info):
+        with patch('tools.inference_backend.metadata',return_value=info):
             options=opcoes_nivel_thinking()
             self.assertEqual([o['value'] for o in options],['desligado','baixo','medio','muito_alto'])
             self.assertEqual(next(o['value'] for o in options if o['default']),'medio')
@@ -71,7 +71,7 @@ class ModelLibraryTests(unittest.TestCase):
     def test_core_uses_selected_context_and_supported_thinking_values(self):
         from App.verna_core import VernaCore
         core=VernaCore(None,persistir=False,nivel_thinking='alto')
-        with patch.object(factory,'metadata',return_value={'context':8192,'thinking_values':[False]}):
+        with patch('tools.inference_backend.metadata',return_value={'context':8192,'thinking_values':[False]}):
             self.assertEqual(core._opcoes_thinking(),(False,8192))
 
     def test_metadata_reports_imatrix_recorded_by_llama_quantize(self):

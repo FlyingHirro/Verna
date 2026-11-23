@@ -311,7 +311,10 @@ as trusted, except a drive root, home or its ancestors, and Windows system folde
 setting is untouched. Headless runs chat only: no routines, triggers, reminders,
 Discord, voice or mobile; an owning terminal logs engine output to
 DATA_DIR/cli-logs. While a terminal owns the model the desktop yields with a
-notice: no model loads or turns; task resumes are refused and routines marked missed.
+notice: no model loads or turns; task resumes are refused and routines marked missed;
+backend switches and Strata updates are refused too. With Strata as the backend, `/model`,
+`/model unload` and `--model` list/pick Strata presets (as Settings does) and stop
+only a Verna-started instance; they never load a llama.cpp GGUF.
 Known limitation: cancelling is per conversation in the engine, so one terminal
 disconnecting or cancelling can also cancel another terminal's (or the desktop's)
 queued turn in the same conversation; per-request cancel targeting is deferred.

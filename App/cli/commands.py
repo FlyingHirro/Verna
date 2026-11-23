@@ -246,9 +246,17 @@ def _desktop_note(ctx):
     return [DESKTOP_MODEL_NOTE] if getattr(ctx.session.connection, 'owner', None) == 'desktop' else []
 
 
+def _is_strata(item) -> bool:
+    return isinstance(item, dict) and item.get('backend') == 'strata'
+
+
 def _switch_model(ctx, model):
     client = ctx.session.client
     label = model.get('name') or model_label(model['path'])
+    if _is_strata(model):  # Saving a preset is instant; Strata starts it with the next message.
+        client.set_model(model['path'])
+        return CommandResult('\n'.join([f'Switched to the Strata preset {label}. It starts with the next message.']
+                                       + _desktop_note(ctx)), refresh=True)
     if ctx.say:
         ctx.say(f'Loading {label}…')
     result = client.set_model(model['path'])
@@ -264,15 +272,25 @@ def _switch_model(ctx, model):
 def _cmd_model(ctx, arg):
     client = ctx.session.client
     if arg.lower() == 'unload':
-        client.unload_model()
-        return CommandResult('\n'.join(['Model unloaded. It loads again with the next message.']
-                                       + _desktop_note(ctx)), refresh=True)
-    models = [m for m in (client.models().get('models') or []) if isinstance(m, dict) and m.get('path')]
+        result = client.unload_model()
+        if _is_strata(result) and not result.get('stopped'):
+            text = 'Verna did not start the Strata model, so it keeps running; stop it in the Strata app.'
+        elif _is_strata(result):
+            text = 'Strata model stopped. It starts again with the next message.'
+        else:
+            text = 'Model unloaded. It loads again with the next message.'
+        return CommandResult('\n'.join([text] + _desktop_note(ctx)), refresh=True)
+    data = client.models() or {}
+    models = [m for m in (data.get('models') or []) if isinstance(m, dict) and m.get('path')]
+    if _is_strata(data) and data.get('error'):
+        return CommandResult(str(data['error']))
     if not models:
-        return CommandResult('No models found in the Verna model library.')
+        return CommandResult('No Strata presets found. Save one in the Strata app first.' if _is_strata(data)
+                             else 'No models found in the Verna model library.')
     if not arg:
         labels = [('* ' if m.get('selected') else '  ') + str(m.get('name') or model_label(m['path']))
-                  + f"  ({Path(m['path']).name})" for m in models]
+                  + (f"  (Strata preset{': ' + str(m['model']) if m.get('model') else ''})" if _is_strata(m)
+                     else f"  ({Path(m['path']).name})") for m in models]
         if ctx.pick:
             index = ctx.pick('Choose a model', labels)
             if index is None:
@@ -433,6 +451,7 @@ def _cmd_status(ctx, arg):
     rows = [
         ('Engine', owner_label(session.connection)),
         ('Host', getattr(client, 'base_url', '')),
+        ('Backend', 'Strata' if state.get('backend') == 'strata' else 'llama.cpp'),
         ('Model', model_label(state.get('model')) + ('' if state.get('loaded') else ' (not loaded)')),
         ('Effort', getattr(session, 'effort', None) or 'default'),
         ('Permission', session.permission),

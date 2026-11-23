@@ -494,7 +494,11 @@ class LocalHost:
                 client.channel.resolve(pending['id'], 'menu', value)
             return 200, {'ok': True}
         if method == 'GET' and path == '/v1/models':
-            return 200, {**self.engine.listar_modelos(), 'loaded': bool(self._runtime().get('loaded'))}
+            loaded = bool(self._runtime().get('loaded'))
+            backend, preset = self._backend()
+            if backend == 'strata':  # Strata presets, never the llama.cpp GGUF library.
+                return 200, {**self._strata_presets(preset), 'loaded': loaded}
+            return 200, {**self.engine.listar_modelos(), 'backend': 'llamacpp', 'loaded': loaded}
         if method == 'POST' and path == '/v1/model':
             return self.set_model(data)
         if method == 'GET' and path == '/v1/thinking':
@@ -529,8 +533,15 @@ class LocalHost:
         if method == 'GET' and path == '/v1/state':
             client = self.client(arg('client_id'))
             runtime = self._runtime()
+            backend, preset = self._backend()
+            model, context = runtime.get('model'), runtime.get('context')
+            if backend == 'strata':
+                # The served model's name once connected, else the preset that starts with the next message.
+                info = self._metadata()
+                model = info.get('model') or preset
+                context = info.get('context') if runtime.get('loaded') else None  # A guess until connected.
             queue = getattr(self.engine, '_task_queue', None)
-            return 200, {'owner': self.owner, 'model': runtime.get('model'), 'context': runtime.get('context'),
+            return 200, {'owner': self.owner, 'backend': backend, 'model': model, 'context': context,
                          'loaded': bool(runtime.get('loaded')),
                          'queue_length': len(queue) if isinstance(queue, list) else 0,
                          'permission_default': permissions.get_level(),
@@ -545,6 +556,37 @@ class LocalHost:
             return result if isinstance(result, dict) else {}
         except Exception:
             return {}
+
+    @staticmethod
+    def _backend():
+        """The chat backend's name and the saved Strata preset (llama.cpp when unreadable)."""
+        try:
+            from tools.inference_backend import load_config
+            config = load_config()
+            return config['backend'], config['strata']['preset']
+        except Exception:
+            return 'llamacpp', None
+
+    @staticmethod
+    def _metadata():
+        try:
+            from tools.inference_backend import metadata
+            result = metadata(None)
+            return result if isinstance(result, dict) else {}
+        except Exception:
+            return {}
+
+    def _strata_presets(self, selected):
+        """Strata presets shaped like the model library (name doubles as path)."""
+        result = self.engine.listar_presets_strata()
+        models = [{'name': item['name'], 'path': item['name'], 'backend': 'strata', 'model': item.get('model'),
+                   'context': item.get('context'), 'selected': item['name'] == selected}
+                  for item in result.get('presets') or []
+                  if isinstance(item, dict) and isinstance(item.get('name'), str) and item['name']]
+        listing = {'backend': 'strata', 'directory': '', 'models': models, 'errors': []}
+        if not result.get('ok'):
+            listing['error'] = STRATA_LIST_ERROR
+        return listing
 
     # --- operations --------------------------------------------------------
 
@@ -670,6 +712,9 @@ class LocalHost:
         return status if status in FINAL_STATUSES else None
 
     def set_model(self, data):
+        backend, preset = self._backend()
+        if backend == 'strata':
+            return self._set_strata_preset(data, preset)
         if data.get('unload') is True:
             result = self.engine.descarregar_modelo()
             event = {'path': None, 'unloaded': True}
@@ -684,6 +729,27 @@ class LocalHost:
             return 409, {'ok': False, 'error': _english_error(result.get('error'), 'Could not change the model.')}
         self.broadcast('model', event)
         return 200, result
+
+    def _set_strata_preset(self, data, selected):
+        """/model under Strata: pick a saved preset (as the desktop Settings does) or stop Verna's instance."""
+        if data.get('unload') is True:
+            ours = bool(self._runtime().get('started_by_verna'))
+            result = self.engine.descarregar_modelo()  # inference_backend: stops only an instance Verna started.
+            event, extra = {'path': None, 'unloaded': True, 'backend': 'strata'}, {'stopped': ours}
+        else:
+            path = data.get('path')
+            listing = self._strata_presets(selected)
+            if listing.get('error'):
+                return 409, {'ok': False, 'error': listing['error']}
+            if not isinstance(path, str) or path not in {m['path'] for m in listing['models']}:
+                raise ValueError(STRATA_PICK)
+            # Saves the preset; Strata starts it with the next message (never beside another model).
+            result = self.engine.definir_backend('strata', path)
+            event, extra = {'path': path, 'unloaded': False, 'backend': 'strata'}, {}
+        if not result.get('ok'):
+            return 409, {'ok': False, 'error': _english_error(result.get('error'), 'Could not change the Strata preset.')}
+        self.broadcast('model', event)
+        return 200, {**result, **extra, 'backend': 'strata'}
 
     def conversation_action(self, data):
         client = self.client(data.get('client_id'))
@@ -713,6 +779,9 @@ class LocalHost:
             client.folder = folder or client.home
             return 200, {'conversation_id': client.conversation_id, 'folder': client.folder}
 
+
+STRATA_PICK = 'The active backend is Strata; pick one of its saved presets (type /model to list them).'
+STRATA_LIST_ERROR = 'The active backend is Strata and its presets could not be listed; pick a preset in the desktop Settings.'
 
 _ENGINE_REFUSALS = (
     ('Aguarde a geração terminar', 'Wait for the current answer to finish.'),

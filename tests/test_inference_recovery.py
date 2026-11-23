@@ -102,7 +102,7 @@ class RecoveryTests(unittest.TestCase):
             for level, expected in (('ligado', True), ('desligado', False), ('baixo', 'low')):
                 with self.subTest(method=method, level=level):
                     core = VernaCore(None, persistir=False, nivel_thinking=level)
-                    with patch('tools.llamacpp_backend.factory.metadata', return_value=metadata), \
+                    with patch('tools.inference_backend.metadata', return_value=metadata), \
                          patch.object(core, '_preparar_toolkit'), \
                          patch.object(core, '_consultar_com_recuperacao', side_effect=execution.OperationStopped('timeout')) as request:
                         getattr(core, method)('Update your Spotify tool')

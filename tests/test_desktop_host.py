@@ -94,6 +94,27 @@ class DesktopHostTests(TempData):
             self.assertTrue(api.salvar_configuracao_modelo({'model': 'C:/models/x.gguf', 'load': False})['ok'])
             update.assert_called_once()
 
+    def test_backend_switch_and_strata_update_refused_while_cli_owner_live(self):
+        from tools import backend_updates as updates
+        self.write_cli_registration()
+        api = self.make_api()
+        with patch('tools.inference_backend.switch') as switch, patch.object(updates.JOBS, 'start') as start:
+            self.assertEqual(api.definir_backend('strata', 'Qwen'), {'ok': False, 'error': NOTICE})
+            self.assertEqual(api.definir_backend('llamacpp'), {'ok': False, 'error': NOTICE})
+            self.assertEqual(api.iniciar_atualizacao('strata'), {'ok': False, 'error': NOTICE})
+            switch.assert_not_called()
+            start.assert_not_called()
+            # A llama.cpp update only swaps the executable (load=False): still allowed.
+            start.return_value = {'ok': True, 'kind': 'llamacpp'}
+            self.assertTrue(api.iniciar_atualizacao('llamacpp')['ok'])
+            start.assert_called_once()
+
+    def test_backend_switch_allowed_without_cli_owner(self):
+        api = self.make_api()
+        with patch('tools.inference_backend.switch', return_value={'backend': 'strata', 'preset': 'Qwen'}) as switch:
+            self.assertEqual(api.definir_backend('strata', 'Qwen'), {'ok': True, 'backend': 'strata', 'preset': 'Qwen'})
+        switch.assert_called_once_with('strata', 'Qwen')
+
     def test_terminal_tasks_hosted_by_desktop_are_not_blocked(self):
         self.write_cli_registration()
         api = self.make_api()

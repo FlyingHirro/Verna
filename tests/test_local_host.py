@@ -634,11 +634,15 @@ class LocalHostTests(unittest.TestCase):
     def test_models_thinking_and_model_switch(self):
         client = self.session()
         stream = self.stream(client['client_id'])
-        with patch('tools.llamacpp_backend.factory.runtime_settings', return_value={'loaded': True, 'model': 'm', 'context': 8192}):
+        # The host reads the runtime through the dispatcher (llama.cpp here: the suite never follows the user's choice).
+        with patch('tools.inference_backend.runtime_settings', return_value={'loaded': True, 'model': 'm', 'context': 8192}):
             models = self.http('GET', '/v1/models').json()
             state = self.http('GET', '/v1/state', params={'client_id': client['client_id']}).json()
-        self.assertEqual((models['models'], models['loaded']), ([{'path': 'C:/models/known.gguf'}], True))
-        self.assertEqual((state['owner'], state['model'], state['context'], state['loaded']), ('cli', 'm', 8192, True))
+        self.assertEqual((models['models'], models['loaded'], models['backend']),
+                         ([{'path': 'C:/models/known.gguf'}], True, 'llamacpp'))
+        self.assertEqual((state['owner'], state['model'], state['context'], state['loaded'], state['backend']),
+                         ('cli', 'm', 8192, True, 'llamacpp'))
+        self.engine.listar_presets_strata.assert_not_called()
         self.assertEqual(state['folder'], cli_sessions.normalize(str(self.folder)))
         self.assertEqual(self.http('GET', '/v1/thinking').json(), {'options': [{'value': 'low'}, {'value': 'high'}],
                                                                   'current': 'low'})
@@ -649,6 +653,63 @@ class LocalHostTests(unittest.TestCase):
         self.engine.descarregar_modelo.return_value = {'ok': True}
         self.assertEqual(self.http('POST', '/v1/model', {'unload': True}).status_code, 200)
         self.assertTrue(stream.next('model')['data']['unloaded'])
+
+    def use_strata(self, preset='Qwen Flash'):
+        """Strata active through a real config/inference.json (temp), as the desktop Settings saves it."""
+        path = self.root / 'inference.json'
+        path.write_text(json.dumps({'backend': 'strata', 'strata': {'preset': preset}}), encoding='utf-8')
+        p = patch.dict(os.environ, {'VERNA_INFERENCE_CONFIG': str(path)})
+        p.start()
+        self.addCleanup(p.stop)
+        self.engine.listar_presets_strata.return_value = {'ok': True, 'presets': [
+            {'name': 'Qwen Flash', 'model': 'Qwen3.5-35B', 'context': 131072, 'tuned': True},
+            {'name': 'Gemma Fast', 'model': 'gemma-3-12b', 'context': 32768, 'tuned': False}]}
+        self.engine.definir_backend.return_value = {'ok': True, 'backend': 'strata', 'preset': 'Gemma Fast'}
+
+    def test_strata_model_routes_use_presets_never_gguf(self):
+        self.use_strata()
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        with patch('tools.inference_backend.runtime_settings', return_value={'backend': 'strata', 'loaded': False}):
+            models = self.http('GET', '/v1/models').json()
+        self.engine.listar_modelos.assert_not_called()
+        self.assertEqual(models['backend'], 'strata')
+        self.assertEqual([(m['name'], m['path'], m['selected'], m['backend']) for m in models['models']],
+                         [('Qwen Flash', 'Qwen Flash', True, 'strata'), ('Gemma Fast', 'Gemma Fast', False, 'strata')])
+        response = self.http('POST', '/v1/model', {'path': 'C:/models/known.gguf'})  # A GGUF is not a preset.
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Strata', response.json()['error'])
+        self.assertEqual(self.http('POST', '/v1/model', {'path': 'Gemma Fast'}).status_code, 200)
+        self.engine.definir_backend.assert_called_once_with('strata', 'Gemma Fast')
+        self.engine.selecionar_modelo.assert_not_called()
+        self.assertEqual(stream.next('model')['data'], {'path': 'Gemma Fast', 'unloaded': False, 'backend': 'strata'})
+        self.engine.descarregar_modelo.return_value = {'ok': True, 'backend': 'strata', 'loaded': False}
+        with patch('tools.inference_backend.runtime_settings', return_value={'loaded': True, 'started_by_verna': False}):
+            result = self.http('POST', '/v1/model', {'unload': True}).json()
+        self.assertEqual((result['backend'], result['stopped']), ('strata', False))
+        self.assertTrue(stream.next('model')['data']['unloaded'])
+        self.engine.definir_backend.return_value = {'ok': False, 'error': 'Aguarde a geração terminar antes de trocar o backend.'}
+        response = self.http('POST', '/v1/model', {'path': 'Qwen Flash'})
+        self.assertEqual((response.status_code, response.json()['error']), (409, 'Wait for the current answer to finish.'))
+        self.engine.listar_presets_strata.return_value = {'ok': False, 'error': 'Strata não encontrado', 'presets': []}
+        response = self.http('POST', '/v1/model', {'path': 'Qwen Flash'})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('desktop Settings', response.json()['error'])
+        self.assertIn('desktop Settings', self.http('GET', '/v1/models').json()['error'])
+
+    def test_strata_state_shows_the_backend_model(self):
+        self.use_strata()
+        client = self.session()
+        with patch('tools.inference_backend.runtime_settings', return_value={'backend': 'strata', 'loaded': False}), \
+                patch('tools.inference_backend.metadata', return_value={'model': '', 'context': 32768}):
+            state = self.http('GET', '/v1/state', params={'client_id': client['client_id']}).json()
+        # Not connected yet: the preset that starts with the next message, and no guessed context.
+        self.assertEqual((state['backend'], state['model'], state['context'], state['loaded']),
+                         ('strata', 'Qwen Flash', None, False))
+        with patch('tools.inference_backend.runtime_settings', return_value={'backend': 'strata', 'loaded': True}), \
+                patch('tools.inference_backend.metadata', return_value={'model': 'qwen3.5-35b', 'context': 131072}):
+            state = self.http('GET', '/v1/state', params={'client_id': client['client_id']}).json()
+        self.assertEqual((state['model'], state['context'], state['loaded']), ('qwen3.5-35b', 131072, True))
 
     def test_conversation_actions_and_skills(self):
         cid = chats.criar_conversa('a')

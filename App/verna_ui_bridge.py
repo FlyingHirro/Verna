@@ -263,6 +263,21 @@ class Api(VernaEngine):
                 return {'ok': False, 'error': notice}
         return super().salvar_configuracao_modelo(changes)
 
+    def definir_backend(self, backend, preset=None):
+        # Switching unloads one backend and lets the other start a model: never beside a terminal owner.
+        notice = self._cli_owner_notice()
+        if notice:
+            return {'ok': False, 'error': notice}
+        return super().definir_backend(backend, preset)
+
+    def iniciar_atualizacao(self, kind):
+        # A Strata update stops the running model and starts the preset again (--stop-model --start-again).
+        if kind == 'strata':
+            notice = self._cli_owner_notice()
+            if notice:
+                return {'ok': False, 'error': notice}
+        return super().iniciar_atualizacao(kind)
+
     @staticmethod
     def _involves_model(changes):
         if 'model' in changes:

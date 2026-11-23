@@ -209,14 +209,14 @@ class WarmupTests(unittest.TestCase):
 
     def test_bridge_never_loads_a_model_for_warmup(self):
         api = self.bridge()
-        with mock.patch('tools.llamacpp_backend.factory.runtime_loaded', return_value=False), \
+        with mock.patch('tools.inference_backend.runtime_loaded', return_value=False), \
                 mock.patch('App.engine.VernaCore') as core:
             self.run_warmup(api)
         core.assert_not_called()
 
     def test_bridge_warms_when_model_loaded_and_idle(self):
         api = self.bridge()
-        with mock.patch('tools.llamacpp_backend.factory.runtime_loaded', return_value=True), \
+        with mock.patch('tools.inference_backend.runtime_loaded', return_value=True), \
                 mock.patch('App.engine.VernaCore') as core:
             self.run_warmup(api)
         core.return_value.aquecer_prefixo.assert_called_once()
