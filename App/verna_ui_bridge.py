@@ -179,16 +179,21 @@ class Api(VernaEngine):
     def _start_local_host(self):
         try:
             self._local_host.start()
-            self._local_host.register()  # Refuses while a live terminal owner is registered.
         except Exception as exc:
             print(f'[cli host] not started: {type(exc).__name__}: {exc}')
             return
+        failure = None
+        try:
+            self._local_host.register()  # Refuses while a live terminal owner is registered.
+        except Exception as exc:  # The retry thread keeps trying.
+            failure = f'{type(exc).__name__}: {exc}'
+            print(f'[cli host] registration failed: {failure}')
         self._host_stop.clear()
-        self._host_retry = threading.Thread(target=self._keep_host_registered, name='verna-host-registration',
-                                            daemon=True)
+        self._host_retry = threading.Thread(target=self._keep_host_registered, args=(failure,),
+                                            name='verna-host-registration', daemon=True)
         self._host_retry.start()
 
-    def _keep_host_registered(self):
+    def _keep_host_registered(self, failure=None):
         """Takes the registration over once a terminal owner exits; never overwrites a live one."""
         host = self._local_host
         while not self._host_stop.wait(HOST_RETRY_SECONDS):
@@ -196,8 +201,12 @@ class Api(VernaEngine):
                 saved = local_host.read_registration(host.path)
                 if not saved or saved.get('instance') != host.instance:
                     host.register()
+                failure = None
             except Exception as exc:
-                print(f'[cli host] registration retry failed: {type(exc).__name__}')
+                text = f'{type(exc).__name__}: {exc}'
+                if text != failure:  # Once per distinct failure, not every 3 s.
+                    print(f'[cli host] registration failed: {text}')
+                failure = text
 
     def _stop_local_host(self):
         stop = getattr(self, '_host_stop', None)
@@ -222,6 +231,23 @@ class Api(VernaEngine):
             conversation_id, text, attachments, deep, autonomous, routine_id=routine_id, resume_id=resume_id,
             ui_request_id=ui_request_id, thinking=thinking, checkpoint_id=checkpoint_id,
             permission_level=permission_level, channel=channel, working_folder=working_folder, origin=origin)
+
+    def _workspace_action(self, action, args):
+        # Refused before the 'resuming' reservation, so the task never strands without an owner.
+        if action == 'task_resume':
+            notice = self._cli_owner_notice()
+            if notice:
+                raise ValueError(notice)
+        return super()._workspace_action(action, args)
+
+    def _launch_routine(self, item, event=None, permission_level=None):
+        # Not run and not consumed: shown as missed, its schedule left as it was.
+        notice = self._cli_owner_notice()
+        if notice:
+            from tools import workspace_store
+            workspace_store.save('routine', {**item, 'missed': True}, item['id'])
+            raise ValueError(notice)
+        return super()._launch_routine(item, event, permission_level)
 
     def selecionar_modelo(self, path):
         notice = self._cli_owner_notice()

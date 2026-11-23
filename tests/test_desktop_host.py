@@ -129,6 +129,61 @@ class DesktopHostTests(TempData):
         self.assertEqual((saved['owner'], saved['instance']), ('desktop', api._local_host.instance))
         self.assertIsNone(api._cli_owner_notice())
 
+    def test_resume_refused_while_cli_owner_live(self):
+        self.write_cli_registration()
+        api = self.make_api()
+        cid = chats.criar_conversa('x')
+        task = store.save('task', {'conversation_id': cid, 'objective': 'do it', 'status': 'interrupted', 'events': []})
+        with patch('App.workspace_features.WorkspaceFeatures._run_desktop_task') as run:
+            result = api.workspace('task_resume', {'id': task['id']})
+        self.assertFalse(result['ok'])
+        self.assertIn(NOTICE, result['error'])
+        self.assertEqual(store.get('task', task['id'])['status'], 'interrupted')
+        self.assertNotIn('resume_from_status', store.get('task', task['id']))
+        run.assert_not_called()
+
+    def test_routine_marked_missed_not_consumed_while_cli_owner_live(self):
+        self.write_cli_registration()
+        api = self.make_api()
+        due = time.time() - 60
+        routine = store.save('routine', {'name': 'Once', 'prompt': 'hi', 'schedule': 'once', 'enabled': True,
+                                         'next_due': due, 'running': False, 'missed': False})
+        with patch('App.workspace_features.WorkspaceFeatures._run_desktop_task') as run:
+            with self.assertRaisesRegex(ValueError, 'terminal'):  # The routine loop logs it once; next ticks skip it.
+                api._routine_tick()
+            result = api.workspace('routine_run', {'id': routine['id']})
+        run.assert_not_called()
+        self.assertFalse(result['ok'])
+        self.assertIn(NOTICE, result['error'])
+        saved = store.get('routine', routine['id'])
+        self.assertEqual((saved['enabled'], saved['next_due'], saved['missed'], saved['running']), (True, due, True, False))
+        self.assertNotIn('last_run', saved)
+        self.assertEqual(chats.listar_conversas(), [])
+
+    def test_retry_thread_starts_even_if_first_register_fails(self):
+        api = self.make_api()
+        with patch.object(api._local_host, 'register', side_effect=[PermissionError('busy')] + [True] * 1000) as register, \
+                patch('App.verna_ui_bridge.HOST_RETRY_SECONDS', 0.05):
+            self.start(api)
+            self.assertTrue(api._host_retry.is_alive())
+            end = time.monotonic() + 3
+            while register.call_count < 2 and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertGreaterEqual(register.call_count, 2)
+
+    def test_retry_failure_logged_once_per_distinct_failure(self):
+        api = self.make_api()
+        failures = [PermissionError('busy')] * 5 + [OSError('disk')] * 3
+        with patch.object(api._local_host, 'register', side_effect=failures + [True] * 100) as register, \
+                patch('App.verna_ui_bridge.HOST_RETRY_SECONDS', 0.02), patch('builtins.print') as log:
+            self.start(api)
+            end = time.monotonic() + 3
+            while register.call_count < len(failures) + 1 and time.monotonic() < end:
+                time.sleep(0.02)
+            api.stop_services()
+        lines = [c.args[0] for c in log.call_args_list if '[cli host]' in str(c.args[0])]
+        self.assertEqual(len(lines), 2, lines)
+
     def test_recover_skips_action_recovery_when_cli_host_live(self):
         from App import ui_session
         self.write_cli_registration()
