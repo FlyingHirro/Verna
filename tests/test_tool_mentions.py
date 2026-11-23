@@ -47,3 +47,7 @@ class ToolMentionTests(unittest.TestCase):
             return {'message':{'role':'assistant','content':'Which track?'}}
         with patch.object(core,'_consultar_com_recuperacao',side_effect=response):
             self.assertEqual(core.enviar_mensagem('@spotify play music'),'Which track?')
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

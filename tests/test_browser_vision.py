@@ -182,6 +182,10 @@ class BrowserVisionTests(unittest.TestCase):
                 outcome = browser_vision.analyze(observed)
         self.assertEqual(outcome['visual']['analysis_status'],'timeout')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

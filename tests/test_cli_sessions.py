@@ -192,6 +192,10 @@ class CliSessionsTests(unittest.TestCase):
         self.assertTrue(result['passed'])
         self.assertEqual(result['path'], str((session / 'out.txt').resolve()))
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

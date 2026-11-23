@@ -253,6 +253,10 @@ class AgentPowerTests(unittest.TestCase):
             self.assertTrue(tool_result.normalize(stopped)['ok'], stopped)
             self.assertEqual(process_session.active_sessions(), [])
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -98,6 +98,10 @@ class ContextualActivityTests(unittest.TestCase):
         self.assertNotIn('do-not-expose', older['changes'][0]['result'])
         self.assertIsNone(older['next_before'])
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

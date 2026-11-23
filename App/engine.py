@@ -10,6 +10,7 @@ client channel instead of a dialog.
 Importing this module must never import webview.
 """
 
+import subprocess
 import threading
 
 from App.verna_core import VernaCore, NIVEIS_THINKING, opcoes_nivel_thinking
@@ -250,7 +251,7 @@ class VernaEngine(WorkspaceFeatures):
         from tools.strata_backend import cli
         try:
             rows = cli.presets(load_config()['strata']['cli'])
-        except cli.StrataError as exc:
+        except (cli.StrataError, OSError, subprocess.TimeoutExpired) as exc:
             return {'ok': False, 'error': str(exc), 'presets': []}
         # Never hand preset API keys to the page.
         return {'ok': True, 'presets': [{'name': row.get('name'), 'model': row.get('model'),

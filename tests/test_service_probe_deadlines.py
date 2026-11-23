@@ -39,6 +39,10 @@ class StartupTests(unittest.TestCase):
             services._run()
         self.assertEqual(services.status()['strata']['state'], 'pending')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

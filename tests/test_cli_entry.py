@@ -869,6 +869,10 @@ class ShimTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
         self.assertTrue(proc.stdout.decode("utf-8").startswith("verna "), proc.stdout)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,3 +30,7 @@ class EmbeddingIdentityTests(unittest.TestCase):
             self.assertEqual(len(memory.search('unrelated')['memories']),1)
             config.return_value={'embedding':{'model_sha256':'new-hash','legacy_aliases':[]}}
             self.assertEqual(memory.search('unrelated')['memories'],[])
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

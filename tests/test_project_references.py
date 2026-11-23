@@ -133,6 +133,10 @@ class ProjectReferenceTests(unittest.TestCase):
             core._preparar_toolkit('No project')
         self.assertNotIn('UPDATED_REFERENCE', json.dumps(core.historico))
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

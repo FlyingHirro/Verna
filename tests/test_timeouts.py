@@ -37,6 +37,10 @@ class TimeoutSettingsTests(unittest.TestCase):
                 model_config.save_timeouts(bad)
         self.assertEqual(model_config.timeout('chat'), model_config.TIMEOUTS['chat'][1])
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

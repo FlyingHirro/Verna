@@ -222,6 +222,10 @@ class WarmupTests(unittest.TestCase):
         core.return_value.aquecer_prefixo.assert_called_once()
         self.assertFalse(api._envio_lock.locked())
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

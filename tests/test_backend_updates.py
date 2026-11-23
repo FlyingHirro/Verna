@@ -236,6 +236,10 @@ class StreamJsonlTests(unittest.TestCase):
                 cli.stream_jsonl([str(script)], 1, lambda event: None)
         self.assertEqual(str(caught.exception), 'Strata não respondeu em 1s.')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -83,3 +83,7 @@ class ProviderIntegrationTests(unittest.TestCase):
             result=core._acumular_stream(iter(stream),{'role':'assistant','content':''},{},{'thinking_chars':0})
         self.assertEqual(result['message']['tool_calls'][0]['id'],'stable-call');self.assertEqual(thoughts,['actual reasoning']);dispatch.assert_not_called()
 if __name__=='__main__':unittest.main()
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

@@ -128,3 +128,7 @@ class ModelLibraryTests(unittest.TestCase):
             with patch.object(factory,'_config',config),patch.object(factory,'_manager',None),patch.object(factory,'_clients',[]),patch.object(factory,'WindowsRuntimeDriver'),patch.object(factory,'RuntimeSupervisor',return_value=manager):
                 with self.assertRaises(RuntimeError):factory.select_model(str(p))
                 self.assertIs(factory.configuration(),config);manager.close.assert_called_once()
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

@@ -406,6 +406,10 @@ class RepositoryFileToolsTests(unittest.TestCase):
             self.assertFalse(file_editing._sharing_violation(self.windows_permission_error(5), temporary, target))
         probe.assert_not_called()
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

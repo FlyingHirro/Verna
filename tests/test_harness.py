@@ -134,6 +134,9 @@ class HarnessTests(unittest.TestCase):
         self.assertNotIn('You are Verna', specialized.historico[0]['content'])
         self.assertTrue(specialized._restrito)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
 
 
 if __name__ == '__main__':

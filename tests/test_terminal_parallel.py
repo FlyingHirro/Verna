@@ -171,6 +171,10 @@ class TerminalParallelTests(unittest.TestCase):
             with self.subTest(resources=resources), self.assertRaises(ValueError):
                 operation_guard.command_resources({'cwd': str(self.root), 'resources': resources})
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

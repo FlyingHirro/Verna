@@ -158,6 +158,10 @@ class CreateToolSkillTests(unittest.TestCase):
         self.assertTrue(registry.refresh_generated_tools()['errors'])
         self.assertIs(registry._DISPATCH['file_ops'], original)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

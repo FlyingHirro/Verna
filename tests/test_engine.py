@@ -337,6 +337,11 @@ class EngineTests(unittest.TestCase):
         from tools.strata_backend.cli import StrataError
         with patch('tools.strata_backend.cli.presets', side_effect=StrataError('Strata não encontrado.')):
             self.assertEqual(self.engine.listar_presets_strata(), {'ok': False, 'error': 'Strata não encontrado.', 'presets': []})
+        import subprocess
+        for failure in (PermissionError('denied'), subprocess.TimeoutExpired('strata.cmd', 30)):
+            with patch('tools.strata_backend.cli.presets', side_effect=failure):
+                listed = self.engine.listar_presets_strata()
+            self.assertEqual((listed['ok'], listed['presets']), (False, []))  # The host shows STRATA_LIST_ERROR.
         with patch('tools.strata_backend.cli.locate', return_value='strata.cmd'):
             backend = self.engine.obter_backend()
         self.assertEqual((backend['ok'], backend['backend'], backend['strata']['installed']), (True, 'llamacpp', True))
@@ -408,6 +413,10 @@ class DesktopApiTests(unittest.TestCase):
         api._publish('tool', {'conversation_id': 1, 'name': 'x', 'done': False, 'detail': ''})
         api._publish('progress', {'conversation_id': 1, 'text': 'p'})
         api._mobile_event.assert_called_once_with('tool', {'conversation_id': 1, 'name': 'x', 'done': False, 'detail': ''})
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
 
 
 if __name__ == '__main__':

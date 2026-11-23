@@ -230,6 +230,10 @@ class TaskEvaluationTests(unittest.TestCase):
         case['files']['docs/build.txt'] = case['files']['docs\\build.txt']
         self.assertEqual(evaluation.review_saved_case(self.tasks[case['task']], case)['status'], 'ungradable')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

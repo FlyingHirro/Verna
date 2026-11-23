@@ -156,6 +156,10 @@ class ToolCatalogTests(unittest.TestCase):
         self.assertEqual(tool_catalog.schemas_for_request(TOOLS[:3], set()), TOOLS[:3])
         self.assertEqual(capabilities.required('load_tools', {}), frozenset({'read'}))
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

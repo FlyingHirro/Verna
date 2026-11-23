@@ -157,3 +157,6 @@ class SpotifyPlaybackTests(unittest.TestCase):
         self.assertEqual(json.loads(spotify.run({'action':'search','query':'x'})), {'tracks':{'items':[]}})
         self.assertEqual(json.loads(spotify.run({'action':'status'}))['is_playing'], True)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

@@ -663,6 +663,24 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual(self.http('POST', '/v1/model', {'unload': True}).status_code, 200)
         self.assertTrue(stream.next('model')['data']['unloaded'])
 
+    def test_setup_overrides_a_user_strata_choice(self):
+        """A machine where the user picked Strata still runs this class's llama.cpp-path tests on llama.cpp."""
+        from tools import inference_backend
+        chosen = self.root / 'user-inference.json'
+        chosen.write_text(json.dumps({'backend': 'strata', 'strata': {'preset': 'Qwen Flash'}}), encoding='utf-8')
+        with patch.dict(os.environ, {'VERNA_INFERENCE_CONFIG': str(chosen)}):
+            self.assertEqual(inference_backend.name(), 'strata')
+            seen = []
+            case = LocalHostTests('test_models_thinking_and_model_switch')
+            original = case.test_models_thinking_and_model_switch
+            case.test_models_thinking_and_model_switch = lambda: (seen.append(inference_backend.name()), original())
+            result = unittest.TestResult()
+            case.run(result)  # Its own setUp runs here, under the user's Strata choice.
+            self.assertEqual((result.testsRun, result.failures, result.errors), (1, [], []))
+            self.assertEqual(seen, ['llamacpp'])
+            self.assertEqual(os.environ['VERNA_INFERENCE_CONFIG'], str(chosen))  # Restored after the case.
+            self.engine.listar_modelos.assert_not_called()  # The nested case used its own engine.
+
     def use_strata(self, preset='Qwen Flash'):
         """Strata active through a real config/inference.json (temp), as the desktop Settings saves it."""
         path = self.root / 'inference.json'
@@ -747,6 +765,10 @@ class LocalHostTests(unittest.TestCase):
         self.assertIn('items', self.http('GET', '/v1/history', params={'conversation_id': cid}).json())
         self.engine.listar_ferramentas.return_value = [{'name': 'file_ops', 'description': ''}]
         self.assertEqual(self.http('GET', '/v1/tools').json()['tools'][0]['name'], 'file_ops')
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
 
 
 if __name__ == '__main__':

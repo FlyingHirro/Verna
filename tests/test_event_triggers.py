@@ -301,6 +301,10 @@ class WorkspaceIntegrationTests(unittest.TestCase):
             self.assertEqual(calls[0][1]['permission_level'], 'ask')
             self.assertEqual(store.get('routine', 'r1')['last_event']['type'], 'gmail')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

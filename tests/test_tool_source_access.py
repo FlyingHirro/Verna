@@ -55,3 +55,7 @@ class ToolSourceAccessTests(unittest.TestCase):
         description = next(t['function']['description'] for t in registry.TOOLS
                            if t['function']['name'] == 'file_ops')
         self.assertNotIn('Built-in tools cannot be modified.', description)
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

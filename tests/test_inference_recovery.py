@@ -172,6 +172,10 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(records[0]['thinking_chars'], 7)
         self.assertNotIn('PRIVATE', json.dumps(records))
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

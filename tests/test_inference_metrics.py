@@ -75,3 +75,7 @@ class InferenceMetricsTests(unittest.TestCase):
         self.assertEqual(result['runner_ram'],1234)
         self.assertEqual(result['context_window'],32512)
         self.assertEqual(result['quantization'],'Q8_0')
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

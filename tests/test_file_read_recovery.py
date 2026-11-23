@@ -130,6 +130,10 @@ class FileReadRecoveryTests(unittest.TestCase):
         self.assertTrue(result['data']['context_truncated'])
         self.assertEqual(json.loads(original)['data']['text'], '\\"\n' * 40000)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

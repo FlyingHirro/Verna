@@ -193,6 +193,10 @@ class ReplOnRealHostTests(unittest.TestCase):
         self.assertIn('Working on it.', out)
         self.assertIn('Interrupted.', out)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

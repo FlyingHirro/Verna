@@ -215,6 +215,10 @@ class CommandSessionTests(unittest.TestCase):
                     run_command.run(args)
                 launch.assert_not_called()
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

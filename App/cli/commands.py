@@ -255,7 +255,8 @@ def _switch_model(ctx, model):
     label = model.get('name') or model_label(model['path'])
     if _is_strata(model):  # Saving a preset is instant; Strata starts it with the next message.
         client.set_model(model['path'])
-        return CommandResult('\n'.join([f'Switched to the Strata preset {label}. It starts with the next message.']
+        return CommandResult('\n'.join([f'Switched to the Strata preset {label}. It starts with the next message; '
+                                        'a different preset already started from the Strata app must be stopped there first.']
                                        + _desktop_note(ctx)), refresh=True)
     if ctx.say:
         ctx.say(f'Loading {label}…')

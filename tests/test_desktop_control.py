@@ -142,6 +142,10 @@ class GatingTests(unittest.TestCase):
     def test_tool_is_registered(self):
         self.assertIn('desktop', [t['function']['name'] for t in registry.TOOLS])
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

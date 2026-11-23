@@ -96,6 +96,10 @@ class ExactArtifactTests(unittest.TestCase):
             validate_arguments({'path': str(self.path), 'text_equals': 'x' * (verify_artifact.MAX_EXACT_TEXT_CHARS + 1)},
                                verify_artifact.SCHEMA['function']['parameters'])
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

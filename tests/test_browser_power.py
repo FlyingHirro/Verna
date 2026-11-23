@@ -204,6 +204,10 @@ class BrowserPowerTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(3)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

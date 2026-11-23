@@ -185,3 +185,7 @@ class DesktopTaskOutcomeTests(unittest.TestCase):
         self.assertIn('checkpoint', response['error'])
         model.assert_not_called()
         self.assertEqual(workspace_store.get('task', task['id'])['status'], 'incomplete')
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

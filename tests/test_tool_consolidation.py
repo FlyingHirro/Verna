@@ -67,3 +67,7 @@ class ToolConsolidationTests(unittest.TestCase):
 
 
 if __name__ == '__main__': unittest.main()
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

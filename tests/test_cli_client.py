@@ -437,6 +437,10 @@ class CliClientTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             next(self.client_for(host).events())
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

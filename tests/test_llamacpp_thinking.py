@@ -161,6 +161,10 @@ class LlamaCppThinkingTests(unittest.TestCase):
         self.assertEqual(gemma_thinking_template(fixed),fixed)
         self.assertEqual(gemma_thinking_template('{{ messages }}'), '{{ messages }}')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

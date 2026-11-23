@@ -349,6 +349,10 @@ class MobileServerTests(unittest.TestCase):
         self.assertEqual(result['items'][0]['conversation_id'], self.cid)
         self.assertEqual(self.http('/v2/history', {'conversation_id': self.cid}).status_code, 200)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

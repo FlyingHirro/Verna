@@ -910,6 +910,9 @@ class TransportTests(Isolated):
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM requests').fetchone()[0], 5000)
         self.assertEqual(inference_telemetry.recent(1)[0]['request_id'], 'last')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
 
 
 if __name__ == '__main__':

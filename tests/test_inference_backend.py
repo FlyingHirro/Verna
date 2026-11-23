@@ -65,9 +65,6 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(all(entry['backend'] == 'strata' for entry in recorded))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class SuiteIsolationTests(unittest.TestCase):
     def test_suite_does_not_read_the_project_backend_choice(self):
@@ -132,3 +129,12 @@ class SwitchTests(unittest.TestCase):
     def test_switch_rejects_unknown_backend(self):
         with self.assertRaises(ValueError):
             inference_backend.switch('ollama')
+
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
+
+if __name__ == '__main__':
+    unittest.main()

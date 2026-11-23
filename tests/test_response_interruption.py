@@ -69,6 +69,10 @@ class InterruptionTests(unittest.TestCase):
         self.assertEqual(len(body['message']['tool_calls']), 1)
         self.assertEqual(body['prompt_eval_count'] + body['eval_count'], 15)
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

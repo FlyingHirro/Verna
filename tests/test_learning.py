@@ -133,6 +133,10 @@ class TurnHookTests(Isolated):
             self.assertEqual(self.run_hook(self.api(), cid, 'Qual o clima hoje?'), [])
         extract.assert_not_called()
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -352,3 +352,7 @@ class ThinkingAndBusyTests(unittest.TestCase):
                 self.assertTrue(factory.busy())
             finally:
                 life._connecting.clear()
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

@@ -57,3 +57,7 @@ class ThoughtStreamTests(unittest.TestCase):
         self.assertEqual(''.join(thoughts),'secret')
         self.assertEqual(''.join(e['text'] for e in events if e['kind']=='delta'),'Answer')
         self.assertEqual(result['thinking_chars'],6)
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

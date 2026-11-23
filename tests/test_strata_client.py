@@ -114,6 +114,10 @@ class TemplateThinkingTests(unittest.TestCase):
         self.assertEqual(model_library.thinking_from_template(effort)['thinking_values'], [False, 'low', 'medium', 'high'])
         self.assertEqual(model_library.thinking_from_template(effort)['thinking_default'], 'medium')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

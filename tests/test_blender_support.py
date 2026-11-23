@@ -73,3 +73,7 @@ class BlenderSupportTests(unittest.TestCase):
                 {'action':'export','blend_file':blend},
             ):
                 self.assertIn('error', json.loads(blender_support.run_model(args)))
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

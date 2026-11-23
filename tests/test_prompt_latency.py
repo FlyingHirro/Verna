@@ -173,6 +173,10 @@ class PromptLatencyTests(unittest.TestCase):
         self.assertTrue(body['tools'])
         self.assertTrue(registry.argument_error('load_tools', {'names': []}))
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1156,6 +1156,8 @@ class StrataModelCommandTests(unittest.TestCase):
         res = commands.dispatch('/model gemma', self.ctx)
         self.assertEqual(client.calls, [('set_model', 'Gemma Fast')])
         self.assertIn('Strata preset Gemma Fast', res.output)
+        self.assertIn('next message', res.output)
+        self.assertIn('must be stopped there first', res.output)
         self.assertEqual(self.said, [])  # Nothing is loaded here: no "Loading…" line.
 
     def test_model_unload_under_strata_says_what_happened(self):
@@ -1199,3 +1201,6 @@ class StrataModelCommandTests(unittest.TestCase):
 if __name__ == '__main__':
     unittest.main()
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

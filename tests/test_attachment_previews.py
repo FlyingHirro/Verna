@@ -49,3 +49,7 @@ class AttachmentPreviews(unittest.TestCase):
         meta=describe(self.api,path,1)
         self.assertEqual(meta['kind'],'image')
         self.assertIsNone(meta['thumbnail'])
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

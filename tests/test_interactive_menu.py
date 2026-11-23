@@ -130,3 +130,7 @@ class InteractiveMenuTests(unittest.TestCase):
         api._window.evaluate_js.assert_not_called()
         api._window = None
         self.assertTrue(api._interact({'question': 'Qual?'})['cancelled'])
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())

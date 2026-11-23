@@ -233,6 +233,10 @@ class TaskCheckpointTests(unittest.TestCase):
                 validate_operation(invalid)
         self.assertEqual(validate_operation({'action': 'update', 'task_id': 'id', 'pending': []})['task_id'], 'id')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

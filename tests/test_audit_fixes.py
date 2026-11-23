@@ -141,6 +141,10 @@ class DeepSearchPaginationTests(Isolated):
             self.assertEqual(chats.pagina_busca('auditpaging', offset=offset),
                              {'items': [], 'next_offset': None, 'has_more': False})
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

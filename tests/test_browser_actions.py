@@ -252,6 +252,10 @@ class BrowserContractTests(unittest.TestCase):
         self.assertFalse(data['ok'])
         self.assertEqual(data['status'], 'error')
 
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
 
 if __name__ == '__main__':
     unittest.main()

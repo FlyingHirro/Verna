@@ -115,3 +115,7 @@ class FileUndoTests(unittest.TestCase):
         self.assertEqual(snapshot(81)['undo_tasks'][0]['id'], other)
         workspace_store.discard_conversation_undo(81)
         self.assertEqual(snapshot(81)['undo_tasks'], [])
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
