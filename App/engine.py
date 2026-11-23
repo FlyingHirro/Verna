@@ -57,12 +57,12 @@ class VernaEngine(WorkspaceFeatures):
 
     def stop(self):
         from tools.mcp_client import close_all
-        from tools.llamacpp_backend import factory
+        from tools import inference_backend
         try:
             close_all()
         finally:
             try:
-                factory.shutdown()
+                inference_backend.shutdown()
             finally:
                 action_log.close_session()
 
@@ -215,7 +215,7 @@ class VernaEngine(WorkspaceFeatures):
         if not self._envio_lock.acquire(blocking=False):
             return {'ok':False,'error':'Aguarde a geração terminar.'}
         try:
-            from tools.llamacpp_backend.factory import unload_model
+            from tools.inference_backend import unload_model
             return {'ok':True, **unload_model()}
         except (OSError, ValueError, RuntimeError) as exc:
             return {'ok':False, 'error':str(exc)}
@@ -230,7 +230,7 @@ class VernaEngine(WorkspaceFeatures):
         runs, so a message sent meanwhile simply waits and then reuses it.
         """
         def run():
-            from tools.llamacpp_backend.factory import runtime_loaded
+            from tools.inference_backend import runtime_loaded
             # Brief wait: model selection releases this lock right after starting us.
             if not runtime_loaded() or not self._envio_lock.acquire(timeout=10):
                 return

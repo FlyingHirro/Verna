@@ -209,13 +209,14 @@ class Api(VernaEngine):
         from App.verna_core import MODELO
         from tools.inference_telemetry import recent
         from tools.inference_metrics import memory_snapshot
-        from tools.llamacpp_backend.factory import metadata
+        from tools import inference_backend
         from tools.inference_metrics import runtime_snapshot
         runtime = runtime_snapshot()
-        MODELO = metadata(None)['model']
-        return {"model": MODELO, "backend": 'llamacpp',
-                "engine": self._runtime_services.status().get('llamacpp', {}).get("state", "pending"),
-                'requests': [r for r in recent(100) if r.get('method') == 'chat' and r.get('backend') == 'llamacpp'][:10],
+        MODELO = inference_backend.metadata(None)['model']
+        backend = inference_backend.name()
+        return {"model": MODELO, "backend": backend,
+                "engine": self._runtime_services.status().get(backend, {}).get("state", "pending"),
+                'requests': [r for r in recent(100) if r.get('method') == 'chat' and r.get('backend') == backend][:10],
                 'runtime': runtime, 'memory': memory_snapshot()}
 
     def sugerir_skills(self, texto):

@@ -521,7 +521,7 @@ class LocalHost:
     @staticmethod
     def _runtime():
         try:
-            from tools.llamacpp_backend.factory import runtime_settings
+            from tools.inference_backend import runtime_settings
             result = runtime_settings()
             return result if isinstance(result, dict) else {}
         except Exception:

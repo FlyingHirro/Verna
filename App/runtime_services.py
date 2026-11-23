@@ -43,7 +43,7 @@ class RuntimeServices:
         worker = self._worker
         if worker and worker is not threading.current_thread():
             worker.join(timeout=1)
-        from tools.llamacpp_backend.factory import shutdown
+        from tools.inference_backend import shutdown
         shutdown()
 
     def _ensure_llamacpp(self):

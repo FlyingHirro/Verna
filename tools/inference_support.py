@@ -15,8 +15,8 @@ def inference_client(timeout=120, connect_timeout=10, queue_priority=0, **kwargs
     control = execution.ExecutionControl(timeout=timeout, parent=execution.current())
     remaining = control.remaining(timeout)
     request_timeout = httpx.Timeout(remaining, connect=min(connect_timeout, remaining))
-    from tools.llamacpp_backend.factory import create_client
-    client = create_client(timeout=request_timeout, client_kwargs=kwargs)
+    from tools import inference_backend
+    client = inference_backend.create_client(timeout=request_timeout, client_kwargs=kwargs)
     return MeasuredClient(client, control, queue_priority=queue_priority)
 
 
@@ -49,7 +49,8 @@ class MeasuredClient:
         if name not in {'chat', 'embed', 'show', 'generate'}:
             return target
         def request(*args, **kwargs):
-            entry = {'request_id': uuid.uuid4().hex, 'backend': 'llamacpp',
+            from tools import inference_backend
+            entry = {'request_id': uuid.uuid4().hex, 'backend': inference_backend.name(),
                      'method': name, 'model': kwargs.get('model') or (args[0] if args else None),
                      'started': time.time(), 'status': 'running', 'stream': bool(kwargs.get('stream'))}
             configured=getattr(self.client,'config',{})
@@ -142,7 +143,7 @@ class MeasuredClient:
 
 
 def backend_thinking_options(model):
-    from tools.llamacpp_backend.factory import metadata
+    from tools.inference_backend import metadata
     info = metadata(model)
     values = info['thinking_values']
     default = info.get('thinking_default', True)
