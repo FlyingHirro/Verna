@@ -1,0 +1,378 @@
+"""HostClient, discovery and failover against a real loopback LocalHost on a Mock engine.
+
+Never touches the user's databases, model or registration file; ``start_owned`` is always a fake.
+"""
+import os
+import queue
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from App import local_host
+from App.cli import bootstrap
+from App.cli.bootstrap import Connection, RetryDiscovery, connect, start_owned_host
+from App.cli.client import HostClient, HostError, HostLost
+from App.local_host import LocalHost
+from tools import conversation_store as chats, workspace_store as store
+
+DEAD_PID = 2 ** 22 + 7
+
+
+def make_engine(run=None):
+    engine = Mock()
+    engine._cores = {}
+    listeners = []
+    engine.listeners = listeners
+    engine.add_listener.side_effect = lambda fn: listeners.append(fn) or (lambda: listeners.remove(fn))
+    engine._run_desktop_task.side_effect = run or (lambda *a, **kw: 'done')
+    engine.obter_opcoes_nivel_thinking.return_value = [{'value': 'low'}, {'value': 'high'}]
+    engine.obter_nivel_thinking.return_value = 'low'
+    engine.cancelar_modo_autonomo.return_value = True
+    engine.listar_modelos.return_value = {'directory': 'C:/models', 'models': [{'path': 'C:/models/known.gguf'}]}
+    engine.selecionar_modelo.return_value = {'ok': True}
+    engine.descarregar_modelo.return_value = {'ok': True}
+    engine.listar_ferramentas.return_value = [{'name': 'file_ops', 'description': ''}]
+    engine.listar_skills.return_value = [{'name': 'review'}]
+    engine.skills_ativas.return_value = []
+    engine.alternar_skill.return_value = {'ok': True, 'active': [{'name': 'review'}]}
+    return engine
+
+
+class Reader:
+    """Consumes ``HostClient.events()`` on a background thread; the outcome lands in ``error``."""
+
+    def __init__(self, client, after=0):
+        self.client = client
+        self.events = queue.Queue()
+        self.error = None
+        self.ended = threading.Event()
+        self.thread = threading.Thread(target=self._run, args=(after,), daemon=True)
+        self.thread.start()
+
+    def _run(self, after):
+        try:
+            for event in self.client.events(after):
+                self.events.put(event)
+        except Exception as exc:  # The test inspects what ended the stream.
+            self.error = exc
+        finally:
+            self.ended.set()
+
+    def next(self, kind, timeout=5):
+        end = time.monotonic() + timeout
+        seen = []
+        while time.monotonic() < end:
+            try:
+                event = self.events.get(timeout=max(0.01, end - time.monotonic()))
+            except queue.Empty:
+                break
+            seen.append(event['kind'])
+            if event['kind'] == kind:
+                return event
+        raise AssertionError(f'no {kind!r} event; saw {seen}')
+
+
+class CliClientTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        for p in (patch.object(chats, 'DB_PATH', str(self.root / 'chats.db')),
+                  patch.object(store, 'DB_PATH', self.root / 'workspace.db')):
+            p.start()
+            self.addCleanup(p.stop)
+        self.folder = self.root / 'proj'
+        self.folder.mkdir()
+        self.registration = self.root / 'cli-host.json'
+        self.hosts = []
+        self.connections = []
+        self.readers = []
+        self.owned_calls = []
+
+    def tearDown(self):
+        for host in self.hosts:
+            host.stop()  # Ends every stream before the readers are closed.
+        for connection in self.connections:
+            connection.close()
+        for reader in self.readers:
+            reader.client.close_events()
+            reader.thread.join(5)
+
+    def start_host(self, owner='desktop', engine=None, register=True):
+        engine = engine or make_engine()
+        host = LocalHost(engine, owner, self.registration)
+        host.start()
+        self.hosts.append(host)
+        if register:
+            self.assertTrue(host.register())
+        return engine, host
+
+    def fake_start_owned(self, registration):
+        self.assertEqual(Path(registration), self.registration)
+        engine, host = self.start_host('cli')
+        self.owned_calls.append((engine, host))
+        return engine, host
+
+    def refuse_start_owned(self, registration):
+        raise AssertionError('must attach, not start an owner')
+
+    def connect(self, start_owned=None):
+        connection = connect(str(self.folder), registration=self.registration,
+                             start_owned=start_owned or self.fake_start_owned)
+        self.connections.append(connection)
+        return connection
+
+    def client_for(self, host):
+        return HostClient(f'http://127.0.0.1:{host.port}', host.token)
+
+    def reader(self, client, after=0):
+        reader = Reader(client, after)
+        self.readers.append(reader)
+        return reader
+
+    # --- discovery ---------------------------------------------------------
+
+    def test_connect_attaches_to_live_host(self):
+        _, host = self.start_host('desktop')
+        connection = self.connect(self.refuse_start_owned)
+        self.assertIsNone(connection.owned)
+        self.assertEqual(connection.owner, 'desktop')
+        self.assertEqual(connection.folder, str(self.folder))
+        self.assertEqual(connection.client.health()['instance'], host.instance)
+
+    def test_connect_starts_owner_when_registration_missing_or_dead(self):
+        connection = self.connect()
+        self.assertEqual(len(self.owned_calls), 1)
+        engine, host = self.owned_calls[0]
+        self.assertEqual(connection.owner, 'cli')
+        self.assertEqual(connection.owned, (engine, host))
+        self.assertEqual(connection.client.health()['instance'], host.instance)
+        connection.close()
+        self.assertIsNone(host.server)
+        engine.stop.assert_called_once_with()
+        self.assertFalse(self.registration.exists())
+        connection.close()  # Idempotent.
+        engine.stop.assert_called_once_with()
+        # A registration whose pid is dead counts as missing.
+        self.registration.write_text('{"pid": %d, "port": 1, "token": "t", "owner": "desktop", "instance": "x"}'
+                                     % DEAD_PID, encoding='utf-8')
+        self.assertEqual(self.connect().owner, 'cli')
+        self.assertEqual(len(self.owned_calls), 2)
+
+    def test_connect_treats_unresponsive_live_registration_as_dead(self):
+        _, host = self.start_host('desktop')
+        host.server.shutdown()  # Registered and pid alive, but nobody answers.
+        host.server.server_close()
+        calls = []
+
+        def start_owned(registration):
+            calls.append(registration)
+            raise RetryDiscovery('registration is still held')
+
+        with patch.object(bootstrap, 'RETRY_DELAY', 0):
+            with self.assertRaises(HostLost):
+                connect(str(self.folder), registration=self.registration, start_owned=start_owned)
+        self.assertEqual(len(calls), 3)
+
+    def test_connect_retries_discovery_after_losing_registration_race(self):
+        winner = {}
+
+        def start_owned(registration):
+            if not winner:  # Another terminal registered first while we were starting.
+                winner['host'] = self.start_host('cli')[1]
+                raise RetryDiscovery('lost the race')
+            raise AssertionError('must attach to the winner')
+
+        with patch.object(bootstrap, 'RETRY_DELAY', 0):
+            connection = self.connect(start_owned)
+        self.assertIsNone(connection.owned)
+        self.assertEqual(connection.client.health()['instance'], winner['host'].instance)
+
+    def test_lost_host_raises_and_reconnect_becomes_owner(self):
+        _, desktop = self.start_host('desktop')
+        connection = self.connect(self.refuse_start_owned)
+        connection.client.open_session(str(self.folder))
+        desktop.stop()
+        self.assertFalse(self.registration.exists())
+        with self.assertRaises(HostLost):
+            connection.client.health()
+        with self.assertRaises(HostLost):
+            connection.client.send('hello', permission='ask')
+        again = self.connect()
+        self.assertEqual(len(self.owned_calls), 1)
+        self.assertEqual(again.owner, 'cli')
+        self.assertIsNotNone(again.owned)
+
+    # --- start_owned_host ------------------------------------------------------
+
+    def fake_engine_module(self):
+        engines = []
+
+        class FakeEngine:
+            def __init__(self, headless=False):
+                self.headless = headless
+                self.mock = make_engine()
+                self.add_listener = self.mock.add_listener
+                self.start = Mock()
+                self.stop = Mock()
+                engines.append(self)
+
+        module = types.ModuleType('App.engine')
+        module.VernaEngine = FakeEngine
+        patcher = patch.dict(sys.modules, {'App.engine': module})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return engines
+
+    def test_start_owned_host_starts_headless_engine_and_registers(self):
+        engines = self.fake_engine_module()
+        engine, host = start_owned_host(self.registration)
+        self.hosts.append(host)
+        self.assertIs(engine, engines[0])
+        self.assertTrue(engine.headless)
+        engine.start.assert_called_once_with()
+        self.assertEqual(host.owner, 'cli')
+        self.assertEqual(local_host.read_registration(self.registration)['instance'], host.instance)
+
+    def test_start_owned_host_race_stops_both_and_retries(self):
+        engines = self.fake_engine_module()
+        with patch.object(LocalHost, 'register', return_value=False), \
+                patch.object(LocalHost, 'stop', autospec=True, side_effect=LocalHost.stop) as stop:
+            with self.assertRaises(RetryDiscovery):
+                start_owned_host(self.registration)
+        engines[0].stop.assert_called_once_with()
+        stop.assert_called_once()
+        self.assertIsNone(stop.call_args.args[0].server)
+        # A live registration from someone else: no engine is even started.
+        self.start_host('desktop')
+        with self.assertRaises(RetryDiscovery):
+            start_owned_host(self.registration)
+        self.assertEqual(len(engines), 1)
+
+    # --- client --------------------------------------------------------------
+
+    def test_events_yields_and_raises_host_lost_on_close(self):
+        engine, host = self.start_host('cli')
+        cid = chats.criar_conversa('a')
+        client = self.client_for(host)
+        session = client.open_session(str(self.folder), conversation_id=cid)
+        self.assertEqual((client.client_id, client.conversation_id), (session['client_id'], cid))
+        reader = self.reader(client)
+        time.sleep(0.2)
+        for listener in list(engine.listeners):
+            listener('text', {'conversation_id': cid, 'kind': 'delta', 'text': 'hi'})
+        self.assertEqual(reader.next('text')['data']['text'], 'hi')
+        host.stop()
+        reader.next('host_closing')
+        self.assertTrue(reader.ended.wait(5))
+        self.assertIsInstance(reader.error, HostLost)
+        self.assertGreater(client.last_seq, 0)
+
+    def test_close_events_ends_blocked_reader_quietly(self):
+        _, host = self.start_host('desktop')
+        connection = self.connect(self.refuse_start_owned)
+        connection.client.open_session(str(self.folder))
+        reader = self.reader(connection.client)
+        time.sleep(0.3)  # Blocked inside the stream read.
+        started = time.monotonic()
+        connection.close()
+        self.assertTrue(reader.ended.wait(5))
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIsNone(reader.error)
+        self.assertIsNotNone(host.server)  # Attached connections never stop someone else's host.
+
+    def test_send_confirm_and_finished_round_trip(self):
+        answers = queue.Queue()
+
+        def run(cid, text, attachments=None, deep=False, autonomous=False, **kw):
+            answers.put(kw['channel'].confirm('task-1', cid, 'write_file', {'path': 'x.txt'}))
+            return f'done: {text}'
+
+        engine, host = self.start_host('cli', make_engine(run))
+        client = self.client_for(host)
+        client.open_session(str(self.folder))
+        reader = self.reader(client)
+        request_id = client.send('hello', autonomous=True, deep=True, thinking='high', permission='trusted_project')
+        confirm = reader.next('confirm')['data']
+        self.assertEqual(confirm['name'], 'write_file')
+        client.confirm(confirm['id'], 'conversation')
+        self.assertEqual(answers.get(timeout=5), 'conversation')
+        finished = reader.next('finished')['data']
+        self.assertEqual((finished['request_id'], finished['result'], finished['status']),
+                         (request_id, 'done: hello', 'completed'))
+        self.assertEqual(client.conversation_id, finished['conversation_id'])
+        call = engine._run_desktop_task.call_args
+        self.assertEqual((call.args[3], call.args[4]), (True, True))
+        self.assertEqual((call.kwargs['thinking'], call.kwargs['permission_level']), ('high', 'trusted_project'))
+
+    def test_http_error_surfaces_message(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        _, host = self.start_host('cli', make_engine(lambda *a, **kw: release.wait(10) and 'done'))
+        client = self.client_for(host)
+        client.open_session(str(self.folder))
+        reader = self.reader(client)
+        client.send('first', permission='ask')
+        with self.assertRaises(HostError) as caught:
+            client.send('second', permission='ask')
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(str(caught.exception), 'Wait for the current answer to finish or cancel it.')
+        with self.assertRaises(HostError) as caught:
+            client.set_model('C:/elsewhere/x.gguf')
+        self.assertEqual(caught.exception.status, 400)
+        self.assertIn('model library', str(caught.exception))
+        release.set()
+        reader.next('finished')
+
+    def test_passthrough_routes(self):
+        engine, host = self.start_host('cli')
+        cid = chats.criar_conversa('a')
+        client = self.client_for(host)
+        self.assertEqual(client.health()['owner'], 'cli')
+        client.open_session(str(self.folder), conversation_id=cid)
+        reader = self.reader(client)
+        self.assertEqual(client.tools(), [{'name': 'file_ops', 'description': ''}])
+        self.assertEqual(client.thinking(), {'options': [{'value': 'low'}, {'value': 'high'}], 'current': 'low'})
+        self.assertEqual(client.models()['models'], [{'path': 'C:/models/known.gguf'}])
+        self.assertTrue(client.set_model('C:/models/known.gguf')['ok'])
+        self.assertEqual(reader.next('model')['data'], {'path': 'C:/models/known.gguf', 'unloaded': False})
+        self.assertTrue(client.unload_model()['ok'])
+        self.assertTrue(reader.next('model')['data']['unloaded'])
+        self.assertEqual(client.skills(), {'catalog': [{'name': 'review'}], 'active': []})
+        self.assertTrue(client.set_skill('review', True)['ok'])
+        engine.alternar_skill.assert_called_once_with(cid, 'review', True)
+        self.assertEqual([c['id'] for c in client.conversations(str(self.folder))], [cid])
+        self.assertEqual(set(client.history(cid)), {'items', 'offset', 'total', 'has_more'})
+        self.assertIn('items', client.history(cid, offset=0))
+        self.assertEqual(client.state()['conversation_id'], cid)
+        client.conversation('rename', title='Renamed')
+        engine.renomear_conversa.assert_called_once_with(cid, 'Renamed')
+        self.assertIsNone(client.conversation('new')['conversation_id'])
+        self.assertIsNone(client.conversation_id)
+        client.conversation('open', conversation_id=cid)
+        self.assertEqual(client.conversation_id, cid)
+        self.assertEqual(client.cancel(), {'ok': True})
+        with self.assertRaises(HostError):
+            client.menu('missing', None)
+        # continue_latest maps to the host's `continue` flag.
+        self.assertEqual(client.open_session(str(self.folder), continue_latest=True)['conversation_id'], cid)
+
+    def test_ignores_proxy_environment(self):
+        _, host = self.start_host('desktop')
+        with patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:9', 'http_proxy': 'http://127.0.0.1:9',
+                                     'NO_PROXY': '', 'no_proxy': ''}):
+            self.assertTrue(self.client_for(host).health()['ok'])
+
+    def test_events_requires_session(self):
+        _, host = self.start_host('desktop')
+        with self.assertRaises(RuntimeError):
+            next(self.client_for(host).events())
+
+
+if __name__ == '__main__':
+    unittest.main()
