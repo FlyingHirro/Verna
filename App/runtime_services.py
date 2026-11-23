@@ -60,8 +60,22 @@ class RuntimeServices:
             detail += " Embeddings configurados."
         self._report("llamacpp", "configured", detail)
 
+    def _ensure_strata(self):
+        from tools.inference_backend import load_config
+        settings = load_config()['strata']
+        if settings['url']:
+            self._report('strata', 'configured', f"Strata em {settings['url']}; conecta sob demanda.")
+        elif settings['preset']:
+            self._report('strata', 'configured', f"Strata com o preset {settings['preset']}; inicia sob demanda.")
+        else:
+            self._report('strata', 'pending', 'Escolha um preset do Strata nas Configurações.')
+
     def _run(self):
+        from tools.inference_backend import load_config
+        # llama.cpp stays checked even with Strata active: embeddings always run on it.
         services = [("llamacpp", self._ensure_llamacpp)]
+        if load_config()['backend'] == 'strata':
+            services.append(('strata', self._ensure_strata))
         if os.getenv('VERNA_DISCORD_ENABLED', '').strip().lower() in {'1', 'true', 'yes'}:
             services.append(('discord', self._ensure_discord))
         for name, ensure in services:

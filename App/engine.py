@@ -222,6 +222,48 @@ class VernaEngine(WorkspaceFeatures):
         finally:
             self._envio_lock.release()
 
+    # --- inference backend (llama.cpp or Strata) ---------------------------------
+
+    def obter_backend(self):
+        from tools import inference_backend
+        from tools.strata_backend import cli, factory as strata
+        config = inference_backend.load_config()
+        try:
+            cli.locate(config['strata']['cli'])
+            installed = True
+        except cli.StrataError:
+            installed = False
+        return {'ok': True, 'backend': config['backend'],
+                'strata': {'preset': config['strata']['preset'], 'url': config['strata']['url'],
+                           'installed': installed, 'state': strata.runtime_settings()}}
+
+    def listar_presets_strata(self):
+        from tools.inference_backend import load_config
+        from tools.strata_backend import cli
+        try:
+            rows = cli.presets(load_config()['strata']['cli'])
+        except cli.StrataError as exc:
+            return {'ok': False, 'error': str(exc), 'presets': []}
+        # Never hand preset API keys to the page.
+        return {'ok': True, 'presets': [{'name': row.get('name'), 'model': row.get('model'),
+                                         'context': row.get('context'), 'tuned': bool(row.get('is_tuned'))}
+                                        for row in rows if row.get('name')]}
+
+    def definir_backend(self, backend, preset=None):
+        if not self._envio_lock.acquire(blocking=False):
+            return {'ok': False, 'error': 'Aguarde a geração terminar.'}
+        try:
+            from tools import inference_backend
+            result = inference_backend.switch(backend, preset)
+            for core in self._cores.values():
+                core._json_tool_mode = core._native_safe_mode = False
+                core._observacao_tokens = None
+            return {'ok': True, **result}
+        except (OSError, ValueError, RuntimeError) as exc:
+            return {'ok': False, 'error': str(exc)}
+        finally:
+            self._envio_lock.release()
+
     def aquecer_prefixo_em_segundo_plano(self):
         """Pre-read the shared prompt start so a new chat's first token comes sooner.
 

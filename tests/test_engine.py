@@ -258,6 +258,32 @@ class EngineTests(unittest.TestCase):
         failed = self.engine.alternar_skill(self.cid, 'missing', True)
         self.assertEqual((failed['ok'], failed['error']), (False, 'Skill desconhecida'))
 
+    def test_engine_definir_backend_refuses_when_send_lock_held(self):
+        with patch('tools.inference_backend.switch') as switch:
+            self.engine._envio_lock.acquire()
+            try:
+                result = self.engine.definir_backend('strata', 'Office')
+            finally:
+                self.engine._envio_lock.release()
+            self.assertEqual(result, {'ok': False, 'error': 'Aguarde a geração terminar.'})
+            switch.assert_not_called()
+            switch.return_value = {'backend': 'strata', 'preset': 'Office'}
+            self.assertEqual(self.engine.definir_backend('strata', 'Office'),
+                             {'ok': True, 'backend': 'strata', 'preset': 'Office'})
+
+    def test_engine_lists_strata_presets_and_reports_backend(self):
+        presets = [{'name': 'Office', 'model': 'qwen', 'context': 131072, 'is_tuned': True, 'api_key': 'x'}]
+        with patch('tools.strata_backend.cli.presets', return_value=presets):
+            listed = self.engine.listar_presets_strata()
+        self.assertEqual(listed, {'ok': True, 'presets': [{'name': 'Office', 'model': 'qwen', 'context': 131072, 'tuned': True}]})
+        from tools.strata_backend.cli import StrataError
+        with patch('tools.strata_backend.cli.presets', side_effect=StrataError('Strata não encontrado.')):
+            self.assertEqual(self.engine.listar_presets_strata(), {'ok': False, 'error': 'Strata não encontrado.', 'presets': []})
+        with patch('tools.strata_backend.cli.locate', return_value='strata.cmd'):
+            backend = self.engine.obter_backend()
+        self.assertEqual((backend['ok'], backend['backend'], backend['strata']['installed']), (True, 'llamacpp', True))
+        self.assertIn('state', backend['strata']['state'])
+
     def test_stop_closes_shared_resources(self):
         with patch('tools.mcp_client.close_all') as mcp, \
                 patch('tools.llamacpp_backend.factory.shutdown') as shutdown, \

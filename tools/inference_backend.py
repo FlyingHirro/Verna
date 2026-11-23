@@ -95,3 +95,37 @@ def shutdown():
             errors.append(exc)
     if errors:
         raise errors[0]
+
+
+BUSY = 'Aguarde a geração terminar antes de trocar o backend.'
+
+
+def switch(backend, preset=None):
+    """Make `backend` the chat backend, releasing the other one first (one model on the GPU).
+
+    `preset` picks the Strata preset; None keeps the saved one. Switching away from Strata
+    stops only an instance Verna started; one started from the Strata app keeps running.
+    """
+    if backend not in BACKENDS:
+        raise ValueError(f'Backend desconhecido: {backend}')
+    llama, strata = module('llamacpp'), module('strata')
+    try:
+        llama._idle()
+    except RuntimeError as exc:
+        raise RuntimeError(BUSY) from exc
+    if strata.busy():
+        raise RuntimeError(BUSY)
+    config = load_config()
+    previous, previous_preset = config['backend'], config['strata']['preset']
+    if preset is not None:
+        config['strata']['preset'] = preset.strip() or None
+    if backend == 'strata':
+        llama.unload_model()
+        if previous == 'strata' and config['strata']['preset'] != previous_preset:
+            strata.unload_model()
+    elif previous == 'strata':
+        strata.unload_model()
+    config['backend'] = backend
+    save_config(config)
+    strata._lifecycle.invalidate()
+    return {'backend': backend, 'preset': config['strata']['preset']}

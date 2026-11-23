@@ -73,3 +73,62 @@ class SuiteIsolationTests(unittest.TestCase):
     def test_suite_does_not_read_the_project_backend_choice(self):
         project = Path(__file__).resolve().parents[1] / 'config/inference.json'
         self.assertNotEqual(inference_backend.config_path(), project.resolve())
+
+
+class SwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.path = Path(self.directory.name) / 'inference.json'
+        self.env = patch.dict(os.environ, {'VERNA_INFERENCE_CONFIG': str(self.path)})
+        self.env.start()
+        from tools.llamacpp_backend import factory as llama
+        from tools.strata_backend import factory as strata
+        self.llama, self.strata = llama, strata
+        self.patches = [patch.object(llama, '_idle'), patch.object(llama, 'unload_model'),
+                        patch.object(strata, 'busy', return_value=False), patch.object(strata, 'unload_model'),
+                        patch.object(strata._lifecycle, 'invalidate')]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.env.stop()
+        self.directory.cleanup()
+
+    def test_switch_to_strata_unloads_llama_and_saves(self):
+        result = inference_backend.switch('strata', 'Office')
+        self.assertEqual(result, {'backend': 'strata', 'preset': 'Office'})
+        self.llama.unload_model.assert_called_once()
+        self.strata.unload_model.assert_not_called()
+        self.assertEqual(inference_backend.load_config()['strata']['preset'], 'Office')
+        self.assertEqual(inference_backend.name(), 'strata')
+
+    def test_switch_to_llamacpp_stops_only_our_strata(self):
+        inference_backend.switch('strata', 'Office')
+        self.llama.unload_model.reset_mock()
+        inference_backend.switch('llamacpp')
+        self.strata.unload_model.assert_called_once()  # stop_if_ours: foreign instances stay up
+        self.llama.unload_model.assert_not_called()
+        self.assertEqual(inference_backend.load_config()['strata']['preset'], 'Office')  # remembered
+
+    def test_changing_preset_stops_the_previous_one_we_started(self):
+        inference_backend.switch('strata', 'Office')
+        inference_backend.switch('strata', 'Fast')
+        self.strata.unload_model.assert_called_once()
+        self.assertEqual(inference_backend.load_config()['strata']['preset'], 'Fast')
+
+    def test_switch_refused_while_generating(self):
+        self.strata.busy.return_value = True
+        with self.assertRaises(RuntimeError) as caught:
+            inference_backend.switch('llamacpp')
+        self.assertEqual(str(caught.exception), 'Aguarde a geração terminar antes de trocar o backend.')
+        self.llama._idle.side_effect = RuntimeError('busy')
+        self.strata.busy.return_value = False
+        with self.assertRaises(RuntimeError):
+            inference_backend.switch('strata', 'Office')
+        self.assertFalse(self.path.exists())
+
+    def test_switch_rejects_unknown_backend(self):
+        with self.assertRaises(ValueError):
+            inference_backend.switch('ollama')
