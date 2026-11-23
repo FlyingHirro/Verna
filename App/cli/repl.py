@@ -23,7 +23,7 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.patch_stdout import patch_stdout
 
 from App.cli import approvals, bootstrap, commands, keys
-from App.cli.client import HostError, HostLost
+from App.cli.client import HostLost
 from App.cli.render import Renderer
 from App.cli.session_types import TurnResult
 from tools.toolkit_support import DATA_DIR
@@ -162,13 +162,15 @@ class Repl:
         self.turn_done = threading.Event()
         self.turn_done.set()
         self.result = None
-        self.interrupting = False
+        self.interrupts = 0                  # Esc/Ctrl+C presses during the running turn.
         self.exit_requested = False
         self.exit_now = False
         self.lost = False
         self.text_buf = ''
+        self.thought_buf = ''
         self.tool_started = {}
         self.created_connections = []
+        self.created_sessions = []
         if history is None:
             path = history_path(session.folder)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,6 +193,7 @@ class Repl:
         return not self.turn_done.is_set()
 
     def toolbar(self):
+        self.apply_idle_events()
         state = dict(self.state)
         state['effort'] = getattr(self.session, 'effort', None) or self.state.get('effort_default')
         state['permission'] = getattr(self.session, 'permission', None)
@@ -208,6 +211,26 @@ class Repl:
             self.ps.app.invalidate()
         except Exception:
             pass
+
+    def _model_event(self, data):
+        self.state['model'] = 'no model' if data.get('unloaded') else commands.model_label(data.get('path'))
+
+    def apply_idle_events(self):
+        """Between turns, pick up what arrived meanwhile (model switches) for the status bar.
+
+        Never during a turn: those events belong to ``run_turn``. Runs on the main thread
+        only, which is also the one that starts turns, so the check cannot race a start.
+        """
+        if self.busy():
+            return
+        try:
+            events = self.session.take_idle_events()
+        except Exception:
+            return
+        for event in events:
+            data = event.get('data') if isinstance(event, dict) and isinstance(event.get('data'), dict) else {}
+            if event.get('kind') == 'model':
+                self._model_event(data)
 
     def refresh(self):
         """Re-read model, queue, active skills and thinking default (never during a turn)."""
@@ -227,27 +250,38 @@ class Repl:
                 self.names['tools'] = [t['name'] for t in client.tools() or [] if isinstance(t, dict)]
         except HostLost:
             self.lost = True
-        except (HostError, KeyError, TypeError, AttributeError):
+        except Exception:  # Best effort: the status bar keeps what it had.
             pass
 
     # --- key callbacks (prompt thread) -----------------------------------------
 
     def interrupt(self):
-        if self.interrupting or not self.busy():
+        """Esc/Ctrl+C during a turn: the first asks the engine to stop, the second stops waiting."""
+        if not self.busy() or self.interrupts >= 2:
             return
-        self.interrupting = True
-        self.say('Interrupting…', 'yellow')
+        self.interrupts += 1
+        if self.interrupts == 1:
+            self.say('Interrupting… (Esc again to stop waiting)', 'yellow')
+        else:
+            self.say('Not waiting for the engine any longer.', 'yellow')
         threading.Thread(target=self._cancel, name='verna-cancel', daemon=True).start()
 
     def _cancel(self):
-        try:
-            cancel = getattr(self.session, 'cancel', None)
-            if callable(cancel):
-                cancel()
-            else:
-                self.session.client.cancel()
-        except (HostError, HostLost, RuntimeError):
-            pass
+        """Session.cancel() off the prompt thread (the first call waits for the host's answer).
+
+        Retried briefly while the turn thread has not registered its turn yet.
+        """
+        session = self.session
+        end = time.monotonic() + 2
+        while True:
+            try:
+                if session.cancel() is not False:
+                    return
+            except Exception:
+                return
+            if not self.busy() or time.monotonic() >= end:
+                return
+            time.sleep(0.05)
 
     def request_exit(self):
         try:
@@ -300,7 +334,7 @@ class Repl:
             try:
                 future.set_result(fn(data))
             except BaseException as exc:  # The turn thread must always get an answer.
-                future.set_result(None if fn is self._menu else 'no')
+                future.set_result(None if fn == self._menu else 'no')  # Bound methods: == not is.
                 if isinstance(exc, KeyboardInterrupt):
                     self.interrupt()
 
@@ -317,24 +351,47 @@ class Repl:
 
     # --- events (turn thread) ----------------------------------------------------
 
-    def text_delta(self, s):
-        self.text_buf += s
+    def _whole_lines(self, buf):
+        """Split ``buf`` into whole (or wrapped) lines and the unfinished rest."""
         width = max(20, (self.console.width or 80) - 1)
         out = []
         while True:
-            if '\n' in self.text_buf:
-                head, self.text_buf = self.text_buf.split('\n', 1)
+            if '\n' in buf:
+                head, buf = buf.split('\n', 1)
                 out.append(head)
-            elif len(self.text_buf) > width and ' ' in self.text_buf[:width]:
-                cut = self.text_buf.rfind(' ', 0, width)
-                out.append(self.text_buf[:cut])
-                self.text_buf = self.text_buf[cut + 1:]
+            elif len(buf) > width and ' ' in buf[:width]:
+                cut = buf.rfind(' ', 0, width)
+                out.append(buf[:cut])
+                buf = buf[cut + 1:]
             else:
                 break
+        return ('\n'.join(out) + '\n' if out else ''), buf
+
+    def text_delta(self, s):
+        self.flush_thought()
+        self.text_buf += s
         # Whole lines only: a partial line would be overdrawn by the live prompt.
-        self.renderer.text_delta('\n'.join(out) + '\n' if out else '')
+        lines, self.text_buf = self._whole_lines(self.text_buf)
+        self.renderer.text_delta(lines)
+
+    def thought_delta(self, s):
+        if not self.renderer.show_thinking:  # Hidden: nothing is written but the one 'thinking…' line.
+            s, self.thought_buf = self.thought_buf + s, ''
+            self.renderer.thought(s)
+            return
+        self.renderer.start_thinking()
+        self.thought_buf += s
+        lines, self.thought_buf = self._whole_lines(self.thought_buf)
+        if lines:
+            self.renderer.thought(lines)
+
+    def flush_thought(self):
+        if self.thought_buf:
+            text, self.thought_buf = self.thought_buf, ''
+            self.renderer.thought(text + '\n' if self.renderer.show_thinking else text)
 
     def flush_text(self):
+        self.flush_thought()
         if self.text_buf:
             text, self.text_buf = self.text_buf, ''
             self.renderer.text_delta(text + '\n')
@@ -348,6 +405,7 @@ class Repl:
                 if sub == 'delta':
                     self.text_delta(str(data.get('text') or ''))
                 elif sub == 'reset':
+                    self.flush_thought()
                     self.text_buf = ''
                     self.renderer.text_reset()
                 elif sub == 'context':
@@ -355,7 +413,7 @@ class Repl:
                         if data.get(key) is not None:
                             self.state[name] = data[key]
             elif kind == 'thought':
-                self.renderer.thought(str(data.get('text') or ''))
+                self.thought_delta(str(data.get('text') or ''))
             elif kind == 'tool':
                 self.flush_text()
                 name = str(data.get('name') or 'tool')
@@ -376,7 +434,7 @@ class Repl:
                 elif data.get('text'):
                     self.say(data['text'], 'dim')
             elif kind == 'model':
-                self.state['model'] = 'no model' if data.get('unloaded') else commands.model_label(data.get('path'))
+                self._model_event(data)
         except Exception as exc:  # Rendering must never kill the turn.
             self.say(f'(could not show an event: {type(exc).__name__})', 'dim')
         self._invalidate()
@@ -406,8 +464,8 @@ class Repl:
         if not body.strip() and not attachments:
             return
         self.result = None
-        self.interrupting = False
-        self.text_buf = ''
+        self.interrupts = 0
+        self.text_buf = self.thought_buf = ''
         self.tool_started.clear()
         self.turn_done.clear()
         worker = threading.Thread(target=self._turn_thread, args=(body, attachments, autonomous),
@@ -501,6 +559,9 @@ class Repl:
         except HostLost:
             self.lost = True
             return
+        except Exception as exc:  # A failing command must not end the session.
+            self.say(f'The command failed: {type(exc).__name__}: {exc}', 'red')
+            return
         if result is None:
             self.send(line)
             return
@@ -538,6 +599,10 @@ class Repl:
         old = self.session
         self.say('Lost the connection to the Verna engine. Reconnecting…', 'yellow')
         cid = commands.current_conversation(old)
+        try:
+            old.close()  # Stops its event reader; the caller still closes the connection it gave us.
+        except Exception:
+            pass
         for conn in self.created_connections:
             try:
                 conn.close()
@@ -551,9 +616,10 @@ class Repl:
                                           resume=str(cid) if cid is not None else None, model=None,
                                           autonomous=False, effort=old.effort, permission=old.permission)
             new = self.session_factory(connection, old.folder, options)
-        except (HostLost, HostError, OSError, RuntimeError, ValueError) as exc:
+        except Exception as exc:  # Any failure here is reported; the REPL then ends with code 1.
             self.say(f'Could not reconnect: {exc}', 'red')
             return False
+        self.created_sessions.append(new)
         _set(new, 'permission', old.permission)
         _set(new, 'effort', old.effort)
         self.session = new
@@ -590,6 +656,7 @@ class Repl:
                     if not self.reconnect():
                         return 1
                     continue
+                self.apply_idle_events()
                 line = self.queued.pop(0) if self.queued else self._prompt_idle()
                 if line is EOF:
                     break
@@ -603,6 +670,11 @@ class Repl:
                     self.say('Interrupted.', 'yellow')
             return 0
         finally:
+            for made in self.created_sessions:  # The caller closes the session it gave us.
+                try:
+                    made.close()
+                except Exception:
+                    pass
             for conn in self.created_connections:  # The caller closes the connection it gave us.
                 try:
                     conn.close()

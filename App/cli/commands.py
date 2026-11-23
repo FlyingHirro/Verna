@@ -464,7 +464,7 @@ def dispatch(line: str, ctx: ReplContext) -> Optional[CommandResult]:
     text = line.strip()
     if not text.startswith('/') or len(text) < 2 or text[1].isspace():
         return None
-    name, _, arg = text[1:].partition(' ')
+    name, arg = (text[1:].split(None, 1) + [''])[:2]  # `/auto\nfix x`, `/model\tname` work too.
     name, arg = name.lower(), arg.strip()
     if name in PASSTHROUGH:
         return None

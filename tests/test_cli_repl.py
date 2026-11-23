@@ -210,6 +210,23 @@ class FakeSession:
         self.lost = False
         self.turns = []
         self.script = script  # callable(session, text, on_event, on_confirm, on_menu) -> TurnResult
+        self.cancels = 0
+        self.on_cancel = None
+        self.closed = False
+        self.idle = []
+
+    def cancel(self):
+        self.cancels += 1
+        if self.on_cancel:
+            self.on_cancel()
+        return True
+
+    def close(self):
+        self.closed = True
+
+    def take_idle_events(self):
+        events, self.idle = self.idle, []
+        return events
 
     def run_turn(self, text, *, attachments=(), autonomous=False, on_event, on_confirm, on_menu):
         self.turns.append((text, tuple(attachments), autonomous))
@@ -584,7 +601,7 @@ class ReplTests(unittest.TestCase):
         self.assertEqual([t[0] for t in s.turns], ['hello'])
         self.assertIn('2 other terminals are using this engine.', out)
 
-    def test_escape_cancels_running_turn(self):
+    def test_escape_cancels_running_turn_through_session(self):
         started = threading.Event()
         release = threading.Event()
 
@@ -594,13 +611,7 @@ class ReplTests(unittest.TestCase):
             return TurnResult('', 'cancelled')
 
         s = FakeSession(self.dir.name, script=slow)
-        real_cancel = s.client.cancel
-
-        def cancel():
-            release.set()
-            return real_cancel()
-
-        s.client.cancel = cancel
+        s.on_cancel = release.set
 
         def feed(inp):
             started.wait(5)
@@ -611,8 +622,171 @@ class ReplTests(unittest.TestCase):
             inp.send_text('/exit\r')
 
         code, out = self.run_repl(s, 'go\r', feed=feed)
-        self.assertIn(('cancel',), s.client.calls)
+        self.assertEqual(s.cancels, 1)
+        self.assertEqual(s.client.calls.count(('cancel',)), 0)  # Never around Session's bookkeeping.
         self.assertEqual(code, 0)
+        self.assertIn('Interrupted.', out)
+
+    def test_second_escape_asks_session_to_stop_waiting(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(session, text, on_event, on_confirm, on_menu):
+            started.set()
+            release.wait(5)
+            return TurnResult('', 'cancelled')
+
+        s = FakeSession(self.dir.name, script=slow)
+        s.on_cancel = lambda: s.cancels >= 2 and release.set()
+
+        def feed(inp):
+            started.wait(5)
+            time.sleep(0.3)
+            inp.send_text('\x1b')
+            time.sleep(0.3)
+            inp.send_text('\x1b')
+            release.wait(5)
+            time.sleep(0.3)
+            inp.send_text('/exit\r')
+
+        code, _ = self.run_repl(s, 'go\r', feed=feed)
+        self.assertEqual((code, s.cancels), (0, 2))
+
+    def test_reconnect_closes_lost_session(self):
+        def lose(session, text, on_event, on_confirm, on_menu):
+            session.lost = True
+            return TurnResult('', 'interrupted')
+
+        first = FakeSession(self.dir.name, script=lose)
+        second = FakeSession(self.dir.name)
+        code, _ = self.run_repl(first, 'a\rb\r/exit\r', connect=lambda folder: FakeConnection('cli'),
+                                session_factory=lambda conn, folder, options: second)
+        self.assertEqual(code, 0)
+        self.assertTrue(first.closed)
+        self.assertTrue(second.closed)  # The REPL closes the sessions it built; the caller closes its own.
+
+    def test_reconnect_reports_constructor_errors(self):
+        def lose(session, text, on_event, on_confirm, on_menu):
+            session.lost = True
+            return TurnResult('', 'interrupted')
+
+        for error in (TypeError('bad options'), KeyError('client_id')):
+            first = FakeSession(self.dir.name, script=lose)
+
+            def factory(conn, folder, options, error=error):
+                raise error
+
+            code, out = self.run_repl(first, 'a\r', connect=lambda folder: FakeConnection('cli'),
+                                      session_factory=factory)
+            self.assertEqual(code, 1)
+            self.assertIn('Could not reconnect:', out)
+
+    def test_reconnect_options_match_real_session(self):
+        from App.cli.session import Session
+        made = []
+
+        class Client:
+            conversation_id = None
+
+            def open_session(self, folder, conversation_id=None, continue_latest=False):
+                made.append((folder, conversation_id, continue_latest))
+
+            def events(self, after=0):
+                return iter(())
+
+            def close_events(self):
+                pass
+
+        def lose(session, text, on_event, on_confirm, on_menu):
+            session.lost = True
+            return TurnResult('', 'interrupted')
+
+        first = FakeSession(self.dir.name, script=lose)
+        first.permission, first.effort = 'read_only', 'high'
+        conn = FakeConnection('cli')
+        conn.client = Client()
+        sessions = []
+
+        def factory(connection, folder, options):
+            sessions.append(repl._default_session_factory(connection, folder, options))
+            return sessions[-1]
+
+        with mock.patch('tools.permissions.get_level', return_value='ask'):
+            code, out = self.run_repl(first, 'a\r/exit\r', connect=lambda folder: conn, session_factory=factory,
+                          options=Options(prompt=None, model='qwen', continue_latest=True))
+        self.assertEqual(code, 0, out)
+        self.assertIsInstance(sessions[0], Session)
+        self.assertEqual(made[0], (self.dir.name, 5, False))
+        self.assertEqual((sessions[0].permission, sessions[0].effort), ('read_only', 'high'))
+
+    def test_command_error_is_reported_and_repl_goes_on(self):
+        s = FakeSession(self.dir.name)
+        broken = mock.Mock(side_effect=ValueError('broken tool list'))
+        with mock.patch.dict(commands.COMMANDS, {'tools': broken}):
+            code, out = self.run_repl(s, '/tools\rhello\r/exit\r')
+        self.assertEqual(code, 0)
+        self.assertIn('broken tool list', out)
+        self.assertEqual([t[0] for t in s.turns], ['hello'])
+
+    def test_idle_model_events_refresh_status(self):
+        s = FakeSession(self.dir.name)
+        r = repl.Repl(s, Options(), input=None, output=DummyOutput(), console=Console(file=io.StringIO()),
+                      history=InMemoryHistory())
+        s.idle = [{'kind': 'progress', 'data': {'text': 'late'}},
+                  {'kind': 'model', 'data': {'path': r'C:\models\gemma-3-12b.gguf', 'unloaded': False}}]
+        r.apply_idle_events()
+        self.assertIn('gemma-3-12b', r.toolbar())
+        s.idle = [{'kind': 'model', 'data': {'path': None, 'unloaded': True}}]
+        r.turn_done.clear()  # During a turn the events belong to run_turn.
+        r.apply_idle_events()
+        self.assertIn('gemma-3-12b', r.state['model'])
+        r.turn_done.set()
+        r.apply_idle_events()
+        self.assertEqual(r.state['model'], 'no model')
+
+
+class ReplCarryOverTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.session = FakeSession(self.dir.name)
+        self.repl = repl.Repl(self.session, Options(), input=None, output=DummyOutput(),
+                              console=Console(file=io.StringIO(), width=120), history=InMemoryHistory())
+
+    def _answer(self, fn):
+        import concurrent.futures
+        future = concurrent.futures.Future()
+        self.repl.requests.append((fn, {'question': 'q', 'options': ['a']}, future))
+        self.repl._process_requests()
+        return future.result(1)
+
+    def test_raising_prompts_answer_cancel_and_no(self):
+        with mock.patch.object(repl.approvals, 'ask_menu', side_effect=RuntimeError('boom')), \
+                mock.patch.object(repl.approvals, 'ask_confirm', side_effect=RuntimeError('boom')):
+            self.assertIsNone(self._answer(self.repl._menu))
+            self.assertEqual(self._answer(self.repl._confirm), 'no')
+
+    def test_command_name_splits_on_any_whitespace(self):
+        ctx = make_ctx(self.session)
+        res = commands.dispatch('/auto\nfix x', ctx)
+        self.assertEqual((res.send, res.autonomous), ('fix x', True))
+        commands.dispatch('/model\tgemma', ctx)
+        self.assertIn(('set_model', r'C:\models\gemma-3-12b.gguf'), self.session.client.calls)
+        self.assertIsNone(commands.dispatch('/skill\treview-code', ctx))
+
+    def test_shown_thinking_is_written_in_whole_lines(self):
+        writes = []
+        real = self.repl.renderer.thought
+        self.repl.renderer.thought = lambda s: (writes.append(s), real(s))
+        self.repl.toggle_thinking()
+        for chunk in ('Let me ', 'look.\nThe file', ' is small'):
+            self.repl.on_event({'kind': 'thought', 'data': {'text': chunk}})
+        self.repl.on_event({'kind': 'text', 'data': {'kind': 'delta', 'text': 'Done.\n'}})
+        shown = [w for w in writes if w]
+        self.assertTrue(all(w.endswith('\n') for w in shown), shown)
+        self.assertEqual(''.join(shown), 'Let me look.\nThe file is small\n')
+        out = self.repl.console.file.getvalue()
+        self.assertLess(out.index('The file is small'), out.index('Done.'))
 
 
 if __name__ == '__main__':

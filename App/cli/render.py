@@ -27,17 +27,21 @@ class Renderer:
         return self.show_thinking
 
     # streaming
-    def thought(self, s):
-        if not s:
-            return
+    def start_thinking(self):
+        """Start the 'thought for Ns' clock (and say 'thinking…' when thinking is hidden)."""
         if self._thinking_since is None:
             self._thinking_since = time.monotonic()
             if not self.show_thinking:
                 self.console.print('thinking…', style='dim', markup=False, highlight=False)
+
+    def thought(self, s):
+        if not s:
+            return
+        self.start_thinking()
         self._thought_buf.append(s)
         if self.show_thinking:
             self._write(s, style='dim italic')
-            self._midline = True
+            self._midline = not s.endswith('\n')
 
     def _end_thinking(self):
         if self._thinking_since is None:

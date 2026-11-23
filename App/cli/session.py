@@ -16,6 +16,18 @@ IDLE_LIMIT = 200  # Events kept between turns for take_idle_events().
 _END = object()  # The event stream ended quietly (close_events).
 
 
+class _Turn:
+    """Cancel bookkeeping of the running turn, shared by ``run_turn`` and ``cancel()``."""
+
+    def __init__(self):
+        self.request_id = None   # Set once the host accepted the message.
+        self.requests = 0        # Cancel requests (Ctrl+C or cancel()) so far.
+        self.host_cancelled = False
+        self.deadline = None     # Stop waiting after this (monotonic) once cancelled on the host.
+        self.give_up = False     # Stop waiting now.
+        self.lost = False        # The host was unreachable while cancelling.
+
+
 class ModelChoiceError(ValueError):
     """``--model`` matched no model, or several."""
 
@@ -98,6 +110,8 @@ class Session:
         self._events = queue.Queue()
         self._idle = deque(maxlen=IDLE_LIMIT)
         self._closing = False
+        self._lock = threading.Lock()
+        self._turn_state = None
         self.client.open_session(folder, conversation_id=conversation_id,
                                  continue_latest=bool(options.continue_latest))
         self._reader = threading.Thread(target=self._read, name='verna-cli-events', daemon=True)
@@ -234,6 +248,46 @@ class Session:
             raise error
         return 'give_up' if interrupted else 'ok'
 
+    def cancel(self) -> bool:
+        """Interrupt the running turn; safe to call from any thread (Esc/Ctrl+C in the REPL).
+
+        Same path as a Ctrl+C inside ``run_turn``: the first call cancels the turn once on
+        the host and starts the ``CANCEL_GRACE`` deadline; a second call stops waiting at
+        once (status 'cancelled', ``turn_detached`` set). A call before the host accepted
+        the message cancels it as soon as it is accepted (or keeps it from being sent).
+        Returns False when no turn is running.
+        """
+        with self._lock:
+            turn = self._turn_state
+        if turn is None:
+            return False
+        self._request_cancel(turn)
+        return True
+
+    def _request_cancel(self, turn):
+        with self._lock:
+            turn.requests += 1
+            if turn.requests > 1:
+                turn.give_up = True
+                return
+        self._host_cancel(turn)
+
+    def _host_cancel(self, turn):
+        """Cancel ``turn`` on the host, once, after the host accepted it; starts the deadline."""
+        with self._lock:
+            if turn.host_cancelled or turn.request_id is None or not turn.requests:
+                return
+            turn.host_cancelled = True
+            turn.deadline = time.monotonic() + CANCEL_GRACE
+        try:
+            outcome = self._cancel()
+        except Exception:
+            outcome = 'ok'  # Treated like a cancel the host ignored: the deadline still applies.
+        if outcome == 'lost':
+            turn.lost = True
+        elif outcome == 'give_up':
+            turn.give_up = True
+
     def _detach(self, parts):
         """Stop waiting for a cancelled turn the host has not finished yet."""
         self.turn_detached = True
@@ -244,22 +298,32 @@ class Session:
 
         Ctrl+C never escapes: the first one cancels the turn and waits up to
         ``CANCEL_GRACE`` seconds for the host to finish it; a second one, or the deadline,
-        stops waiting (status 'cancelled', ``turn_detached`` set).
+        stops waiting (status 'cancelled', ``turn_detached`` set). ``cancel()`` from another
+        thread does the same. The callbacks all run on this thread, one at a time.
         """
         parts = []
-        started = []
+        turn = _Turn()
+        with self._lock:
+            if self._turn_state is not None:
+                raise RuntimeError('A turn is already running in this session.')
+            self._turn_state = turn
         try:
-            return self._turn(parts, started, text, attachments, autonomous, on_event, on_confirm, on_menu)
+            return self._turn(turn, parts, text, attachments, autonomous, on_event, on_confirm, on_menu)
         except KeyboardInterrupt:  # Last-resort net (Ctrl+C between two statements).
-            if started:
+            if turn.request_id is not None:
                 self.turn_detached = True
             return TurnResult(''.join(parts), 'cancelled')
+        finally:
+            with self._lock:
+                self._turn_state = None
 
-    def _turn(self, parts, started, text, attachments, autonomous, on_event, on_confirm, on_menu):
+    def _turn(self, turn, parts, text, attachments, autonomous, on_event, on_confirm, on_menu):
         if not self.lost:
             self._drain_stale()
         if self.lost:
             return TurnResult('', 'interrupted')
+        if turn.requests:  # cancel() before the message left: never send it.
+            return TurnResult('', 'cancelled')
         deep, self.deep_next = self.deep_next, False
         request_id, error, interrupted = self._guarded(
             self.client.send, text, attachments=attachments, autonomous=autonomous, deep=deep,
@@ -268,32 +332,25 @@ class Session:
             self.lost = True
             return TurnResult('', 'interrupted')
         if isinstance(error, HostError):
-            return TurnResult('', 'cancelled') if interrupted else TurnResult(str(error), 'error')
+            if interrupted or turn.requests:
+                return TurnResult('', 'cancelled')
+            return TurnResult(str(error), 'error')
         if error is not None:
             raise error
         if request_id is None:  # Ctrl+C before the message left.
             return TurnResult('', 'cancelled')
-        started.append(request_id)
+        with self._lock:
+            turn.request_id = request_id
         self.turn_detached = False
-        cancelled = False
-        deadline = None
-
-        def cancel():
-            nonlocal cancelled, deadline
-            cancelled = True
-            deadline = time.monotonic() + CANCEL_GRACE
-            return self._cancel()
-
         if interrupted:  # Ctrl+C while the host was accepting the message: cancel and drain as usual.
-            outcome = cancel()
-            if outcome == 'lost':
-                self.lost = True
-                return TurnResult('', 'interrupted')
-            if outcome == 'give_up':
-                return self._detach(parts)
+            self._request_cancel(turn)
+        self._host_cancel(turn)  # A cancel() that arrived while the message was being sent.
         while True:
             try:
-                if cancelled and time.monotonic() >= deadline:
+                if turn.lost:
+                    self.lost = True
+                    return TurnResult(''.join(parts), 'interrupted')
+                if turn.give_up or (turn.deadline is not None and time.monotonic() >= turn.deadline):
                     return self._detach(parts)
                 item = self._take()
                 if item is None:
@@ -306,15 +363,16 @@ class Session:
                 if kind == 'finished':
                     if data.get('request_id') != request_id:
                         continue
+                    cancelled = bool(turn.requests)
                     result = data.get('result')
                     if cancelled or not isinstance(result, str) or not result.strip():
                         result = ''.join(parts)
-                    turn = TurnResult(result, 'cancelled' if cancelled else str(data.get('status') or 'completed'))
+                    outcome = TurnResult(result, 'cancelled' if cancelled else str(data.get('status') or 'completed'))
                     try:
                         on_event(item)
                     except KeyboardInterrupt:
                         pass  # The turn is already over.
-                    return turn
+                    return outcome
                 if 'ui_request_id' in data and data['ui_request_id'] != request_id:
                     continue  # Another client's (or the desktop's) turn in the same conversation.
                 if kind == 'text':
@@ -324,18 +382,13 @@ class Session:
                         parts.clear()
                 on_event(item)
                 if kind == 'confirm' and isinstance(data.get('id'), str):
-                    self._answer(self.client.confirm, data['id'], 'no' if cancelled else on_confirm(item))
+                    answer = 'no' if turn.requests else on_confirm(item)
+                    self._answer(self.client.confirm, data['id'], 'no' if turn.requests else answer)
                 elif kind == 'menu' and isinstance(data.get('id'), str):
-                    self._answer(self.client.menu, data['id'], None if cancelled else on_menu(item))
+                    answer = None if turn.requests else on_menu(item)
+                    self._answer(self.client.menu, data['id'], None if turn.requests else answer)
             except KeyboardInterrupt:
-                if cancelled:
-                    return self._detach(parts)  # Second Ctrl+C: stop waiting for the host.
-                outcome = cancel()
-                if outcome == 'lost':
-                    self.lost = True
-                    return TurnResult(''.join(parts), 'interrupted')
-                if outcome == 'give_up':
-                    return self._detach(parts)
+                self._request_cancel(turn)  # First: cancel on the host; second: stop waiting.
             except HostLost:
                 self.lost = True
                 return TurnResult(''.join(parts), 'interrupted')

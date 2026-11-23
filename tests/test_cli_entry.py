@@ -184,6 +184,7 @@ class InstallTests(unittest.TestCase):
 # --- part 6b: print-mode carry-overs, Session, model flag, entry point, shim -------------
 
 import queue
+import threading
 import subprocess
 import tempfile
 import time
@@ -500,6 +501,74 @@ class SessionTests(unittest.TestCase):
         result, _ = self.turn(session)
         self.assertEqual(result, TurnResult("", "cancelled"))  # Not accepted: nothing to cancel.
         self.assertEqual(client.cancels, 1)
+
+    def _cancel_from_thread(self, session, times=1, delay=0.2):
+        def fire():
+            time.sleep(delay)
+            for _ in range(times):
+                session.cancel()
+
+        thread = threading.Thread(target=fire, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+
+    def test_session_cancel_from_another_thread_cancels_once_and_drains(self):
+        def script(client, rid):
+            client.rid = rid
+            client.push("text", **text_event("Partial", rid))
+
+        def on_cancel(client):
+            client.push("text", **text_event(" more", client.rid))
+            client.push("finished", request_id=client.rid, status="completed", result="Tarefa cancelada.")
+
+        client = FakeClient(script, on_cancel)
+        session = self.session(client)
+        self.assertFalse(session.cancel())  # No turn running: nothing to cancel.
+        self._cancel_from_thread(session)
+        result, _ = self.turn(session)
+        self.assertEqual(result, TurnResult("Partial more", "cancelled"))
+        self.assertEqual(client.cancels, 1)
+        self.assertFalse(session.turn_detached)
+
+    def test_session_cancel_starts_deadline_and_second_call_gives_up(self):
+        from App.cli import session as session_module
+
+        def script(client, rid):
+            client.push("text", **text_event("Partial", rid))
+
+        with patch.object(session_module, "CANCEL_GRACE", 0.4):
+            client = FakeClient(script)  # The host never finishes the cancelled turn.
+            session = self.session(client)
+            self._cancel_from_thread(session)
+            started = time.monotonic()
+            result, _ = self.turn(session)
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertEqual((result, client.cancels, session.turn_detached),
+                             (TurnResult("Partial", "cancelled"), 1, True))
+        with patch.object(session_module, "CANCEL_GRACE", 60):
+            client = FakeClient(script)
+            session = self.session(client)
+            self._cancel_from_thread(session, times=2)
+            started = time.monotonic()
+            result, _ = self.turn(session)
+            self.assertLess(time.monotonic() - started, 5)  # Gave up at once, not after 60 s.
+            self.assertEqual((result.status, client.cancels, session.turn_detached), ("cancelled", 1, True))
+
+    def test_session_cancel_during_send_cancels_once_accepted(self):
+        holder = {}
+
+        def script(client, rid):
+            client.rid = rid
+            self.assertTrue(holder["session"].cancel())  # The host has not answered the send yet.
+            self.assertEqual(client.cancels, 0)
+
+        def on_cancel(client):
+            client.push("finished", request_id=client.rid, status="completed", result="x")
+
+        client = FakeClient(script, on_cancel)
+        session = holder["session"] = self.session(client)
+        result, _ = self.turn(session)
+        self.assertEqual((result.status, client.cancels, session.turn_detached), ("cancelled", 1, False))
 
     def test_session_keeps_idle_events(self):
         client = FakeClient()
