@@ -64,12 +64,8 @@ def _companion(info,path,files):
             return candidate.name
     return None
 
-def metadata(path):
-    data=read_metadata(path)
-    if data.get('general.type')=='imatrix':
-        # llama-imatrix output: input to llama-quantize, never loaded by llama-server.
-        return {'kind':'imatrix','chunks':_count(data.get('imatrix.chunk_count')),'name':Path(path).name}
-    architecture=data.get('general.architecture','unknown');template=data.get('tokenizer.chat_template') or ''
+def thinking_from_template(template):
+    """Thinking values a chat template accepts, read from its declared contract."""
     toggle='enable_thinking' in template
     thinking=[False,True] if toggle else ([True] if '<think>' in template or 'thinking' in template.lower() else [False])
     if 'reasoning_effort' in template:
@@ -83,6 +79,15 @@ def metadata(path):
             except (ValueError,SyntaxError,TypeError):pass
         if levels:thinking=([False] if toggle else [])+levels
     default='medium' if 'medium' in thinking else (True if True in thinking else thinking[-1])
+    return {'thinking_values':thinking,'thinking_default':default,'thinking_toggle':toggle}
+
+def metadata(path):
+    data=read_metadata(path)
+    if data.get('general.type')=='imatrix':
+        # llama-imatrix output: input to llama-quantize, never loaded by llama-server.
+        return {'kind':'imatrix','chunks':_count(data.get('imatrix.chunk_count')),'name':Path(path).name}
+    architecture=data.get('general.architecture','unknown');template=data.get('tokenizer.chat_template') or ''
+    think=thinking_from_template(template);thinking,default,toggle=think['thinking_values'],think['thinking_default'],think['thinking_toggle']
     quantization={0:'F32',1:'F16',2:'Q4_0',3:'Q4_1',7:'Q8_0',8:'Q5_0',9:'Q5_1',10:'Q2_K',11:'Q3_K_S',12:'Q3_K_M',13:'Q3_K_L',14:'Q4_K_S',15:'Q4_K_M',16:'Q5_K_S',17:'Q5_K_M',18:'Q6_K',19:'IQ2_XXS',20:'IQ2_XS',21:'Q2_K_S',22:'IQ3_XS',23:'IQ3_XXS',24:'IQ1_S',25:'IQ4_NL',26:'IQ3_S',27:'IQ3_M',28:'IQ2_S',29:'IQ2_M',30:'IQ4_XS',31:'IQ1_M',32:'BF16',36:'TQ1_0',37:'TQ2_0',38:'MXFP4_MOE',39:'NVFP4',40:'Q1_0',41:'Q2_0',42:'F8_E4M3'}.get(data.get('general.file_type'))
     return {'architecture':architecture,'layers':data.get(architecture+'.block_count'), 'quantization':quantization,
             'context':data.get(architecture+'.context_length',76880),'name':data.get('general.name',Path(path).stem),
