@@ -149,6 +149,14 @@ def listing(conversation_id, tasks):
     return summaries, actions
 
 
+def original_bytes(conversation_id, task_id, path):
+    """The stored original of ``path`` before the task first touched it, or None (it did not exist)."""
+    with _connect() as conn:
+        row = conn.execute('''SELECT original FROM file_undo WHERE conversation_id=? AND task_id=? AND path=?
+            ORDER BY id LIMIT 1''', (conversation_id, task_id, path)).fetchone()
+    return row[0] if row else None
+
+
 def _restore_path(path, task_id, cid):
     args = {'action': 'write', 'path': str(path)}
     with operation_guard.guard('file_ops', args, {}) as verify:

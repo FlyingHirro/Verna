@@ -175,6 +175,12 @@ class HostClient:
             self.folder = result.get('folder', self.folder)  # Where this conversation's tools run.
         return result
 
+    def changes(self) -> dict:
+        return self._request('GET', '/v1/changes', params={'client_id': self._client_id()})
+
+    def undo(self, task_id: str, paths: list[str]) -> dict:
+        return self._post('/v1/undo', task_id=task_id, paths=list(paths))
+
     def state(self):
         return self._request('GET', '/v1/state', params={'client_id': self._client_id()})
 

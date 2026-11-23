@@ -356,6 +356,33 @@ class CliClientTests(unittest.TestCase):
         release.set()
         reader.next('finished')
 
+    def test_changes_and_undo_routes(self):
+        from App import file_undo
+        engine, host = self.start_host('cli')
+        cid = chats.criar_conversa('a')
+        cli_sessions.bind(cid, str(self.folder))
+        task = store.save('task', {'conversation_id': cid, 'objective': 'Edit', 'started': time.time(),
+                                   'status': 'completed'})
+        target = self.folder / 'a.txt'
+        target.write_bytes(b'old')
+        before, _ = file_undo._snapshot(target)
+        target.write_bytes(b'new')
+        after, _ = file_undo._snapshot(target)
+        name = os.path.normcase(str(target))
+        with file_undo._connect() as conn:
+            conn.execute("INSERT INTO file_undo (action_id, task_id, conversation_id, path, state, original, before, after)"
+                         " VALUES (NULL, ?, ?, ?, 'changed', ?, ?, ?)", (task['id'], cid, name, b'old', before, after))
+        client = self.client_for(host)
+        client.open_session(str(self.folder), conversation_id=cid)
+        changes = client.changes()
+        self.assertEqual(changes['tasks'][0]['task_id'], task['id'])
+        self.assertEqual(changes['tasks'][0]['files'][0]['path'], name)
+        self.assertIn('+new', changes['tasks'][0]['files'][0]['diff'])
+        self.assertEqual(client.undo(task['id'], [name])['results'], [{'path': name, 'ok': True, 'state': 'restored'}])
+        self.assertEqual(target.read_bytes(), b'old')
+        with self.assertRaises(HostError):
+            client.undo('missing', [name])
+
     def test_passthrough_routes(self):
         engine, host = self.start_host('cli')
         cid = chats.criar_conversa('a')
