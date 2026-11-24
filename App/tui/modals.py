@@ -91,8 +91,11 @@ class RequestModal(ModalScreen):
         """Esc, Ctrl+C, an expired request or the end of the turn: deny / cancel."""
         if not self.is_attached or self not in self.app.screen_stack:
             return
-        self.pop_until_active()
-        self.dismiss(self.default)
+        app = self.app
+        while app.screen is not self and isinstance(app.screen, ModalScreen):
+            app.screen.dismiss(None)  # A picker above it gets None, never a dropped callback.
+        if app.screen is self:
+            self.dismiss(self.default)
 
 
 class ConfirmModal(RequestModal):

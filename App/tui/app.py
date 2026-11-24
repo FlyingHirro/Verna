@@ -44,6 +44,7 @@ SHELL_CONTEXT_LIMIT = 20000  # As the inline REPL: a !command's output kept for 
 WAIT_TEXT = 'The engine is shutting down; waiting to take over…'
 LOST_TEXT = 'Lost the connection to the Verna engine. Reconnecting…'
 HISTORY_PAGES = 200  # Export reads at most this many history pages.
+IDLE_POLL_SECONDS = 1.0  # Between turns, events that arrived meanwhile (model switches) are read this often.
 clock = time.monotonic
 
 VERNA_DARK = Theme(
@@ -240,6 +241,9 @@ class VernaApp(App):
         self.runner = TurnRunner(self, session)
         self.chat = None
         self._changes_gen = 0
+        self._state_gen = 0
+        self._host_threads = set()  # Daemon threads making host calls (see in_thread).
+        self._threads_lock = threading.Lock()
         self.changes_count = None  # Files changed in this conversation (None: unknown).
         self.queued = []
         self.created = []         # Sessions made by reconnecting (closed by run_tui).
@@ -254,9 +258,6 @@ class VernaApp(App):
         self._sending = False     # A submit is switching to the chat screen before its turn starts.
         self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
         self._request = None      # (open RequestModal, its reply) while an approval/menu waits.
-        self._state_gen = 0
-        self._host_threads = set()  # Daemon threads making host calls (see in_thread).
-        self._threads_lock = threading.Lock()
         self._expired = set()     # Request ids the host closed before their dialog opened.
         self._last_ctrl_c = 0.0
         self._quitting = False
@@ -284,7 +285,8 @@ class VernaApp(App):
         self.push_screen(HomeScreen())
         self.refresh_state()
         self.refresh_changes()
-        self.run_worker(self._load_branch, thread=True, group='branch', exit_on_error=False)
+        self.in_thread(self._load_branch, 'branch')
+        self.set_interval(IDLE_POLL_SECONDS, self.apply_idle_events)
         self.theme_changed_signal.subscribe(self, lambda _theme: self.refresh_side())
         if (self.options.prompt or '').strip():  # `verna "fix the tests"`: send it once, now.
             # A worker task, not a callback: submit awaits the screen switch.
@@ -536,7 +538,7 @@ class VernaApp(App):
         elif name == 'changes':
             self.action_changes()
         elif name == 'undo':
-            self.action_undo()
+            self.action_undo(from_queue=True)  # handle_line already queued it while busy.
 
     # Command workers (threads): host calls happen here, never on the UI thread.
 
@@ -631,10 +633,10 @@ class VernaApp(App):
         if result is None:  # Not a command after all: a message.
             await self.submit(line)
             return
-        if history is not None:
-            await self.show_conversation(history)
         if name == 'help' and result.output:
             result.output = result.output.rstrip() + '\n\n' + TUI_HELP  # The app's own commands too.
+        if history is not None:
+            await self.show_conversation(history)
         if name in ('new', 'clear') and result.refresh:
             self.conversation_title = ''
             await self.show_home()
@@ -752,6 +754,8 @@ class VernaApp(App):
             self.queued.append(text)
         self._unnoted.append(text)  # Queued on the way to the chat screen: noted once it is up.
         self._note_queued()
+        if getattr(self.session, 'lost', False) and self.connect is not None:
+            self.start_reconnect()  # After a failed reconnect, anything new tries again.
 
     def _note_queued(self) -> None:
         if self.chat is None or not self.chat.is_mounted or not self.chat.is_attached:
@@ -840,6 +844,35 @@ class VernaApp(App):
         elif kind in ('progress', 'tool', 'model'):
             self.refresh_side()
 
+    def apply_idle_events(self) -> None:
+        """Between turns (after each one, and on a timer), pick up what the host sent meanwhile:
+        a model switched or unloaded elsewhere updates the mode line and side panel, with a
+        toast. Never while a turn runs or starts: those events belong to ``run_turn``. Runs on
+        the UI thread, which also starts turns, so the check cannot race a start; reading the
+        Session's buffered events never waits on the host."""
+        if self.runner.busy or self._sending or self._quitting:
+            return
+        take = getattr(self.session, 'take_idle_events', None)
+        try:
+            events = take() if take is not None else []
+        except Exception:
+            return
+        changed = False
+        for event in events or []:
+            if not isinstance(event, dict) or event.get('kind') != 'model':
+                continue
+            data = event.get('data') if isinstance(event.get('data'), dict) else {}
+            if data.get('unloaded'):
+                self.model_name = 'no model'
+                self.notify('The model was unloaded.', timeout=4)
+            else:
+                self.model_name = commands.model_label(data.get('path'))
+                self.notify(f'Model switched to {self.model_name}.', timeout=4)
+            changed = True
+        if changed:
+            self.refresh_state()  # Backend and context size may have changed too.
+            self.refresh_side()
+
     # --- approvals and menus ---------------------------------------------------
 
     def on_confirm_request(self, message: ConfirmRequest) -> None:
@@ -884,6 +917,7 @@ class VernaApp(App):
             self._expired.add(message.request_id)
         if self.chat is not None and self.chat.is_mounted:
             self.chat.transcript.status(approvals.EXPIRED_TEXT, 'warning')
+        self.notify(approvals.EXPIRED_TEXT, severity='warning', timeout=4)
 
     async def on_turn_finished(self, message: TurnFinished) -> None:
         self.turns_finished += 1
@@ -897,6 +931,7 @@ class VernaApp(App):
                 self.chat.turn_finished(result)
         finally:
             self.runner.finish()  # Only now may the next turn start (see TurnRunner).
+        self.apply_idle_events()
         self.refresh_state()
         self.refresh_changes()
         if getattr(self.session, 'lost', False) and self.connect is not None:
@@ -968,6 +1003,13 @@ class VernaApp(App):
     def _reconnect_failed(self, exc) -> None:
         self._reconnecting = False
         self.notify(f'Could not reconnect: {exc}', severity='error', timeout=8)
+        if self.queued:
+            count = len(self.queued)
+            note = (f"{count} queued item{'s' if count != 1 else ''} wait{'' if count != 1 else 's'} for the next "
+                    'successful reconnect; send a message to try again.')
+            if self.chat is not None and self.chat.is_mounted:
+                self.chat.transcript.status(note, 'warning')
+            self.notify(note, severity='warning', timeout=8)
 
     # --- power tools -------------------------------------------------------------
 
@@ -1049,7 +1091,7 @@ class VernaApp(App):
         try:
             result = self.session.client.set_skill(name, active) or {}
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
             return
         except Exception as exc:
             self._from_worker(self.notify, f'Could not change the skill: {exc}', severity='error')
@@ -1088,17 +1130,27 @@ class VernaApp(App):
     def action_changes(self) -> None:
         self.in_thread(lambda: self._load_changes(False), 'changes')
 
-    def action_undo(self) -> None:
-        self.run_worker(lambda: self._load_changes(True), thread=True, group='changes', exit_on_error=False)
+    def action_undo(self, from_queue: bool = False) -> None:
+        """Undo changes files: it waits for the running turn (as /undo does), and what is
+        queued after it waits until the undo screen is closed."""
+        if not from_queue and self.must_wait():
+            self.queue(QueuedAction('Undo', lambda: self.action_undo(from_queue=True)))
+            return
+        self._inflight += 1  # Ends when the undo screen closes (or there is nothing to undo).
+        self.in_thread(lambda: self._load_changes(True), 'changes')
 
     def _load_changes(self, undo: bool) -> None:
         try:
             data = self.session.client.changes() or {}
         except HostLost:
             self._from_worker(self._lost_during_command)
+            if undo:
+                self._from_worker(self._end_work)
             return
         except Exception as exc:
-            self.call_from_thread(self.notify, f'Could not list the changes: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not list the changes: {exc}', severity='error')
+            if undo:
+                self._from_worker(self._end_work)
             return
         self._from_worker(self._open_changes, data, undo)
 
@@ -1107,9 +1159,15 @@ class VernaApp(App):
         self._set_changes_count(count_files(data))
         if not changed_tasks(data):
             self.notify('Nothing to undo.' if undo else 'No files changed in this conversation.', timeout=3)
+            if undo:
+                self._end_work()
             return
         if undo:
-            self.push_screen(UndoModal(data, self.session.client.undo), callback=lambda _r: self.refresh_changes())
+            def closed(_results):
+                self.refresh_changes()
+                self._end_work()
+
+            self.push_screen(UndoModal(data, self.session.client.undo), callback=closed)
         else:
             self.push_screen(ChangesModal(data))
 

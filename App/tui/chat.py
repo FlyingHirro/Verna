@@ -180,6 +180,7 @@ class ChatScreen(Screen):
             if data.get('queued_behind') and not self._queued_shown:
                 self._queued_shown = True
                 self.transcript.status(QUEUED_TEXT)
+                self.app.notify(QUEUED_TEXT, timeout=4)
             self.statusbar.set_task_status('queued')
         elif status == 'waiting':
             self.statusbar.set_task_status('waiting')
