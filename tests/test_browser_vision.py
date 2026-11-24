@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools import browser, browser_vision, execution_control as execution
+from tools.vision_support import VisionDescription
 
 
 DOB = r'''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Cadastro de teste</title>
@@ -123,16 +124,17 @@ class BrowserVisionTests(unittest.TestCase):
 
     def test_browser_run_passes_actual_pixels_to_vision_and_returns_description(self):
         questions = []
-        def describe(images, question):
+        def describe(images, question, *, timeout):
             import base64, io
             from PIL import Image
+            self.assertEqual(timeout, 90)
             with Image.open(io.BytesIO(base64.b64decode(images[0]))) as image:
                 self.assertEqual(image.size, (1440,900))
             # The worker remains available while vision inference runs.
             self.assertEqual(self.call('tabs')['tabs'][0]['active'], True)
             questions.append(question)
-            return 'O formulário mostra Dia, Mês e Ano ainda sem seleção.'
-        with patch.object(browser,'_worker',self.worker), patch('tools.vision_support.describe', side_effect=describe):
+            return VisionDescription('O formulário mostra Dia, Mês e Ano ainda sem seleção.')
+        with patch.object(browser,'_worker',self.worker), patch('tools.vision_support.describe_result', side_effect=describe):
             result = json.loads(browser.run({'action':'observe','session':self.session,'question':'Qual data está selecionada?'}))
         self.assertEqual(result['visual']['analysis_status'],'ok')
         self.assertIn('sem seleção',result['visual']['description'])
@@ -157,7 +159,7 @@ class BrowserVisionTests(unittest.TestCase):
         self.assertEqual(json.loads(measured['evaluation'])['value'],1)
 
     def test_vision_failure_does_not_turn_completed_action_into_failed_click(self):
-        with patch.object(browser,'_worker',self.worker), patch('tools.vision_support.describe',side_effect=ValueError('No vision projector')):
+        with patch.object(browser,'_worker',self.worker), patch('tools.vision_support.describe_result',side_effect=ValueError('No vision projector')):
             outcome = json.loads(browser.run({'action':'select','session':self.session,'role':'combobox','name':'Mês',
                 'option_label':'Novembro','vision':'auto','timeout_ms':5000}))
         self.assertTrue(outcome['action_performed'])
@@ -178,9 +180,19 @@ class BrowserVisionTests(unittest.TestCase):
         control = execution.ExecutionControl()
         control.event.set()
         with execution.scope(execution.ExecutionControl()):
-            with patch('tools.vision_support.describe',side_effect=execution.OperationStopped('timeout')):
+            with patch('tools.vision_support.describe_result',side_effect=execution.OperationStopped('timeout')):
                 outcome = browser_vision.analyze(observed)
         self.assertEqual(outcome['visual']['analysis_status'],'timeout')
+
+    def test_observe_exposes_partial_description_and_dom_controls(self):
+        description = VisionDescription('O campo Mês está vazio.', 'Vision reached its time limit.')
+        with patch.object(browser, '_worker', self.worker), \
+                patch('tools.vision_support.describe_result', return_value=description):
+            outcome = json.loads(browser.run({'action': 'observe', 'session': self.session}))
+        self.assertEqual(outcome['visual']['analysis_status'], 'partial')
+        self.assertEqual(outcome['visual']['description'], description.text)
+        self.assertEqual(outcome['visual']['hint'], description.incomplete_reason)
+        self.assertIn('Mês', [row.get('accessible_name') for row in outcome['actionable_controls']])
 
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 

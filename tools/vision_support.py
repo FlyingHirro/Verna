@@ -1,8 +1,12 @@
 """Normalize image containers before sending them to the configured vision model."""
 import base64
 import io
-import os
+from dataclasses import dataclass
 from pathlib import Path
+
+import httpx
+
+from tools import execution_control as execution, inference_backend
 from tools.inference_support import inference_client
 from tools.model_config import VISION_MODEL
 
@@ -39,11 +43,53 @@ def image_payload(path):
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
+@dataclass(frozen=True)
+class VisionDescription:
+    text: str
+    incomplete_reason: str = ""
+
+
+def describe_result(images, question, *, timeout=180):
+    request = {
+        "model": VISION_MODEL,
+        "think": False,
+        "messages": [{"role": "user", "content": question, "images": images}],
+        "options": {"temperature": .2, "num_predict": 1200},
+    }
+    if inference_backend.name() != "strata":
+        with inference_client(timeout=timeout) as client:
+            response = client.chat(**request, stream=False)
+        return VisionDescription((response.message.content or "").strip())
+
+    parts = []
+    incomplete_reason = ""
+    try:
+        with inference_client(timeout=timeout) as client:
+            stream = client.chat(**request, stream=True)
+            try:
+                for chunk in stream:
+                    content = chunk.message.content
+                    if content:
+                        parts.append(content)
+                    if chunk.done_reason == "length":
+                        incomplete_reason = "Vision reached its output limit."
+            finally:
+                stream.close()
+    except (execution.OperationStopped, httpx.TimeoutException) as exc:
+        execution.check()  # A deadline or cancellation from the enclosing task still stops it.
+        if isinstance(exc, execution.OperationStopped) and exc.status != "timeout":
+            raise
+        text = "".join(parts).strip()
+        if not text:
+            raise execution.OperationStopped("timeout") from exc
+        return VisionDescription(text, "Vision reached its time limit.")
+    return VisionDescription("".join(parts).strip(), incomplete_reason)
+
+
 def describe(images, question):
-    with inference_client(timeout=180) as client:
-        response = client.chat(
-            model=VISION_MODEL, stream=False, think=False,
-            messages=[{"role": "user", "content": question, "images": images}],
-            options={"temperature": .2, "num_predict": 1200},
-        )
-    return (response.message.content or "").strip() or "Error: vision model returned no description"
+    description = describe_result(images, question)
+    if not description.text:
+        return "Error: vision model returned no description"
+    if description.incomplete_reason:
+        return f"{description.text}\n\n[Partial vision result. {description.incomplete_reason}]"
+    return description.text

@@ -41,12 +41,17 @@ class BrowserVisionFrontendTests(unittest.TestCase):
         self.assertEqual(self.errors,[])
 
     def test_external_image_url_is_not_rendered_and_failure_caption_is_honest(self):
-        for call, image, status in [('unsafe','https://invalid.example/image.jpg','ok'),('unavailable',self.image(),'error')]:
+        for call, image, status, description in [
+                ('unsafe', 'https://invalid.example/image.jpg', 'ok', ''),
+                ('unavailable', self.image(), 'error', 'Sem projetor de visão'),
+                ('partial', self.image(), 'partial', 'O campo Mês está vazio.')]:
             payload = {'nome':'browser','call_id':call,'status':'returned','resultado':'State',
-                       'browser_visual':{'image':image,'description':'Sem projetor de visão','analysis_status':status}}
+                       'browser_visual':{'image':image,'description':description,'analysis_status':status}}
             self.page.evaluate('p=>{vernaUI.onToolStart({nome:"browser",args:"observe",call_id:p.call_id});vernaUI.onToolResult(p)}',payload)
         self.assertEqual(self.page.locator('[data-call=unsafe] .browser-visual').count(),0)
         self.assertIn('análise indisponível',self.page.locator('[data-call=unavailable] .browser-visual').text_content())
+        self.assertIn('Análise visual parcial', self.page.locator('[data-call=partial] .browser-visual').text_content())
+        self.assertIn('O campo Mês está vazio.', self.page.locator('[data-call=partial] figcaption').text_content())
         self.assertEqual(self.errors,[])
 
 

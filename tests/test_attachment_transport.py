@@ -2,7 +2,10 @@
 import unittest
 from unittest.mock import patch
 
+import httpx
+
 from App.verna_core import VernaCore
+from tools import execution_control as execution
 from tools.llamacpp_backend.openai_stream import messages_to_openai, StreamProtocolError
 from tools.vision_support import describe
 from tools.llamacpp_backend.provider_client import ResponseView
@@ -46,6 +49,33 @@ class AttachmentTransportTests(unittest.TestCase):
             client.chat.return_value=ResponseView({'message':{'content':'A red square.'}})
             self.assertEqual(describe(['aW1hZ2U='],'Describe it'),'A red square.')
             self.assertFalse(client.chat.call_args.kwargs['think'])
+
+    def test_strata_vision_preserves_received_text_after_local_timeout(self):
+        def timed_stream():
+            yield ResponseView({'message': {'content': 'A red square.'}})
+            raise httpx.ReadTimeout('timed out')
+
+        with patch('tools.vision_support.inference_backend.name', return_value='strata'), \
+                patch('tools.vision_support.inference_client') as factory:
+            client = factory.return_value.__enter__.return_value
+            client.chat.return_value = timed_stream()
+            self.assertEqual(describe(['aW1hZ2U='], 'Describe it'),
+                             'A red square.\n\n[Partial vision result. Vision reached its time limit.]')
+            self.assertTrue(client.chat.call_args.kwargs['stream'])
+
+    def test_strata_vision_propagates_parent_cancellation_after_received_text(self):
+        parent = execution.ExecutionControl()
+
+        def cancelled_stream():
+            yield ResponseView({'message': {'content': 'A red square.'}})
+            parent.event.set()
+            raise execution.OperationStopped('cancelled')
+
+        with patch('tools.vision_support.inference_backend.name', return_value='strata'), \
+                patch('tools.vision_support.inference_client') as factory, execution.scope(parent):
+            factory.return_value.__enter__.return_value.chat.return_value = cancelled_stream()
+            with self.assertRaisesRegex(execution.OperationStopped, 'Task cancelled'):
+                describe(['aW1hZ2U='], 'Describe it')
 
 
 if __name__=='__main__':unittest.main()

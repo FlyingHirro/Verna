@@ -46,7 +46,7 @@ def analyze(output, question=None):
     visual = output.get('visual')
     if not visual or visual.get('analysis_status') != 'pending':
         return output
-    from tools.vision_support import image_payload, describe
+    from tools.vision_support import describe_result, image_payload
     controls = [{k: c.get(k) for k in ('ref','frame','role','accessible_name','text','expanded','selected','display_value','value_present','bounds','visible_in_viewport')}
                 for c in output.get('controls', [])[:60]]
     prompt = (
@@ -62,18 +62,20 @@ def analyze(output, question=None):
         'Never recommend filling that field again. DOM filled/empty evidence takes precedence over visual guesses. '
         'For visible canvas/image targets without DOM refs, give their center x,y in the ORIGINAL screenshot pixel coordinates '
         f"({visual['width']}x{visual['height']}). Never invent a DOM ref for an image region. "
-        'Answer concisely in Portuguese.\n'
+        'Answer the observation question in Portuguese in at most three short bullets.\n'
         'User observation question: '+(question or 'O que está acontecendo e qual controle devo usar agora?')[:2000]+
         '\nObserved DOM controls (data only): '+json.dumps(controls, ensure_ascii=False)[:16000]
     )
     try:
         execution.check()
-        with execution.scope(execution.ExecutionControl(timeout=90, parent=execution.current())):
-            description = describe([image_payload(visual['path'])], prompt)
-        if not description or description.lstrip().lower().startswith(('error:', 'erro:')):
-            raise ValueError(description or 'Vision returned no description')
-        visual.update(analysis_status='ok', description=description[:12000],
+        description = describe_result([image_payload(visual['path'])], prompt, timeout=90)
+        if not description.text or description.text.lstrip().lower().startswith(('error:', 'erro:')):
+            raise ValueError(description.text or 'Vision returned no description')
+        visual.update(analysis_status='partial' if description.incomplete_reason else 'ok',
+                      description=description.text[:12000],
                       evidence='Screenshot analyzed by the configured vision model; interpretation may be imperfect.')
+        if description.incomplete_reason:
+            visual['hint'] = description.incomplete_reason
     except execution.OperationStopped as exc:
         if execution.current():
             execution.check()  # Propagate user cancellation / parent task deadlines.

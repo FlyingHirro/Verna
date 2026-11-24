@@ -129,7 +129,8 @@
           const figure = document.createElement('figure'); figure.className = 'browser-visual';
           const image = document.createElement('img'); image.src = visual.image;
           image.alt = 'Tela capturada do navegador da Verna'; image.loading = 'lazy';
-          const state = visual.analysis_status === 'ok' ? 'Analisada pela visão' : 'Capturada · análise indisponível';
+          const state = visual.analysis_status === 'ok' ? 'Analisada pela visão'
+            : visual.analysis_status === 'partial' ? 'Análise visual parcial' : 'Capturada · análise indisponível';
           figure.append(node('strong', `Navegador · ${state}`), image,
             node('figcaption', visual.description || 'Captura da página atual'));
           card.querySelector('.execution-result').before(figure);

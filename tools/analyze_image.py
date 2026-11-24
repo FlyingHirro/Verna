@@ -7,4 +7,5 @@ SCHEMA = schema("analyze_image", "Analyze a local PNG/JPEG/GIF/WebP/BMP/SVG/TIFF
 
 
 def run(args):
-    return describe([image_payload(args["path"])], args.get("pergunta") or "Describe exactly what you see in this image.")
+    question = args.get("pergunta") or "Briefly describe the main subjects and any important visible text."
+    return describe([image_payload(args["path"])], question)
