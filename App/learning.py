@@ -12,6 +12,7 @@ least SKILL_MIN_TOOL_CALLS successful tool calls); an approved skill is written 
 skills/<name>/SKILL.md. Nothing is applied without approval; suggestions can be
 edited first.
 """
+import hashlib
 import json
 import re
 import threading
@@ -24,6 +25,7 @@ SETTING_ID = 'learning'
 MAX_PENDING = 30
 MAX_PREFERENCES = 40
 MAX_TEXT = 300
+MAX_REJECTED = 60
 _lock = threading.RLock()
 
 _CORRECTION = re.compile(
@@ -40,17 +42,25 @@ def looks_like_correction(text):
 
 def _state():
     data = store.get('setting', SETTING_ID) or {}
-    return {'pending': list(data.get('pending', [])), 'preferences': list(data.get('preferences', []))}
+    return {'pending': list(data.get('pending', [])), 'preferences': list(data.get('preferences', [])),
+            'rejected': list(data.get('rejected', []))}
+
+
+def _digest(text):
+    return hashlib.sha1(' '.join(str(text).casefold().split()).encode('utf-8')).hexdigest()[:16]
 
 
 def _save(state):
     store.save('setting', {'pending': state['pending'][-MAX_PENDING:],
-                           'preferences': state['preferences'][-MAX_PREFERENCES:]}, SETTING_ID)
+                           'preferences': state['preferences'][-MAX_PREFERENCES:],
+                           'rejected': state['rejected'][-MAX_REJECTED:]}, SETTING_ID)
 
 
 def listing():
     with _lock:
-        return _state()
+        state = _state()
+        state.pop('rejected')
+        return state
 
 
 def preferences_block():
@@ -123,7 +133,7 @@ def suggest(lesson, source):
     with _lock:
         state = _state()
         known = {p['text'].casefold() for p in state['preferences']} | {p['text'].casefold() for p in state['pending']}
-        if lesson['text'].casefold() in known:
+        if lesson['text'].casefold() in known or _digest(lesson['text']) in state['rejected']:
             return None
         item = {**lesson, 'id': uuid.uuid4().hex, 'created': time.time(), 'source': str(source)[:400]}
         state['pending'].append(item)
@@ -161,6 +171,10 @@ def approve(suggestion_id, text=None, body=None):
 def reject(suggestion_id):
     with _lock:
         state = _state()
+        item = next((s for s in state['pending'] if s['id'] == suggestion_id), None)
+        if item is not None:
+            digest = _digest(item['text'])
+            state['rejected'] = [d for d in state['rejected'] if d != digest] + [digest]
         state['pending'] = [s for s in state['pending'] if s['id'] != suggestion_id]
         _save(state)
         return True
@@ -208,8 +222,46 @@ def count_turn(conversation_id):
         total = int(counts.pop(key, 0)) + 1
         counts[key] = total  # re-inserted last: most recently active
         counts = dict(list(counts.items())[-MAX_TRACKED_CONVERSATIONS:])
-        store.save('setting', {'counts': counts}, TURNS_ID)
+        store.save('setting', {**data, 'counts': counts}, TURNS_ID)
         return total
+
+
+def _turns_update(key, conversation_id, value):
+    with _lock:
+        data = store.get('setting', TURNS_ID) or {}
+        section = dict(data.get(key, {}))
+        cid = str(conversation_id)
+        section.pop(cid, None)
+        if value is not None:
+            section[cid] = value
+        store.save('setting', {**data, key: dict(list(section.items())[-MAX_TRACKED_CONVERSATIONS:])}, TURNS_ID)
+
+
+def _turns_get(key, conversation_id, default):
+    with _lock:
+        return (store.get('setting', TURNS_ID) or {}).get(key, {}).get(str(conversation_id), default)
+
+
+def mark_review_pending(conversation_id):
+    """A due review that could not run yet; retried on the next turn."""
+    _turns_update('pending_review', conversation_id, True)
+
+
+def review_pending(conversation_id):
+    return bool(_turns_get('pending_review', conversation_id, False))
+
+
+def clear_review_pending(conversation_id):
+    _turns_update('pending_review', conversation_id, None)
+
+
+def set_review_mark(conversation_id, timestamp):
+    """Watermark: tool calls before this were already seen by a review."""
+    _turns_update('review_marks', conversation_id, float(timestamp))
+
+
+def review_mark(conversation_id):
+    return float(_turns_get('review_marks', conversation_id, 0.0))
 
 
 def review_due(count):
@@ -245,8 +297,9 @@ def _skill_exists(name):
 
 def _render_skill(description, when, body):
     def clean(value):
-        return ' '.join(str(value).replace(',', ' ').split())
-    return ('---\n' f'description: {clean(description)}\n' f"when: {', '.join(clean(w) for w in when)}\n"
+        return ' '.join(str(value).split())
+    return ('---\n' f'description: {clean(description)}\n'
+            f"when: {', '.join(clean(w).replace(',', ' ') for w in when)}\n"
             '---\n' f'{body.strip()}\n')
 
 
@@ -316,7 +369,10 @@ def write_skill(name, description, when, body):
     if len(text) > skills.MAX_SKILL_CHARS:
         raise ValueError('Skill grande demais')
     folder = skills.SKILLS_DIR / name
-    folder.mkdir(parents=True)
+    try:
+        folder.mkdir(parents=True)
+    except FileExistsError:
+        raise ValueError(f'A pasta skills/{name} já existe sem SKILL.md; remova-a ou escolha outro nome') from None
     try:
         (folder / 'SKILL.md').write_text(text, encoding='utf-8', newline='\n')
         skills.read(name)

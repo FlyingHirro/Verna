@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 from tools import execution_control as execution, tool_result
@@ -208,17 +209,20 @@ class BaselineCache:
     def __init__(self, limit=256):
         self.limit = limit
         self._items = collections.OrderedDict()
+        self._lock = threading.Lock()  # parallel tool calls share one cache
 
     @staticmethod
     def _key(path, sha256):
         return os.path.normcase(str(Path(path).resolve())), sha256
 
     def get(self, path, sha256):
-        return self._items.get(self._key(path, sha256))
+        with self._lock:
+            return self._items.get(self._key(path, sha256))
 
     def put(self, path, sha256, errors):
         key = self._key(path, sha256)
-        self._items[key] = list(errors)
-        self._items.move_to_end(key)
-        while len(self._items) > self.limit:
-            self._items.popitem(last=False)
+        with self._lock:
+            self._items[key] = list(errors)
+            self._items.move_to_end(key)
+            while len(self._items) > self.limit:
+                self._items.popitem(last=False)

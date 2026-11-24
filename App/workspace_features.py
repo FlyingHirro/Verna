@@ -137,7 +137,9 @@ class WorkspaceFeatures:
             if learning.looks_like_correction(text):
                 self._extract_correction(conversation_id, text)
             if learning.review_due(learning.count_turn(conversation_id)):
-                self._review_due_conversation(conversation_id)
+                learning.mark_review_pending(conversation_id)
+            if learning.review_pending(conversation_id):
+                self._review_due_conversation(conversation_id)  # busy: stays pending for the next turn
         except Exception as exc:  # learning is optional; it must never fail a finished turn
             print(f'[learning] {type(exc).__name__}: {exc}')
 
@@ -176,19 +178,24 @@ class WorkspaceFeatures:
         from App import learning
         from tools import action_log, inference_queue, execution_control as execution
         if inference_queue.QUEUE.active or inference_queue.QUEUE.waiting:
-            return None  # never compete with a live turn; the next due turn tries again
+            return None  # never compete with a live turn; the pending flag retries on the next turn
+        learning.clear_review_pending(conversation_id)
         control = execution.ExecutionControl(timeout=150)
         self._learning_review_control = control
         def work():
             try:
                 with execution.scope(control):
+                    started_at = time.time()
+                    mark = learning.review_mark(conversation_id)
                     page = conversation_store.pagina_mensagens(conversation_id, None, 20).get('items', [])
                     exchanges = [{'role': m['role'], 'content': str(m.get('content') or '')[:800]} for m in page]
-                    actions = list(reversed(action_log.list_actions(conversation_id, limit=100)))
+                    actions = [a for a in reversed(action_log.list_actions(conversation_id, limit=100))
+                               if a.get('started', float('inf')) > mark]
                     tools_summary = [f"{a['tool']}: {a['status']}" for a in actions]
                     successes = sum(a['status'] == 'returned' for a in actions)
                     suggestions = learning.review(exchanges, tools_summary, successes >= learning.SKILL_MIN_TOOL_CALLS)
                     control.check()  # cancelled by a new turn: drop the results
+                    learning.set_review_mark(conversation_id, started_at)
                     for lesson in suggestions:
                         self._notify_lesson(learning.suggest(lesson, 'review'))
             except execution.OperationStopped:

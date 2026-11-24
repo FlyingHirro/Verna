@@ -1577,7 +1577,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return json.dumps({'name': name, 'released': self._release_skill(name),
                                'active': list(self._active_skills)}, ensure_ascii=False)
         from App import file_undo
-        with file_undo.capture(nome, args, verify),                 post_edit_check.track(nome, args, self._edit_check_cache) as attach_diagnostics:
+        with (file_undo.capture(nome, args, verify),
+              post_edit_check.track(nome, args, self._edit_check_cache) as attach_diagnostics):
             resultado = attach_diagnostics(dispatch(nome, args))
         if nome in {'execute_code', 'run_command', 'process_session'}:
             # Skill scripts run in a child process. Refresh the owning runtime,

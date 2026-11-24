@@ -167,6 +167,32 @@ class ReviewTests(Isolated):
             learning.approve(item['id'])
         self.assertEqual(len(learning.listing()['pending']), 1)
 
+    def test_description_keeps_commas(self):
+        learning.write_skill('comma-skill', 'Use when a, b and c', ['x, y'], 'b')
+        self.assertEqual(self.skills.read('comma-skill')['description'], 'Use when a, b and c')
+
+    def test_folder_without_skill_md_is_a_clear_error(self):
+        (self.skills_dir / 'empty-one').mkdir()
+        with self.assertRaises(ValueError):
+            learning.write_skill('empty-one', 'Use when empty', ['x'], 'b')
+
+    def test_rejected_suggestion_is_not_offered_again(self):
+        lesson = {'kind': 'preference', 'text': 'Answer briefly please', 'key': '', 'reason': 'r'}
+        item = learning.suggest(lesson, 'review')
+        learning.reject(item['id'])
+        self.assertIsNone(learning.suggest({**lesson, 'text': 'ANSWER briefly please '}, 'review'))
+        self.assertEqual(learning.listing()['pending'], [])
+
+    def test_review_pending_and_mark_survive_counting(self):
+        learning.mark_review_pending(5)
+        learning.count_turn(5)
+        learning.set_review_mark(5, 123.0)
+        learning.count_turn(5)
+        self.assertTrue(learning.review_pending(5))
+        self.assertEqual(learning.review_mark(5), 123.0)
+        learning.clear_review_pending(5)
+        self.assertFalse(learning.review_pending(5))
+
 
 class TurnHookTests(Isolated):
     def api(self):
@@ -248,6 +274,31 @@ class TurnHookTests(Isolated):
                  mock.patch.object(inference_queue.QUEUE, 'active', 1):
                 self.assertEqual(self.run_hook(self.api(), cid, 'oi'), [])
         review.assert_not_called()
+
+    def test_busy_review_is_retried_on_the_next_turn(self):
+        from tools import inference_queue
+        cid = self.conversation_with(4)
+        with mock.patch('tools.action_log.list_actions', return_value=[]),              mock.patch.object(learning, 'review', return_value=[]) as review:
+            with mock.patch.object(learning, 'count_turn', return_value=10),                  mock.patch.object(inference_queue.QUEUE, 'active', 1):
+                self.run_hook(self.api(), cid, 'oi')
+            review.assert_not_called()
+            with mock.patch.object(learning, 'count_turn', return_value=11):
+                self.run_hook(self.api(), cid, 'oi')
+            review.assert_called_once()
+            with mock.patch.object(learning, 'count_turn', return_value=12):
+                self.run_hook(self.api(), cid, 'oi')
+            review.assert_called_once()  # pending cleared once it ran
+
+    def test_only_actions_since_the_last_review_count(self):
+        import time
+        cid = self.conversation_with(4)
+        old = [{'tool': 'file_ops', 'status': 'returned', 'started': time.time() - 1000}] * 6
+        with mock.patch.object(learning, 'count_turn', return_value=10),              mock.patch('tools.action_log.list_actions', return_value=old),              mock.patch.object(learning, 'review', return_value=[]) as review:
+            self.run_hook(self.api(), cid, 'oi')
+            self.assertTrue(review.call_args.args[2])  # first review sees them
+            with mock.patch.object(learning, 'count_turn', return_value=20):
+                self.run_hook(self.api(), cid, 'oi')
+            self.assertFalse(review.call_args.args[2])  # already reviewed: no new task
 
     def test_correction_on_a_review_turn_still_extracts(self):
         cid = self.conversation_with(4)

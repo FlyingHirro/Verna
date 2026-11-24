@@ -75,6 +75,27 @@ class CheckerTests(_TempDir):
         after = {'checker': 'node', 'status': 'timeout', 'errors': []}
         self.assertEqual(compare('node', [], after)['status'], 'timeout')
 
+    def test_baseline_cache_is_safe_under_parallel_use(self):
+        import threading
+        cache = post_edit_check.BaselineCache(limit=4)
+        path = self.write('p.json', '{}')
+        failures = []
+
+        def hammer(n):
+            try:
+                for i in range(400):
+                    cache.put(path, f'{n}-{i % 9}', [])
+                    cache.get(path, f'{n}-{i % 9}')
+            except Exception as exc:
+                failures.append(exc)
+        threads = [threading.Thread(target=hammer, args=(n,)) for n in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(failures, [])
+        self.assertTrue(hasattr(cache, '_lock'))
+
     def test_baseline_cache_keys_on_path_and_hash(self):
         cache = post_edit_check.BaselineCache()
         path = self.write('a.json', '{}')
