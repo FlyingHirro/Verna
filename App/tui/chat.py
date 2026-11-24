@@ -27,6 +27,11 @@ class ChatScreen(Screen):
         Binding('escape', 'interrupt', 'interrupt', priority=True, show=False),
         Binding('ctrl+t', 'toggle_thinking', 'thinking', priority=True, show=False),
         Binding('ctrl+o', 'expand_tool', 'expand tool', priority=True, show=False),
+        # The prompt (a TextArea) would take these; they scroll the conversation instead.
+        Binding('pageup', "scroll_transcript('page_up')", 'scroll up', priority=True, show=False),
+        Binding('pagedown', "scroll_transcript('page_down')", 'scroll down', priority=True, show=False),
+        Binding('ctrl+home', "scroll_transcript('scroll_home')", 'top', priority=True, show=False),
+        Binding('ctrl+end', "scroll_transcript('scroll_end')", 'bottom', priority=True, show=False),
     ]
 
     def __init__(self, **kwargs):
@@ -190,7 +195,20 @@ class ChatScreen(Screen):
         if not runner.busy:
             return
         self.statusbar.set_interrupting()
-        self.app.run_worker(runner.cancel, thread=True, group='cancel', exit_on_error=False)
+        start = getattr(self.app, 'in_thread', None)
+        if start is not None:
+            start(runner.cancel, 'cancel')  # A daemon thread: quitting never waits for it.
+        else:
+            threading.Thread(target=runner.cancel, name='verna-tui-cancel', daemon=True).start()
+
+    def action_scroll_transcript(self, how: str) -> None:
+        """PageUp / PageDown / Ctrl+Home / Ctrl+End: scroll the conversation (scrolling up stops
+        following new text; the end follows it again)."""
+        transcript = self.transcript
+        if how == 'scroll_end':
+            transcript.anchor()  # Scrolls to the end and follows new text again.
+        elif how in ('page_up', 'page_down', 'scroll_home'):
+            getattr(transcript, 'action_' + how)()
 
     def action_toggle_thinking(self) -> None:
         self.transcript.toggle_thinking()

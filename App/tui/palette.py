@@ -29,7 +29,8 @@ DESCRIPTIONS = {
     'quit': 'Leave Verna',
 }
 COMMAND_KEYS = {'model': 'ctrl+k', 'resume': 'ctrl+l', 'help': 'f1', 'exit': 'ctrl+d', 'quit': 'ctrl+d'}
-NEEDS_TEXT = frozenset({'rename', 'auto'})  # Put into the prompt so the rest can be typed.
+TUI_COMMAND_KEYS = {'sessions': 'ctrl+l', 'side': 'ctrl+b', 'keys': 'f1', 'files': '@'}
+NEEDS_TEXT =frozenset({'rename', 'auto'})  # Put into the prompt so the rest can be typed.
 
 
 @dataclass
@@ -62,6 +63,11 @@ def entries(app) -> list:
         else:
             run = (lambda name=name: app.run_command_line(f'/{name}'))
         items.append(Entry('/' + name, DESCRIPTIONS.get(name, ''), COMMAND_KEYS.get(name, ''), run))
+    from App.tui.app import TUI_COMMAND_HELP  # Here: App.tui.app imports this module.
+    for name, _args, what in TUI_COMMAND_HELP:  # The app's own slash commands, as typed.
+        what = what.split(' (')[0]  # The key goes in its own column.
+        items.append(Entry('/' + name, what[:1].upper() + what[1:], TUI_COMMAND_KEYS.get(name, ''),
+                           lambda name=name: app.run_command_line(f'/{name}')))
     return items
 
 

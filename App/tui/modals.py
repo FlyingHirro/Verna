@@ -32,6 +32,7 @@ KEYS = (
     ('Ctrl+L', 'sessions'),
     ('Ctrl+K', 'model'),
     ('PageUp / PageDown', 'scroll the conversation'),
+    ('Ctrl+Home / Ctrl+End', 'top / bottom of the conversation'),
     ('F1', 'this list'),
 )
 _STYLE_KINDS = {'ansigreen': 'add', 'ansired': 'remove'}

@@ -98,7 +98,20 @@ THEME_LABELS = {'verna-dark': 'Verna dark', 'verna-light': 'Verna light', 'verna
 THEME_ALIASES = {'dark': 'verna-dark', 'light': 'verna-light', 'contrast': 'verna-contrast',
                  'high-contrast': 'verna-contrast', 'hc': 'verna-contrast'}
 DEFAULT_THEME = 'verna-dark'
-TUI_COMMANDS = ('theme', 'copy', 'export', 'sessions', 'files', 'side', 'keys', 'changes', 'undo')
+TUI_COMMAND_HELP = (  # The full-screen app's own slash commands: (name, arguments, what it does).
+    ('theme', '[dark|light|contrast]', 'switch the colour theme'),
+    ('copy', '', 'copy the last answer'),
+    ('export', '', 'write the conversation to a Markdown file here'),
+    ('sessions', '', "this folder's conversations (Ctrl+L)"),
+    ('files', '', 'attach a file (@)'),
+    ('side', '', 'show or hide the side panel (Ctrl+B)'),
+    ('keys', '', 'every key binding (F1)'),
+    ('changes', '', 'files changed in this conversation, with diffs'),
+    ('undo', '', 'restore files Verna changed'),
+)
+TUI_COMMANDS = tuple(name for name, _args, _what in TUI_COMMAND_HELP)
+TUI_HELP = 'Full-screen app\n' + '\n'.join(
+    f"  {('/' + name + (' ' + args if args else '')).ljust(24)} {what}" for name, args, what in TUI_COMMAND_HELP)
 
 
 def settings_path() -> Path:
@@ -620,6 +633,8 @@ class VernaApp(App):
             return
         if history is not None:
             await self.show_conversation(history)
+        if name == 'help' and result.output:
+            result.output = result.output.rstrip() + '\n\n' + TUI_HELP  # The app's own commands too.
         if name in ('new', 'clear') and result.refresh:
             self.conversation_title = ''
             await self.show_home()
