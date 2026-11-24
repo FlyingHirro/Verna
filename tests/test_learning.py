@@ -209,6 +209,74 @@ class TurnHookTests(Isolated):
             self.assertEqual(self.run_hook(self.api(), cid, 'Qual o clima hoje?'), [])
         extract.assert_not_called()
 
+    def conversation_with(self, count):
+        cid = chats.criar_conversa()
+        for i in range(count):
+            chats.adicionar_mensagem(cid, 'user' if i % 2 == 0 else 'assistant', f'message {i}')
+        return cid
+
+    def test_tenth_turn_starts_review_with_tool_evidence(self):
+        cid = self.conversation_with(12)
+        with mock.patch.object(learning, 'count_turn', return_value=10), \
+             mock.patch('tools.action_log.list_actions', return_value=[{'tool': 'file_ops', 'status': 'returned'}] * 5), \
+             mock.patch.object(learning, 'review', return_value=[{'kind': 'fact', 'text': 'Hiro uses tabs',
+                                                                   'key': 'k', 'reason': 'r'}]) as review:
+            started = self.run_hook(self.api(), cid, 'qual o próximo passo?')
+        self.assertEqual([t.name for t in started], ['verna-learning-review'])
+        exchanges, tools_summary, allow_skill = review.call_args.args
+        self.assertTrue(allow_skill)
+        self.assertEqual(tools_summary, ['file_ops: returned'] * 5)
+        self.assertEqual(exchanges[-1], {'role': 'assistant', 'content': 'message 11'})
+        self.assertEqual(learning.listing()['pending'][0]['text'], 'Hiro uses tabs')
+
+    def test_few_successful_tools_disallow_skills(self):
+        cid = self.conversation_with(4)
+        actions = [{'tool': 'file_ops', 'status': 'returned'}] * 4 + [{'tool': 'run_command', 'status': 'error'}] * 3
+        with mock.patch.object(learning, 'count_turn', return_value=20), \
+             mock.patch('tools.action_log.list_actions', return_value=actions), \
+             mock.patch.object(learning, 'review', return_value=[]) as review:
+            self.run_hook(self.api(), cid, 'ok')
+        self.assertFalse(review.call_args.args[2])
+
+    def test_not_due_or_busy_queue_skips_review(self):
+        from tools import inference_queue
+        cid = self.conversation_with(4)
+        with mock.patch.object(learning, 'review') as review:
+            with mock.patch.object(learning, 'count_turn', return_value=9):
+                self.run_hook(self.api(), cid, 'oi')
+            with mock.patch.object(learning, 'count_turn', return_value=10), \
+                 mock.patch.object(inference_queue.QUEUE, 'active', 1):
+                self.assertEqual(self.run_hook(self.api(), cid, 'oi'), [])
+        review.assert_not_called()
+
+    def test_correction_on_a_review_turn_still_extracts(self):
+        cid = self.conversation_with(4)
+        with mock.patch.object(learning, 'count_turn', return_value=10), \
+             mock.patch('tools.action_log.list_actions', return_value=[]), \
+             mock.patch.object(learning, 'extract', return_value=None) as extract, \
+             mock.patch.object(learning, 'review', return_value=[]) as review:
+            self.run_hook(self.api(), cid, 'Prefiro respostas curtas')
+        extract.assert_called_once()
+        review.assert_called_once()
+
+    def test_review_failure_is_swallowed(self):
+        cid = self.conversation_with(4)
+        with mock.patch.object(learning, 'count_turn', return_value=10), \
+             mock.patch('tools.action_log.list_actions', return_value=[]), \
+             mock.patch.object(learning, 'review', side_effect=RuntimeError('model offline')):
+            self.run_hook(self.api(), cid, 'oi')
+        self.assertEqual(learning.listing()['pending'], [])
+
+    def test_approve_endpoint_passes_body(self):
+        with mock.patch.object(learning, 'approve', return_value={'applied': 'skill', 'name': 'x'}) as approve:
+            self.api()._workspace_action('learning_approve', {'conversation_id': 1, 'id': 'i', 'text': 't', 'body': 'b'})
+        approve.assert_called_once_with('i', 't', 'b')
+
+    def test_panel_offers_skill_creation_with_editable_body(self):
+        source = (Path(__file__).resolve().parents[1] / 'App' / 'ui' / 'workspace.js').read_text(encoding='utf-8')
+        self.assertIn("'Criar skill'", source)
+        self.assertIn('body: body.value', source)
+
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 
 isolate_module(globals())

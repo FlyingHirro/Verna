@@ -113,16 +113,24 @@
   }
   async function renderLearning() {
     const data = await call('learning_list');
-    content.append(node('p', 'Quando você corrige a Verna, ela sugere o que aprender. Nada vale sem sua aprovação: fatos viram memórias; preferências entram nas instruções dela.', 'workspace-hint'));
+    content.append(node('p', 'Quando você corrige a Verna, e a cada 10 mensagens numa conversa, ela sugere o que aprender. Nada vale sem sua aprovação: fatos viram memórias, preferências entram nas instruções dela e skills viram novos procedimentos.', 'workspace-hint'));
     content.append(node('h3', `Sugestões (${data.pending.length})`));
     if (!data.pending.length) content.append(node('p', 'Nenhuma sugestão pendente.', 'workspace-hint'));
+    const kinds = {fact: 'Fato sobre você', preference: 'Preferência', skill: 'Nova skill'};
     for (const s of data.pending) {
-      const c = card(s.kind === 'fact' ? 'Fato sobre você' : 'Preferência');
+      const isSkill = s.kind === 'skill';
+      const c = card(isSkill ? `${kinds.skill}: ${s.name}` : (kinds[s.kind] || kinds.preference));
       const form = node('form', null, 'workspace-form');
-      const text = field(form, 'Texto (pode editar antes de aprovar)', 'text', s.text, 'textarea');
+      const text = field(form, isSkill ? 'Descrição (quando usar)' : 'Texto (pode editar antes de aprovar)', 'text', s.text, 'textarea');
+      const body = isSkill ? field(form, 'Passos da skill (pode editar antes de criar)', 'body', s.body || '', 'textarea') : null;
+      if (isSkill && s.when && s.when.length) form.append(node('p', 'Gatilhos: ' + s.when.join(', '), 'workspace-hint'));
       if (s.reason) form.append(node('p', 'Motivo: ' + s.reason, 'workspace-hint'));
-      form.append(node('p', 'Sua mensagem: ' + s.source, 'workspace-hint'));
-      formSubmit(form, s.kind === 'fact' ? 'Salvar na memória' : 'Aprovar preferência', async () => { await call('learning_approve', {id: s.id, text: text.value}); toast('Aprendido'); await renderCurrent(); });
+      form.append(node('p', s.source === 'review' ? 'Origem: revisão periódica da conversa' : 'Sua mensagem: ' + s.source, 'workspace-hint'));
+      const label = isSkill ? 'Criar skill' : (s.kind === 'fact' ? 'Salvar na memória' : 'Aprovar preferência');
+      formSubmit(form, label, async () => {
+        await call('learning_approve', isSkill ? {id: s.id, text: text.value, body: body.value} : {id: s.id, text: text.value});
+        toast(isSkill ? 'Skill criada' : 'Aprendido'); await renderCurrent();
+      });
       form.append(button('Descartar', async () => { await call('learning_reject', {id: s.id}); await renderCurrent(); }));
       c.append(form); content.append(c);
     }

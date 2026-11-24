@@ -131,10 +131,20 @@ class WorkspaceFeatures:
         return {'conversation_id': conversation_id}
 
     def _learn_from_turn(self, conversation_id, text):
-        """If the message looks like a correction, ask (in the background) for a durable lesson."""
+        """Corrections ask for a lesson; every REVIEW_EVERY turns a periodic review runs (both in background)."""
         from App import learning
-        if not learning.looks_like_correction(text):
-            return
+        if learning.looks_like_correction(text):
+            self._extract_correction(conversation_id, text)
+        if learning.review_due(learning.count_turn(conversation_id)):
+            self._review_due_conversation(conversation_id)
+
+    def _notify_lesson(self, item):
+        if item and self._window:
+            payload = json.dumps({'text': item['text'], 'kind': item['kind']})
+            self._window.evaluate_js(f'window.vernaWorkspace && window.vernaWorkspace.lessonSuggested({payload})')
+
+    def _extract_correction(self, conversation_id, text):
+        from App import learning
         page = conversation_store.pagina_mensagens(conversation_id, None, 8).get('items', [])
         users = [i for i, m in enumerate(page) if m['role'] == 'user']
         if len(users) < 2:
@@ -149,10 +159,30 @@ class WorkspaceFeatures:
             except Exception as exc:
                 print(f'[learning] {type(exc).__name__}: {exc}')
                 return
-            if item and self._window:
-                payload = json.dumps({'text': item['text'], 'kind': item['kind']})
-                self._window.evaluate_js(f'window.vernaWorkspace && window.vernaWorkspace.lessonSuggested({payload})')
+            self._notify_lesson(item)
         threading.Thread(target=work, name='verna-learning', daemon=True).start()
+
+    def _review_due_conversation(self, conversation_id):
+        """Start the periodic review unless the model is busy; returns the thread or None."""
+        from App import learning
+        from tools import action_log, inference_queue
+        if inference_queue.QUEUE.active or inference_queue.QUEUE.waiting:
+            return None  # never compete with a live turn; the next due turn tries again
+        def work():
+            try:
+                page = conversation_store.pagina_mensagens(conversation_id, None, 20).get('items', [])
+                exchanges = [{'role': m['role'], 'content': str(m.get('content') or '')[:1500]} for m in page]
+                actions = list(reversed(action_log.list_actions(conversation_id, limit=100)))
+                tools_summary = [f"{a['tool']}: {a['status']}" for a in actions]
+                successes = sum(a['status'] == 'returned' for a in actions)
+                suggestions = learning.review(exchanges, tools_summary, successes >= learning.SKILL_MIN_TOOL_CALLS)
+                for lesson in suggestions:
+                    self._notify_lesson(learning.suggest(lesson, 'review'))
+            except Exception as exc:
+                print(f'[learning] review {type(exc).__name__}: {exc}')
+        thread = threading.Thread(target=work, name='verna-learning-review', daemon=True)
+        thread.start()
+        return thread
 
     def _trigger_status(self):
         manager = self._event_triggers
@@ -544,7 +574,7 @@ class WorkspaceFeatures:
             return learning.listing()
         if action == 'learning_approve':
             from App import learning
-            return learning.approve(args['id'], args.get('text'))
+            return learning.approve(args['id'], args.get('text'), args.get('body'))
         if action == 'learning_reject':
             from App import learning
             return learning.reject(args['id'])
