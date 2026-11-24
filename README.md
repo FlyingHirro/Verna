@@ -41,6 +41,10 @@ o próprio terminal carrega o modelo (só chat: sem rotinas, lembretes, voz ou
 celular). As conversas aparecem também no aplicativo. A interface do terminal
 fica em inglês.
 
+O `verna` interativo abre um aplicativo de tela cheia (TUI): tela inicial, chat, painel
+lateral, modos Chat/Auto/Plan (Plan = somente leitura no turno), paleta de comandos,
+`/changes` e `/undo` e temas. É o único modo interativo; `verna -p` não muda.
+
 | Uso | Faz |
 |---|---|
 | `verna` / `verna "pedido"` | sessão interativa (opcionalmente já enviando o pedido) |
@@ -50,7 +54,23 @@ fica em inglês.
 | `/model`, `/effort`, `/permissions` | troca modelo (global e salvo), raciocínio, permissão da sessão |
 | `/resume`, `/new`, `/auto <tarefa>`, `/status`, `/help`, `/exit` | conversas, tarefa autônoma, estado, ajuda, sair |
 | `@arquivo`, `!comando` | anexa um arquivo; executa um comando na pasta e envia a saída junto |
-| Enter / Shift+Enter / Esc | envia / nova linha / interrompe a resposta |
+
+Teclas da tela cheia:
+
+| Tecla | Faz |
+|---|---|
+| Enter | envia |
+| Shift+Enter / Ctrl+J | nova linha |
+| Esc | interrompe a resposta (nega uma aprovação aberta) |
+| Tab | alterna o modo: Chat / Auto / Plan |
+| Ctrl+P | paleta de comandos |
+| Ctrl+B | mostra / oculta o painel lateral |
+| Ctrl+L | conversas |
+| Ctrl+K | modelo |
+| Ctrl+T | raciocínio |
+| Ctrl+O | expande a última ferramenta |
+| F1 | ajuda com as teclas |
+| Ctrl+D | sai |
 
 ## Validar
 

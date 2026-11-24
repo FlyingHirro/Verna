@@ -1,0 +1,218 @@
+"""The chat screen: transcript, prompt pinned at the bottom, status bar.
+
+``turn_event`` turns host events (the wire envelope ``{'seq', 'kind', 'data'}``) into
+transcript blocks.
+"""
+import threading
+import time
+
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.screen import Screen
+from textual.widgets import Static
+
+from App.cli.render import parse_args, tool_ok, tool_summary
+from App.tui.screens import mode_line
+from App.tui.side import SidePanel
+from App.tui.widgets import (QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, palette,
+                             tool_key)
+
+PLACEHOLDER = 'Ask a follow-up…'
+MODE_CLASSES = ('-chat', '-auto', '-plan')
+
+
+class ChatScreen(Screen):
+    BINDINGS = [
+        Binding('escape', 'interrupt', 'interrupt', priority=True, show=False),
+        Binding('ctrl+t', 'toggle_thinking', 'thinking', priority=True, show=False),
+        Binding('ctrl+o', 'expand_tool', 'expand tool', priority=True, show=False),
+        # The prompt (a TextArea) would take these; they scroll the conversation instead.
+        Binding('pageup', "scroll_transcript('page_up')", 'scroll up', priority=True, show=False),
+        Binding('pagedown', "scroll_transcript('page_down')", 'scroll down', priority=True, show=False),
+        Binding('ctrl+home', "scroll_transcript('scroll_home')", 'top', priority=True, show=False),
+        Binding('ctrl+end', "scroll_transcript('scroll_end')", 'bottom', priority=True, show=False),
+    ]
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._started = {}       # tool key -> [(monotonic start, summary), ...] oldest first
+        self._answered = False   # Answer text arrived during this turn.
+        self._queued_shown = False
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id='chat-body'):
+            with Vertical(id='chat-main'):
+                yield Transcript(id='transcript')
+                with Vertical(id='chat-input'):
+                    yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
+                                      highlight_cursor_line=False, soft_wrap=True)
+                    yield Static(id='mode-line')
+            yield SidePanel(id='side')
+        yield StatusBar(id='statusbar')
+
+    @property
+    def transcript(self) -> Transcript:
+        return self.query_one('#transcript', Transcript)
+
+    @property
+    def statusbar(self) -> StatusBar:
+        return self.query_one('#statusbar', StatusBar)
+
+    @property
+    def side(self) -> SidePanel:
+        return self.query_one('#side', SidePanel)
+
+    def update_side(self) -> None:
+        """Show the side panel when the app wants it (wide enough, or Ctrl+B)."""
+        visible = getattr(self.app, 'side_visible', lambda: False)()
+        self.side.display = visible
+
+    def on_resize(self, event) -> None:
+        self.update_side()
+
+    def on_mount(self) -> None:
+        for name in ('mode', 'model_name', 'backend_name'):
+            self.watch(self.app, name, lambda _value: self.show_mode_line(), init=False)
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self.show_mode_line())
+        self.show_mode_line()
+        self.update_side()
+        refresh_side = getattr(self.app, 'refresh_side', None)
+        if refresh_side is not None:
+            refresh_side()
+        maximum = getattr(self.app, 'context_max', None)
+        if maximum:
+            self.statusbar.set_context(maximum=maximum)
+        self.query_one('#prompt', PromptInput).focus()
+
+    def show_mode_line(self) -> None:
+        self.query_one('#mode-line', Static).update(mode_line(self.app, palette(self.app)))
+        panel = self.query_one('#chat-input')
+        panel.remove_class(*MODE_CLASSES)
+        panel.add_class('-' + self.app.mode)
+
+    # --- turn lifecycle ---------------------------------------------------------
+
+    def begin_turn(self, text: str) -> None:
+        self._started.clear()
+        self._answered = False
+        self._queued_shown = False
+        self.transcript.add_user(text)
+        self.statusbar.set_busy(True)
+
+    def turn_finished(self, result) -> None:
+        transcript = self.transcript
+        status = result.status
+        if not self._answered and result.text and status in ('completed', 'incomplete'):
+            transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
+        transcript.end_turn()
+        self.statusbar.set_busy(False)
+        if status in ('cancelled', 'interrupted'):
+            transcript.status('Interrupted.', 'warning')
+        elif status == 'incomplete':
+            transcript.status('The answer was cut short.', 'warning')
+        elif status == 'error':
+            transcript.status('The request failed.' + (f' {result.text}' if result.text else ''), 'error')
+
+    def turn_event(self, event: dict) -> None:
+        kind = event.get('kind')
+        data = event.get('data') if isinstance(event.get('data'), dict) else {}
+        transcript = self.transcript
+        try:
+            if kind == 'text':
+                sub = data.get('kind')
+                if sub == 'delta':
+                    text = str(data.get('text') or '')
+                    self._answered = self._answered or bool(text)
+                    transcript.answer_delta(text)
+                elif sub == 'reset':
+                    self._answered = False  # A final result with no new deltas still shows.
+                    transcript.answer_reset()
+                elif sub == 'context':
+                    self.statusbar.set_context(data.get('used'), data.get('maximum'), data.get('rate'))
+            elif kind == 'thought':
+                transcript.thinking(str(data.get('text') or ''))
+            elif kind == 'tool':
+                self.tool_event(data)
+            elif kind == 'task':
+                self.task_event(data)
+            elif kind == 'progress':
+                if isinstance(data.get('steps'), list):
+                    transcript.plan(data['steps'])
+                elif data.get('text'):
+                    transcript.status(str(data['text']))
+            elif kind == 'model':
+                self.app.refresh_state()
+        except Exception as exc:  # Rendering must never kill the turn.
+            transcript.status(f'(could not show an event: {type(exc).__name__})')
+
+    def tool_event(self, data: dict) -> None:
+        """A tool start/result: name, done, detail (arguments or result) and, on results, status."""
+        transcript = self.transcript
+        name = str(data.get('name') or 'tool')
+        detail = str(data.get('detail') or '')
+        key = tool_key(data)
+        if data.get('done'):
+            running = self._started.get(key) or []
+            started, summary = running.pop(0) if running else (None, '')
+            if not running:
+                self._started.pop(key, None)
+            duration = time.monotonic() - started if started else None
+            failed = data.get('ok') is False or bool(data.get('error'))
+            status = data.get('status') or ('error' if failed else 'ok')
+            if is_plan_tool(name) and tool_ok(status):
+                return  # The checklist was shown when the plan was sent.
+            transcript.tool_result(name, summary, status, duration, detail, key=key)
+            return
+        args = parse_args(detail)
+        if is_plan_tool(name) and args is not None and isinstance(args.get('plan'), list):
+            self._started.setdefault(key, []).append((time.monotonic(), 'plan'))
+            transcript.plan(args['plan'])
+            return
+        summary = tool_summary(name, detail)
+        self._started.setdefault(key, []).append((time.monotonic(), summary))
+        transcript.tool_start(name, summary, args, key=key)
+
+    def task_event(self, data: dict) -> None:
+        """The turn's task waits behind another request, or for an approval."""
+        status = data.get('status')
+        if status == 'queued':
+            if data.get('queued_behind') and not self._queued_shown:
+                self._queued_shown = True
+                self.transcript.status(QUEUED_TEXT)
+                self.app.notify(QUEUED_TEXT, timeout=4)
+            self.statusbar.set_task_status('queued')
+        elif status == 'waiting':
+            self.statusbar.set_task_status('waiting')
+        elif status is not None:
+            self.statusbar.set_task_status(None)
+
+    # --- actions -------------------------------------------------------------
+
+    def action_interrupt(self) -> None:
+        """Esc while busy: cancel the turn (again: stop waiting for it). Off the UI thread,
+        since cancelling talks to the host."""
+        runner = self.app.runner
+        if not runner.busy:
+            return
+        self.statusbar.set_interrupting()
+        start = getattr(self.app, 'in_thread', None)
+        if start is not None:
+            start(runner.cancel, 'cancel')  # A daemon thread: quitting never waits for it.
+        else:
+            threading.Thread(target=runner.cancel, name='verna-tui-cancel', daemon=True).start()
+
+    def action_scroll_transcript(self, how: str) -> None:
+        """PageUp / PageDown / Ctrl+Home / Ctrl+End: scroll the conversation (scrolling up stops
+        following new text; the end follows it again)."""
+        transcript = self.transcript
+        if how == 'scroll_end':
+            transcript.anchor()  # Scrolls to the end and follows new text again.
+        elif how in ('page_up', 'page_down', 'scroll_home'):
+            getattr(transcript, 'action_' + how)()
+
+    def action_toggle_thinking(self) -> None:
+        self.transcript.toggle_thinking()
+
+    def action_expand_tool(self) -> None:
+        self.transcript.expand_last_tool()

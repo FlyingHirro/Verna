@@ -48,7 +48,7 @@ Keep this guide compact to leave context room for task history and tool results.
 | Agents | App/agent_team.py, App/subagentes.py |
 | Skills/tools | tools/skills.py, skills/, tools/generated_tool_support.py, tools/generated/ |
 | Discord/Android | App/discord_service.py, App/mobile_server.py, App/ui/mobile.js, android/ |
-| CLI | App/verna_cli.py, App/cli/, App/engine.py, App/local_host.py, App/cli_sessions.py, bin/verna.cmd |
+| CLI | App/verna_cli.py, App/cli/, App/tui/, App/engine.py, App/local_host.py, App/cli_sessions.py, bin/verna.cmd |
 | Tests/evaluations | tests/, experiments/, ignored output/ |
 
 Unprefixed filenames in a source row share its directory. Simulated transports do
@@ -102,6 +102,11 @@ the engine/GPU and serves a loopback host (token, cli-host.json); others attach.
 `verna` attaches to the desktop if open, else runs a headless engine and hosts it;
 on loss, attached terminals fail over. Its cwd is the session folder, stored per
 conversation it creates; tools run there (or in the enclosing project's folder).
+Interactive `verna` is the full-screen TUI (Textual), the only interactive mode
+(no textual installed = error, install requirements): home screen, chat, side panel
+(Ctrl+B), Tab cycles modes Chat/Auto/Plan (Plan = read-only for that turn only; session
+permission unchanged), Ctrl+P palette, /changes and /undo through the local host, themes
+(/theme). `-p` is unchanged.
 Resuming never rebinds: a chat bound elsewhere runs in its own folder (the CLI
 says so), a desktop chat stays unbound. Trusted project treats the session folder
 as trusted, except a drive root, home or its ancestors, and Windows system folders

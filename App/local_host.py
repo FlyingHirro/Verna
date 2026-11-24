@@ -6,12 +6,15 @@ only, requires a per-instance bearer token, rejects browser requests (any
 stream filtered to its conversation; approvals and menus of a client's task are
 routed to that client only and are declined when it cancels or disconnects.
 """
+import difflib
 import hmac
+import itertools
 import json
 import os
 import secrets
 import select
 import socket
+import sqlite3
 import threading
 import time
 import uuid
@@ -22,11 +25,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import psutil
 
-from App import cli_sessions
+from App import cli_sessions, file_undo
 from tools import conversation_store as chats, execution_control as execution, permissions, workspace_store as store
 from tools.toolkit_support import DATA_DIR
 
 REGISTRATION = DATA_DIR / 'cli-host.json'
+DIFF_LINES = 200  # Longest per-file diff the changes view carries.
+DIFF_BYTES = 512 * 1024  # Larger files (either side) get no diff.
 DISCONNECT_GRACE = 10.0  # Seconds without an event stream before a client counts as gone.
 APPROVAL_TIMEOUT = 300
 HEARTBEAT = 15.0
@@ -568,7 +573,59 @@ class LocalHost:
                          'queue_length': len(queue) if isinstance(queue, list) else 0,
                          'permission_default': permissions.get_level(),
                          'conversation_id': client.conversation_id, 'folder': client.folder}
+        if method == 'GET' and path == '/v1/changes':
+            return 200, self.changes(self.client(arg('client_id')), diffs=arg('diff') != '0')
+        if method == 'POST' and path == '/v1/undo':
+            return self.undo(data)
         return 404, {'error': 'Unknown operation.'}
+
+    def changes(self, client, diffs=True):
+        """Files the conversation's tasks changed, with capped diffs (none when ``diffs`` is False, e.g. for a
+        count). SQLite and disk work run outside the host lock."""
+        with self.condition:
+            cid = client.conversation_id
+        if cid is None:
+            return {'tasks': []}
+        tasks = [t for t in store.listing('task') if t.get('conversation_id') == cid]
+        summaries, _ = file_undo.listing(cid, tasks)
+        result = []
+        for task in summaries:
+            files = [{'path': name, 'state': 'changed', 'diff': _file_diff(cid, task['id'], name) if diffs else None}
+                     for name in task['files']]
+            seen = set(task['files'])
+            for item in task['unavailable']:
+                if item['path'] not in seen:
+                    seen.add(item['path'])
+                    files.append({'path': item['path'], 'state': 'unavailable', 'diff': None})
+            if files:
+                result.append({'task_id': task['id'], 'objective': task['objective'], 'files': files})
+        return {'tasks': result}
+
+    def undo(self, data):
+        client = self.client(data.get('client_id'))
+        task_id, paths = data.get('task_id'), data.get('paths')
+        if not isinstance(task_id, str) or not task_id:
+            raise ValueError('Name the task to undo.')
+        if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
+            raise ValueError('paths must list the files to restore.')
+        with self.condition:
+            if client.running is not None:
+                return 409, {'error': 'Wait for the current answer to finish.'}
+            cid = client.conversation_id
+        if cid is None:
+            raise ValueError('There is nothing to undo in this conversation yet.')
+        try:
+            outcome = file_undo.restore(cid, task_id, paths)
+        except ValueError as exc:  # Engine text is Portuguese.
+            raise HttpError(409, _undo_refusal(exc)) from None
+        results = []
+        for item in outcome['files']:
+            if item['status'] == 'restored':
+                results.append({'path': item['path'], 'ok': True, 'state': 'restored'})
+            else:
+                results.append({'path': item['path'], 'ok': False, 'state': item['status'],
+                                'error': _UNDO_ERRORS.get(item['status'], _UNDO_ERRORS['error'])})
+        return 200, {'results': results}
 
     @staticmethod
     def _runtime():
@@ -810,6 +867,53 @@ _ENGINE_REFUSALS = (
     ('Aguarde a resposta terminar', 'Wait for the answer to finish before changing skills.'),
     ('não está ativa', 'That skill is not active.'),
 )
+
+
+_UNDO_ERRORS = {
+    'conflict': 'The file changed since the task, so it was left untouched.',
+    'unavailable': 'Nothing can be restored at this path.',
+    'error': 'Could not restore this file.',
+}
+_UNDO_REFUSALS = (
+    ('Aguarde a tarefa', 'Wait for the task to finish before undoing its changes.'),
+    ('Tarefa não encontrada', 'That task was not found in this conversation.'),
+    ('Selecione', 'Select the files to restore.'),
+    ('não pertence', 'The selection includes a file that does not belong to the task.'),
+)
+
+
+def _undo_refusal(exc):
+    text = str(exc)
+    return next((message for marker, message in _UNDO_REFUSALS if marker in text), 'Could not undo these changes.')
+
+
+def _file_diff(conversation_id, task_id, path):
+    """Unified diff (stored original -> current file), capped; None for binary, oversized or unreadable files."""
+    try:
+        original = file_undo.original_bytes(conversation_id, task_id, path)
+        target = Path(path)
+        if original is not None and len(original) > DIFF_BYTES:
+            return None
+        if target.exists():
+            if not target.is_file():
+                return None
+            with target.open('rb') as source:
+                current = source.read(DIFF_BYTES + 1)  # Never reads a huge file whole.
+            if len(current) > DIFF_BYTES:
+                return None
+        else:
+            current = b''
+        if b'\0' in current or b'\0' in (original or b''):
+            return None
+        before = (original or b'').decode('utf-8').splitlines(keepends=True)
+        after = current.decode('utf-8').splitlines(keepends=True)
+    except (OSError, UnicodeDecodeError, sqlite3.Error):  # One file's diff fails, never the whole route.
+        return None
+    lines = list(itertools.islice(difflib.unified_diff(before, after, 'before', 'after'), DIFF_LINES + 1))
+    shown = [line.rstrip('\r\n') for line in lines[:DIFF_LINES]]
+    if len(lines) > DIFF_LINES:
+        shown.append('… more lines')
+    return '\n'.join(shown)
 
 
 def _working_folder(conversation_id, home):

@@ -1,9 +1,10 @@
-"""The real REPL on a real Session, HostClient and loopback LocalHost, with a Mock engine.
+"""A real Session on a real HostClient and loopback LocalHost, with a Mock engine.
+
+The full-screen app drives this Session (tests/test_tui_integration.py covers it end to end);
+these tests check the Session callbacks it relies on: streamed text, approvals, menus, cancel.
 
 Never touches the user's databases, model or registration file.
 """
-import io
-import queue
 import tempfile
 import threading
 import time
@@ -11,13 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.input import create_pipe_input
-from prompt_toolkit.output import DummyOutput
-from prompt_toolkit.output.plain_text import PlainTextOutput
-from rich.console import Console
-
-from App.cli import repl
+from App.cli.approvals import confirm_header
 from App.cli.args import Options
 from App.cli.bootstrap import Connection
 from App.cli.client import HostClient
@@ -47,7 +42,7 @@ def delta(engine, cid, request_id, text):
     engine.publish('text', {'conversation_id': cid, 'kind': 'delta', 'text': text, 'ui_request_id': request_id})
 
 
-class ReplOnRealHostTests(unittest.TestCase):
+class SessionOnRealHostTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -61,110 +56,83 @@ class ReplOnRealHostTests(unittest.TestCase):
         self.folder.mkdir()
         self.registration = root / 'cli-host.json'
 
-    def run_repl(self, engine, text, feed):
+    def session(self, engine):
         host = LocalHost(engine, 'desktop', self.registration)
         host.start()
         self.addCleanup(host.stop)
         client = HostClient(f'http://127.0.0.1:{host.port}', host.token)
         connection = Connection(client, 'desktop', None, str(self.folder))
+        self.addCleanup(connection.close)
         session = Session(connection, str(self.folder), Options())
-        console = Console(file=io.StringIO(), width=120, color_system=None)
-        out = {}
+        self.addCleanup(session.close)
+        return session
 
-        def must_not_reconnect(folder):
-            raise AssertionError('the session must not be lost')
+    def turn(self, session, text, *, on_confirm=None, on_menu=None):
+        """Run one turn on a worker thread (as the app does); returns (result, streamed text)."""
+        texts, out = [], {}
 
-        with create_pipe_input() as inp:
-            inp.send_text(text)
+        def on_event(event):
+            data = event.get('data') or {}
+            if event.get('kind') == 'text' and data.get('kind') == 'delta':
+                texts.append(data.get('text') or '')
 
-            def main():
-                try:
-                    out['code'] = repl.run(session, Options(), input=inp, output=DummyOutput(), console=console,
-                                           history=InMemoryHistory(), connect=must_not_reconnect)
-                finally:
-                    session.close()
-                    connection.close()
+        def unexpected(data):
+            raise AssertionError(f'unexpected request {data}')
 
-            runner = threading.Thread(target=main, daemon=True)
-            runner.start()
-            feed(inp)
-            runner.join(30)
-        self.assertFalse(runner.is_alive(), 'REPL did not finish')
-        return out.get('code'), console.file.getvalue()
+        worker = threading.Thread(target=lambda: out.__setitem__('result', session.run_turn(
+            text, on_event=on_event, on_confirm=on_confirm or unexpected, on_menu=on_menu or unexpected)),
+            daemon=True)
+        worker.start()
+        return worker, out, texts
 
-    def test_repl_with_real_session_and_host(self):
-        answers = queue.Queue()
-        asking = threading.Event()
+    def finish(self, worker, out, texts):
+        worker.join(30)
+        self.assertFalse(worker.is_alive(), 'the turn did not finish')
+        return out['result'], ''.join(texts)
+
+    def test_turn_with_approval_on_real_session_and_host(self):
+        answers, asked = [], []
 
         def run(cid, text, attachments, deep, autonomous, *, ui_request_id, channel, **kw):
             delta(engine, cid, ui_request_id, f'Hello from the engine about {text}.\n')
-            answers.put(channel.confirm('task-1', cid, 'file_ops', {'action': 'write', 'path': 'x.txt'}))
+            answers.append(channel.confirm('task-1', cid, 'file_ops', {'action': 'write', 'path': 'x.txt'}))
             delta(engine, cid, ui_request_id, 'All done.\n')
             return f'Hello from the engine about {text}.\nAll done.'
 
         engine = make_engine(run)
-        real_confirm = repl.approvals.ask_confirm
-        rendered = io.StringIO()
-
-        def confirm(event, **kw):
-            asking.set()  # The live prompt has closed; the next keys reach this approval prompt.
-            return real_confirm(event, **{**kw, 'output': PlainTextOutput(rendered)})
-
-        def feed(inp):
-            self.assertTrue(asking.wait(10), 'no approval prompt')
-            time.sleep(0.2)
-            inp.send_text('y')
-            self.assertIs(answers.get(timeout=10), True)
-            time.sleep(0.3)
-            inp.send_text('/exit\r')
-
-        with patch.object(repl.approvals, 'ask_confirm', confirm):
-            code, out = self.run_repl(engine, 'the tests\r', feed)
-        self.assertEqual(code, 0)
-        self.assertIn('Hello from the engine about the tests.', out)
-        self.assertIn('All done.', out)
-        self.assertNotIn('Interrupted', out)
-        self.assertNotIn('Reconnecting', out)
+        session = self.session(engine)
+        result, text = self.finish(*self.turn(session, 'the tests',
+                                              on_confirm=lambda data: asked.append(data) or 'yes'))
+        self.assertEqual(result.status, 'completed')
+        self.assertEqual(answers, [True])
+        self.assertIn('Hello from the engine about the tests.', text)
+        self.assertIn('All done.', text)
         # The approval shows what the host asked about, not a bare 'tool'.
-        self.assertIn('Verna wants to run: file_ops (write) -> x.txt', rendered.getvalue())
+        self.assertEqual(confirm_header(asked[0]), 'Verna wants to run: file_ops (write) -> x.txt')
         call = engine._run_desktop_task.call_args
         self.assertEqual(call.args[1], 'the tests')
         self.assertEqual(call.kwargs['working_folder'].casefold(), str(self.folder).casefold())
         self.assertEqual(call.kwargs['permission_level'], permissions.ASK)
 
     def test_menu_round_trip_through_host(self):
-        answers = queue.Queue()
-        asking = threading.Event()
+        answers, asked = [], []
 
         def run(cid, text, attachments, deep, autonomous, *, ui_request_id, channel, **kw):
-            answers.put(channel.interact('task-1', cid, {'question': 'Which colour?', 'options': ['red', 'green'],
-                                                         'allow_custom': False}))
+            answers.append(channel.interact('task-1', cid, {'question': 'Which colour?', 'options': ['red', 'green'],
+                                                            'allow_custom': False}))
             delta(engine, cid, ui_request_id, 'Picked.\n')
             return 'Picked.'
 
         engine = make_engine(run)
-        real_menu = repl.approvals.ask_menu
-        rendered = io.StringIO()
+        session = self.session(engine)
+        result, text = self.finish(*self.turn(session, 'pick one',
+                                              on_menu=lambda data: asked.append(data) or 'green'))
+        self.assertEqual(result.status, 'completed')
+        self.assertEqual(asked[0]['question'], 'Which colour?')
+        self.assertEqual(answers, [{'cancelled': False, 'answer': 'green', 'timed_out': False}])
+        self.assertIn('Picked.', text)
 
-        def menu(event, **kw):
-            asking.set()
-            return real_menu(event, **{**kw, 'output': PlainTextOutput(rendered)})
-
-        def feed(inp):
-            self.assertTrue(asking.wait(10), 'no menu prompt')
-            time.sleep(0.2)
-            inp.send_text('\x1b[B\r')  # Down, Enter: the second option.
-            self.assertEqual(answers.get(timeout=10), {'cancelled': False, 'answer': 'green', 'timed_out': False})
-            time.sleep(0.3)
-            inp.send_text('/exit\r')
-
-        with patch.object(repl.approvals, 'ask_menu', menu):
-            code, out = self.run_repl(engine, 'pick one\r', feed)
-        self.assertEqual(code, 0)
-        self.assertIn('Which colour?', rendered.getvalue())
-        self.assertIn('Picked.', out)
-
-    def test_escape_during_turn_cancels_on_host_once_through_session(self):
+    def test_cancel_during_turn_cancels_on_host_once(self):
         started = threading.Event()
         cancelled = threading.Event()
 
@@ -176,22 +144,17 @@ class ReplOnRealHostTests(unittest.TestCase):
 
         engine = make_engine(run)
         engine.cancelar_modo_autonomo.side_effect = lambda cid: cancelled.set() or True
-
-        def feed(inp):
-            self.assertTrue(started.wait(10), 'the turn did not start')
-            time.sleep(0.4)
-            inp.send_text('\x1b')
-            self.assertTrue(cancelled.wait(10), 'the host was not asked to cancel')
-            time.sleep(0.5)
-            inp.send_text('/exit\r')
-
-        with patch.object(Session, 'cancel', autospec=True, side_effect=Session.cancel) as session_cancel:
-            code, out = self.run_repl(engine, 'go\r', feed)
-        self.assertEqual(code, 0)
-        self.assertEqual(session_cancel.call_count, 1)
+        session = self.session(engine)
+        worker, out, texts = self.turn(session, 'go')
+        self.assertTrue(started.wait(10), 'the turn did not start')
+        time.sleep(0.3)
+        self.assertTrue(session.cancel())
+        self.assertTrue(cancelled.wait(10), 'the host was not asked to cancel')
+        result, text = self.finish(worker, out, texts)
         self.assertEqual(engine.cancelar_modo_autonomo.call_count, 1)
-        self.assertIn('Working on it.', out)
-        self.assertIn('Interrupted.', out)
+        self.assertIn('Working on it.', text)
+        self.assertNotEqual(result.status, 'completed')
+
 
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 

@@ -766,6 +766,139 @@ class LocalHostTests(unittest.TestCase):
         self.engine.listar_ferramentas.return_value = [{'name': 'file_ops', 'description': ''}]
         self.assertEqual(self.http('GET', '/v1/tools').json()['tools'][0]['name'], 'file_ops')
 
+    # --- changes and undo ---------------------------------------------------
+
+    def seed_change(self, cid, task_id, path, original, new, state='changed'):
+        """A task's recorded edit: the original bytes saved, the file now holding ``new``."""
+        from App import file_undo
+        path = Path(path)
+        path.write_bytes(original)
+        before, _ = file_undo._snapshot(path)
+        path.write_bytes(new)
+        after, _ = file_undo._snapshot(path)
+        with file_undo._connect() as conn:
+            conn.execute('''INSERT INTO file_undo (action_id, task_id, conversation_id, path, state, original, before, after)
+                VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)''',
+                         (task_id, cid, os.path.normcase(str(path)), state, original, before, after))
+        return os.path.normcase(str(path))
+
+    def changed_conversation(self, status='completed'):
+        cid = chats.criar_conversa('a')
+        task = store.save('task', {'conversation_id': cid, 'objective': 'Edit files', 'started': time.time(),
+                                   'status': status})
+        client = self.session()['client_id']
+        self.assertEqual(self.http('POST', '/v1/conversation', {'client_id': client, 'action': 'open',
+                                                                'conversation_id': cid}).status_code, 200)
+        return cid, task['id'], client
+
+    def test_changes_lists_files_with_capped_diffs(self):
+        cid, task_id, client = self.changed_conversation()
+        small = self.seed_change(cid, task_id, self.folder / 'a.txt', b'one\ntwo\n', b'one\nTWO\n')
+        big = self.seed_change(cid, task_id, self.folder / 'big.txt', b'',
+                               ''.join(f'line {i}\n' for i in range(500)).encode())
+        data = self.http('GET', '/v1/changes', params={'client_id': client}).json()
+        self.assertEqual(len(data['tasks']), 1)
+        task = data['tasks'][0]
+        self.assertEqual((task['task_id'], task['objective']), (task_id, 'Edit files'))
+        files = {f['path']: f for f in task['files']}
+        self.assertEqual(set(files), {small, big})
+        self.assertEqual(files[small]['state'], 'changed')
+        self.assertIn('-two', files[small]['diff'])
+        self.assertIn('+TWO', files[small]['diff'])
+        lines = files[big]['diff'].split('\n')
+        self.assertEqual(len(lines), 201)
+        self.assertEqual(lines[-1], '… more lines')
+
+    def test_changes_binary_or_unavailable_has_no_diff(self):
+        cid, task_id, client = self.changed_conversation()
+        binary = self.seed_change(cid, task_id, self.folder / 'b.bin', b'\x00\x01\xf1', b'\x00\x02\xf1')
+        gone = self.seed_change(cid, task_id, self.folder / 'g.txt', b'x', b'y', state='unavailable')
+        listed = self.http('GET', '/v1/changes', params={'client_id': client}).json()
+        files = {f['path']: f for f in listed['tasks'][0]['files']}
+        self.assertEqual((files[binary]['state'], files[binary]['diff']), ('changed', None))
+        self.assertEqual((files[gone]['state'], files[gone]['diff']), ('unavailable', None))
+        fresh = self.session()['client_id']  # No conversation yet: nothing changed.
+        self.assertEqual(self.http('GET', '/v1/changes', params={'client_id': fresh}).json(), {'tasks': []})
+
+    def test_changes_without_diffs_skips_them(self):
+        cid, task_id, client = self.changed_conversation()
+        path = self.seed_change(cid, task_id, self.folder / 'a.txt', b'one\n', b'two\n')
+        with patch.object(local_host, '_file_diff') as diff:
+            data = self.http('GET', '/v1/changes', params={'client_id': client, 'diff': '0'}).json()
+        diff.assert_not_called()
+        self.assertEqual(data['tasks'][0]['files'], [{'path': path, 'state': 'changed', 'diff': None}])
+
+    def test_changes_survive_a_sqlite_error_per_file(self):
+        import sqlite3
+        from App import file_undo
+        cid, task_id, client = self.changed_conversation()
+        path = self.seed_change(cid, task_id, self.folder / 'a.txt', b'one\n', b'two\n')
+        with patch.object(file_undo, 'original_bytes', side_effect=sqlite3.OperationalError('database is locked')):
+            response = self.http('GET', '/v1/changes', params={'client_id': client})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['tasks'][0]['files'], [{'path': path, 'state': 'changed', 'diff': None}])
+
+    def test_undo_restores_selected_files_and_reports_per_file(self):
+        cid, task_id, client = self.changed_conversation()
+        first = self.seed_change(cid, task_id, self.folder / 'a.txt', b'old a', b'new a')
+        second = self.seed_change(cid, task_id, self.folder / 'b.txt', b'old b', b'new b')
+        (self.folder / 'b.txt').write_bytes(b'edited elsewhere')  # Differs from the recorded end state.
+        response = self.http('POST', '/v1/undo', {'client_id': client, 'task_id': task_id, 'paths': [first, second]})
+        self.assertEqual(response.status_code, 200, response.text)
+        results = {r['path']: r for r in response.json()['results']}
+        self.assertEqual(results[first], {'path': first, 'ok': True, 'state': 'restored'})
+        self.assertFalse(results[second]['ok'])
+        self.assertEqual(results[second]['state'], 'conflict')
+        self.assertRegex(results[second]['error'], r'^[ -~]+$')  # English, no engine text.
+        self.assertEqual((self.folder / 'a.txt').read_bytes(), b'old a')
+        self.assertEqual((self.folder / 'b.txt').read_bytes(), b'edited elsewhere')
+        bad = self.http('POST', '/v1/undo', {'client_id': client, 'task_id': 'nope', 'paths': [first]})
+        self.assertEqual(bad.status_code, 409)
+        self.assertEqual(self.http('POST', '/v1/undo', {'client_id': client, 'task_id': task_id,
+                                                        'paths': []}).status_code, 400)
+
+    def test_changes_oversized_file_has_no_diff_and_is_not_read_whole(self):
+        cid, task_id, client = self.changed_conversation()
+        small = self.seed_change(cid, task_id, self.folder / 'a.txt', b'one\n', b'two\n')
+        large = self.seed_change(cid, task_id, self.folder / 'l.txt', b'one\n', b'x' * 100)
+        with patch.object(local_host, 'DIFF_BYTES', 50), patch.object(Path, 'read_bytes') as whole:
+            files = {f['path']: f for f in self.http('GET', '/v1/changes', params={'client_id': client})
+                     .json()['tasks'][0]['files']}
+        whole.assert_not_called()
+        self.assertIsNone(files[large]['diff'])
+        self.assertIn('+two', files[small]['diff'])
+
+    def test_undo_refusals_are_english_and_restore_nothing(self):
+        cid, task_id, client = self.changed_conversation()
+        path = self.seed_change(cid, task_id, self.folder / 'a.txt', b'old', b'new')
+        other = chats.criar_conversa('b')
+        foreign = store.save('task', {'conversation_id': other, 'objective': 'x', 'started': time.time(),
+                                      'status': 'completed'})['id']
+        response = self.http('POST', '/v1/undo', {'client_id': client, 'task_id': foreign, 'paths': [path]})
+        self.assertEqual((response.status_code, response.json()['error']),
+                         (409, 'That task was not found in this conversation.'))
+        response = self.http('POST', '/v1/undo', {'client_id': client, 'task_id': task_id,
+                                                  'paths': [os.path.normcase(str(self.folder / 'other.txt'))]})
+        self.assertEqual((response.status_code, response.json()['error']),
+                         (409, 'The selection includes a file that does not belong to the task.'))
+        self.assertEqual((self.folder / 'a.txt').read_bytes(), b'new')
+        fresh = self.session()['client_id']
+        response = self.http('POST', '/v1/undo', {'client_id': fresh, 'task_id': task_id, 'paths': [path]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['error'], 'There is nothing to undo in this conversation yet.')
+
+    def test_undo_refused_while_running(self):
+        cid, task_id, client = self.changed_conversation()
+        path = self.seed_change(cid, task_id, self.folder / 'a.txt', b'old', b'new')
+        self.release.clear()
+        self.assertEqual(self.message(client).status_code, 202)
+        response = self.http('POST', '/v1/undo', {'client_id': client, 'task_id': task_id, 'paths': [path]})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['error'], 'Wait for the current answer to finish.')
+        self.assertEqual((self.folder / 'a.txt').read_bytes(), b'new')
+        self.release.set()
+
+
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 
 isolate_module(globals())

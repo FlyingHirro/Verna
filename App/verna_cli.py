@@ -3,6 +3,8 @@
 Usage: verna [prompt] [-p] [--output-format text|json|stream-json] [-c] [-r [ID]]
              [--model NAME] [--effort LEVEL] [--permission LEVEL] [--auto]
              [--install-path] [--version]
+
+Interactive mode is the full-screen app (App/tui); ``-p`` runs one turn and prints the answer.
 """
 import importlib
 import os
@@ -15,6 +17,8 @@ if PASTA_PROJETO_VERNA not in sys.path:
     sys.path.insert(0, PASTA_PROJETO_VERNA)
 
 VERSION = '0.1.0'
+TEXTUAL_MISSING = ('Interactive mode needs the textual package. Install the requirements '
+                   '(pip install -r requirements.txt) and run verna again, or use verna -p "...".')
 
 
 def _force_utf8():
@@ -38,7 +42,7 @@ def _notice(message):
 class _EngineLog:
     """Where an engine owned by this process prints its diagnostics ([tool protocol],
     [inference empty], warm-up...): a log under DATA_DIR/cli-logs, opened on first write,
-    so ``verna -p --output-format json | jq`` and the REPL only ever see CLI output."""
+    so ``verna -p --output-format json | jq`` and the full-screen app only ever see CLI output."""
 
     def __init__(self):
         self._file = None
@@ -112,7 +116,7 @@ def _install_path():
 def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
     """Run the CLI. With the real ``connect`` (None) this process may become the engine
     owner, so ``sys.stdout`` goes to ``engine_log`` (default: a log file) for the engine's
-    prints while print mode and the REPL write to the real stdout."""
+    prints while print mode and the full-screen app write to the real stdout."""
     _force_utf8()
     from App.cli import args
     try:
@@ -147,7 +151,7 @@ def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
 
 
 def _run(options, out, connect, folder) -> int:
-    """Connect, open the session and run print mode or the REPL on ``out`` (the real stdout)."""
+    """Connect, open the session and run print mode or the full-screen app on ``out`` (the real stdout)."""
     from App.cli.client import HostError, HostLost
     from App.cli.commands import DESKTOP_MODEL_NOTE, folder_notice, model_label
     from App.cli.session import Session
@@ -185,13 +189,13 @@ def _run(options, out, connect, folder) -> int:
                 _notice(notice)
             return print_mode.run(options, session, out, sys.stdin)
         try:
-            repl = importlib.import_module('App.cli.repl')
+            tui = importlib.import_module('App.tui')
         except ModuleNotFoundError as exc:
-            if exc.name != 'App.cli.repl':
+            if (exc.name or '').split('.')[0] != 'textual':
                 raise
-            print('Interactive mode is not available yet.', file=sys.stderr)
+            _error(TEXTUAL_MISSING)
             return 1
-        return repl.run(session, options, stdout=out)
+        return tui.run_tui(session, options, stdout=out, connect=connect, session_factory=None)
     except (HostLost, HostError) as exc:
         _error(str(exc))
         return 1

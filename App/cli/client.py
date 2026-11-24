@@ -175,6 +175,16 @@ class HostClient:
             self.folder = result.get('folder', self.folder)  # Where this conversation's tools run.
         return result
 
+    def changes(self, diffs: bool = True) -> dict:
+        """Files this conversation's tasks changed; ``diffs=False`` leaves every diff out (cheap, for counts)."""
+        params = {'client_id': self._client_id()}
+        if not diffs:
+            params['diff'] = '0'
+        return self._request('GET', '/v1/changes', params=params)
+
+    def undo(self, task_id: str, paths: list[str]) -> dict:
+        return self._post('/v1/undo', task_id=task_id, paths=list(paths))
+
     def state(self):
         return self._request('GET', '/v1/state', params={'client_id': self._client_id()})
 
