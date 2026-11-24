@@ -12,6 +12,8 @@ def run_tui(session, options, *, stdout=None, connect=None, session_factory=None
     prints made while it runs are forwarded to that log.
     """
     from App.tui.app import VernaApp
+    from App.tui.keys import install_shift_enter
+    install_shift_enter()  # Before the input thread starts: Shift+Enter = newline on Windows.
     engine_log = sys.stdout if stdout is not None and sys.stdout is not stdout else None
     app = VernaApp(session, options, connect=connect, session_factory=session_factory, engine_log=engine_log)
     app.run()

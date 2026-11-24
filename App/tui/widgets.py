@@ -40,6 +40,7 @@ FLUSH_SECONDS = 0.05      # Streamed answer text reaches the Markdown widget at 
 BLOCK_LINES = 12          # Lines of command output / diff shown before Ctrl+O expands the block.
 BLOCK_MAX_LINES = 400     # Lines kept when expanded.
 QUEUED_TEXT = 'Queued behind another request…'
+NEWLINE_KEYS = frozenset({'shift+enter', 'ctrl+j', 'alt+enter'})
 
 
 def palette(app) -> dict:
@@ -121,7 +122,18 @@ class PromptInput(TextArea):
             if self.text.strip():
                 self.post_message(self.Submitted(self, self.text))
             return
+        if event.key in NEWLINE_KEYS:  # Shift+Enter arrives as ctrl+j on Windows (App.tui.keys).
+            event.stop()
+            event.prevent_default()
+            self.insert_newline()
+            return
         await super()._on_key(event)
+
+    def insert_newline(self) -> None:
+        if self.read_only:
+            return
+        result = self.replace('\n', *self.selection)
+        self.move_cursor(result.end_location)
 
 
 class Block(Widget):

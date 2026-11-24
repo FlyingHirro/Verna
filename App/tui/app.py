@@ -6,6 +6,7 @@ back with ``call_from_thread``. An engine owned by this process prints its diagn
 CLI's log file) receives them, so they never reach the screen.
 """
 import threading
+import time
 
 from textual import events
 from textual.app import App
@@ -15,11 +16,14 @@ from textual.screen import ModalScreen
 from textual.theme import Theme
 
 from App.cli import approvals, commands
-from App.tui.bridge import ConfirmRequest, MenuRequest, TurnEvent, TurnFinished, TurnRunner
+from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
 from App.tui.chat import ChatScreen
+from App.tui.modals import ConfirmModal, HelpModal, MenuModal, RequestModal
 from App.tui.screens import PALETTE, HomeScreen
 
 MODES = ('chat', 'auto', 'plan')
+QUIT_PRESS_SECONDS = 2.0  # Ctrl+C twice on an empty box within this long quits.
+clock = time.monotonic
 
 VERNA_DARK = Theme(
     name='verna-dark',
@@ -60,6 +64,8 @@ class VernaApp(App):
     BINDINGS = [
         Binding('tab', 'cycle_mode', 'modes', priority=True, show=False),
         Binding('ctrl+d', 'quit_app', 'quit', priority=True, show=False),
+        Binding('ctrl+c', 'ctrl_c', 'interrupt / quit', priority=True, show=False),
+        Binding('f1', 'help', 'keys', priority=True, show=False),
     ]
 
     mode = reactive('chat')
@@ -79,6 +85,10 @@ class VernaApp(App):
         self.queued = []
         self._sending = False     # A submit is switching to the chat screen before its turn starts.
         self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
+        self._request = None      # (open RequestModal, its reply) while an approval/menu waits.
+        self._expired = set()     # Request ids the host closed before their dialog opened.
+        self._last_ctrl_c = 0.0
+        session.on_expired = self._on_expired  # Called from the Session's reader thread.
         self.turns_finished = 0
         self.context_max = None
         self.set_reactive(VernaApp.mode, 'auto' if getattr(options, 'autonomous', False) else 'chat')
@@ -184,20 +194,55 @@ class VernaApp(App):
         if self.chat is not None:
             self.chat.turn_event(message.event)
 
+    # --- approvals and menus ---------------------------------------------------
+
     def on_confirm_request(self, message: ConfirmRequest) -> None:
-        # Approval dialogs come later: until then every request is declined, visibly.
-        if self.chat is not None:
-            self.chat.transcript.status(approvals.confirm_header(message.data) + ' — declined', 'warning')
-        message.reply('no')
+        self.show_request(ConfirmModal(message.data), message.reply)
 
     def on_menu_request(self, message: MenuRequest) -> None:
-        if self.chat is not None:
-            question = str(message.data.get('question') or 'A choice was requested')
-            self.chat.transcript.status(question + ' — cancelled', 'warning')
-        message.reply(None)
+        self.show_request(MenuModal(message.data), message.reply)
+
+    def show_request(self, modal: RequestModal, reply) -> None:
+        """Open ``modal`` over whatever is on screen (other dialogs and the palette close first);
+        its answer goes to ``reply``."""
+        if modal.request_id is not None and modal.request_id in self._expired:
+            self._expired.discard(modal.request_id)  # Closed by the host before it got here.
+            reply(modal.default)
+            return
+        while isinstance(self.screen, ModalScreen) and not isinstance(self.screen, RequestModal):
+            self.pop_screen()
+
+        def answered(answer, modal=modal):
+            if self._request is not None and self._request[0] is modal:
+                self._request = None
+            reply(answer)
+
+        self._request = (modal, reply)
+        self.push_screen(modal, callback=answered)
+
+    def close_request(self) -> None:
+        """Deny / cancel the open approval or menu, if any."""
+        if self._request is not None:
+            modal, reply = self._request
+            self._request = None
+            reply(modal.default)
+            modal.answer_default()
+
+    def _on_expired(self, request_id) -> None:
+        self.post_message(RequestExpired(request_id))
+
+    def on_request_expired(self, message: RequestExpired) -> None:
+        if self._request is not None and self._request[0].request_id == message.request_id:
+            self.close_request()
+        elif message.request_id is not None:
+            self._expired.add(message.request_id)
+        if self.chat is not None and self.chat.is_mounted:
+            self.chat.transcript.status(approvals.EXPIRED_TEXT, 'warning')
 
     async def on_turn_finished(self, message: TurnFinished) -> None:
         self.turns_finished += 1
+        self.close_request()  # Cancelled with a dialog open: its answer was already 'no' / None.
+        self._expired.clear()
         if self.chat is not None:
             self.chat.turn_finished(message.result)
         self.runner.finish()  # Only now may the next turn start (see TurnRunner).
@@ -216,7 +261,43 @@ class VernaApp(App):
     def action_cycle_mode(self) -> None:
         self.mode = MODES[(MODES.index(self.mode) + 1) % len(MODES)] if self.mode in MODES else MODES[0]
 
+    def action_help(self) -> None:
+        if isinstance(self.screen, HelpModal):
+            self.screen.dismiss()
+        else:
+            self.push_screen(HelpModal())
+
+    def action_ctrl_c(self) -> None:
+        """In a dialog: deny / close it. While busy: interrupt (as Esc). Text in the box: clear
+        it. Empty box: press twice within two seconds to quit."""
+        screen = self.screen
+        if isinstance(screen, RequestModal):
+            screen.answer_default()
+            return
+        if isinstance(screen, ModalScreen):
+            self.pop_screen()
+            return
+        if self.runner.busy:
+            if isinstance(screen, ChatScreen):
+                screen.action_interrupt()
+            return
+        prompt = next(iter(screen.query('#prompt')), None)
+        if prompt is not None and prompt.text:
+            prompt.clear()
+            self._last_ctrl_c = 0.0
+            return
+        now = clock()
+        if self._last_ctrl_c and now - self._last_ctrl_c <= QUIT_PRESS_SECONDS:
+            self.action_quit_app()
+            return
+        self._last_ctrl_c = now
+        self.notify('Press Ctrl+C again to quit.', timeout=QUIT_PRESS_SECONDS)
+
     def action_quit_app(self) -> None:
+        if self._request is not None:  # A waiting approval is answered 'no' (menus: cancelled).
+            modal, reply = self._request
+            self._request = None
+            reply(modal.default)
         if self.runner.busy:  # Cancelling talks to the host: never on the UI thread.
             threading.Thread(target=self.runner.cancel, name='verna-tui-cancel', daemon=True).start()
         self.exit(return_code=0)

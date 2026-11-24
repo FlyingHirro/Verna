@@ -284,18 +284,6 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('ação', app.export_screenshot())
             self.assertIn('olá', app.screen.query_one('UserMessage').text)
 
-    async def test_confirm_and_menu_get_default_replies(self):
-        session = ScriptSession([
-            ev('confirm', id='c1', name='write_file', args={'path': 'x.txt'}),
-            ev('menu', id='m1', question='Pick one', options=['a', 'b']),
-            delta('fine'),
-        ])
-        app = self.app(session)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            await self.send(app, pilot, 'write')
-            self.assertEqual(session.answers, ['no', None])
-
     async def test_initial_prompt_is_sent_once(self):
         from App.tui.chat import ChatScreen
         session = ScriptSession([delta('on it')])

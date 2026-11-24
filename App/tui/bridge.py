@@ -51,6 +51,15 @@ class MenuRequest(Message):
         self.reply = reply
 
 
+class RequestExpired(Message):
+    """The host closed approval/menu ``request_id`` before it was answered (posted from the
+    Session's reader thread through ``Session.on_expired``)."""
+
+    def __init__(self, request_id):
+        super().__init__()
+        self.request_id = request_id
+
+
 class TurnFinished(Message):
     def __init__(self, result: TurnResult):
         super().__init__()

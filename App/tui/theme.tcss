@@ -187,3 +187,84 @@ StatusNote {
     padding: 0 2;
     background: $background;
 }
+
+/* --- dialogs: approvals, menus, keys ------------------------------------- */
+
+ConfirmModal, MenuModal, HelpModal {
+    align: center middle;
+    background: $background 70%;
+}
+
+.modal-card {
+    width: 90%;
+    max-width: 96;
+    height: auto;
+    max-height: 90%;
+    background: $surface;
+    border: round $panel-lighten-2;
+    padding: 1 2;
+}
+
+#confirm-card {
+    border: round $warning 80%;
+}
+
+.modal-title {
+    width: 100%;
+    height: auto;
+    margin-bottom: 1;
+}
+
+.modal-scroll {
+    width: 100%;
+    height: auto;
+    max-height: 18;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: $surface;
+    scrollbar-color: $panel-lighten-2;
+}
+
+.modal-preview {
+    width: 100%;
+    height: auto;
+    padding: 0 1;
+    background: $panel;
+}
+
+.modal-preview.-command, .modal-preview.-code {
+    border: round $panel-lighten-2;
+    background: $background;
+}
+
+.modal-hints {
+    width: 100%;
+    height: 1;
+    margin-top: 1;
+}
+
+#menu-options {
+    height: auto;
+    max-height: 14;
+    border: none;
+    background: $surface;
+    padding: 0;
+}
+
+#menu-options:focus {
+    border: none;
+}
+
+#menu-custom {
+    margin-top: 1;
+    border: tall $panel-lighten-2;
+    background: $background;
+}
+
+#menu-custom:focus {
+    border: tall $primary;
+}
+
+#help-keys {
+    width: 100%;
+    height: auto;
+}
