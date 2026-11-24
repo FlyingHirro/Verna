@@ -83,6 +83,27 @@ class TuiOnRealHostTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call.kwargs['working_folder'].casefold(), str(self.folder).casefold())
         self.assertEqual(call.kwargs['permission_level'], permissions.ASK)
 
+    async def test_plan_mode_turn_runs_read_only(self):
+        def run(cid, text, attachments, deep, autonomous, *, ui_request_id, channel, **kw):
+            delta(engine, cid, ui_request_id, 'A plan.\n')
+            return 'A plan.'
+
+        engine = make_engine(run)
+        app = self.make_app(engine)
+        session_level = app.session.permission
+        async with app.run_test(size=(110, 32)) as pilot:
+            await pilot.pause()
+            await pilot.press('tab', 'tab')  # chat -> auto -> plan
+            self.assertEqual(app.mode, 'plan')
+            await pilot.press(*'plan it')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: app.turns_finished >= 1)
+        call = engine._run_desktop_task.call_args
+        self.assertEqual(call.args[1], 'plan it')
+        self.assertEqual(call.kwargs['permission_level'], 'read_only')
+        self.assertFalse(call.args[4])  # Not autonomous.
+        self.assertEqual(app.session.permission, session_level)  # Only that turn was read-only.
+
     async def test_tui_esc_cancels_through_session(self):
         started = threading.Event()
         cancelled = threading.Event()

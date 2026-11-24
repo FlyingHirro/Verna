@@ -8,7 +8,8 @@ from unittest import mock
 from textual import events
 
 from App.cli import args as cli_args
-from tests.test_tui_chat import ScriptSession, delta, ev
+from tests.test_tui_chat import ScriptSession, capture_toasts, delta, ev
+from tests.test_tui_home import temp_settings
 
 HEADER = 'Verna wants to run: file_ops (write) -> x.txt'
 
@@ -35,6 +36,9 @@ class GatedSession(ScriptSession):
 
 
 class ModalTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp_settings(self)
+
     def app(self, session, **options):
         from App.tui.app import VernaApp
         return VernaApp(session, cli_args.Options(**options))
@@ -120,6 +124,7 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
         from App.tui.modals import ConfirmModal, MenuModal
         session = ScriptSession([confirm('c1'), ev('menu', id='m1', question='Q', options=['a'])])
         app = self.app(session)
+        toasts = capture_toasts(app)
         async with app.run_test(size=(100, 30)) as pilot:
             await self.start(app, pilot)
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
@@ -129,6 +134,7 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             self.assertEqual(session.answers, ['no', None])
             self.assertEqual(self.notes(app).count('That request expired.'), 2)
+            self.assertEqual(toasts.count('That request expired.'), 2)  # Also as toasts.
 
     async def test_request_closed_before_it_opens_is_not_shown(self):
         from App.tui.bridge import ConfirmRequest
@@ -301,6 +307,40 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(key, text)
             await pilot.press('escape')
             await self.wait_for(pilot, lambda: not isinstance(app.screen, HelpModal))
+
+    async def test_page_keys_scroll_the_transcript(self):
+        long_answer = '\n\n'.join(f'Paragraph {n}.' for n in range(120))
+        app = self.app(ScriptSession([delta(long_answer)]))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.start(app, pilot)
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            transcript = app.chat.transcript
+            await self.wait_for(pilot, lambda: transcript.max_scroll_y > 40)
+            transcript.scroll_end(animate=False)
+            await self.wait_for(pilot, lambda: transcript.scroll_y == transcript.max_scroll_y)
+            bottom = transcript.scroll_y
+            await pilot.press('pageup')
+            await self.wait_for(pilot, lambda: transcript.scroll_y < bottom)
+            await pilot.press('ctrl+home')
+            await self.wait_for(pilot, lambda: transcript.scroll_y == 0)
+            await pilot.press('pagedown')
+            await self.wait_for(pilot, lambda: transcript.scroll_y > 0)
+            await pilot.press('ctrl+end')
+            await self.wait_for(pilot, lambda: transcript.scroll_y == transcript.max_scroll_y)
+            self.assertTrue(app.chat.query_one('#prompt').has_focus)  # Typing goes on in the box.
+
+    async def test_help_lists_the_app_commands(self):
+        from App.tui.app import TUI_COMMANDS
+        from App.tui.widgets import CommandOutput
+        app = self.app(ScriptSession())
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self.start(app, pilot, '/help')
+            await self.wait_for(pilot, lambda: app.chat is not None and app.chat.is_mounted
+                                and any('/theme' in w.text for w in app.chat.transcript.query(CommandOutput)))
+            text = '\n'.join(w.text for w in app.chat.transcript.query(CommandOutput))
+            self.assertIn('/model', text)  # The CLI's own list is still there.
+            for name in TUI_COMMANDS:
+                self.assertRegex(text, rf'/{name}\b')
 
 
 class ShiftEnterPatchTests(unittest.TestCase):

@@ -12,8 +12,8 @@ from unittest import mock
 from App.cli import args as cli_args
 from App.cli import commands
 from App.cli.session_types import TurnResult
-from tests.test_tui_chat import ScriptSession, delta, ev
-from tests.test_tui_home import FakeClient, FakeConnection
+from tests.test_tui_chat import ScriptSession, capture_toasts, delta, ev
+from tests.test_tui_home import FakeClient, FakeConnection, temp_settings
 
 
 class RichClient(FakeClient):
@@ -127,6 +127,9 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             for action in ('Sessions', 'Files', 'Skills', 'Theme', 'Toggle side panel', 'Toggle deep research',
                            'Copy last answer', 'Export conversation', 'Keys'):
                 self.assertIn(action, names)
+            from App.tui.app import TUI_COMMANDS
+            for name in TUI_COMMANDS:  # The app's own slash commands too.
+                self.assertIn('/' + name, names)
             model = next(e for e in palette.entries(app) if e.name == '/model')
             self.assertEqual(model.key, 'ctrl+k')
             await pilot.press('ctrl+p')
@@ -570,6 +573,9 @@ class ReviewFixTests(PaletteTests):
 
 
 class LifecycleFixTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp_settings(self)
+
     async def test_turn_finished_error_still_frees_runner(self):
         from App.tui.app import VernaApp
         session = ScriptSession([delta('x')])
@@ -605,6 +611,234 @@ class LifecycleFixTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press('n')
             await pilot.pause()
             self.assertEqual(answers, ['no'])
+
+
+class FinalReviewTests(PaletteTests):
+    """Final review: undo queues, stacked dialogs, events between turns, failed reconnects."""
+
+    for _name in [n for n in dir(PaletteTests) if n.startswith('test_')]:
+        locals()[_name] = None
+    del _name
+
+    def changes_session(self, script=(), **kw):
+        session = rich_session(self.folder, script, **kw)
+        session.client.changes = lambda diffs=True: {'tasks': [
+            {'task_id': 't1', 'objective': 'Edit', 'files': [{'path': 'a.py', 'state': 'changed', 'diff': None}]}]}
+        session.client.undo = lambda task_id, paths: {'results': [{'path': p, 'ok': True} for p in paths]}
+        return session
+
+    async def test_palette_undo_waits_for_the_turn_and_holds_the_queue(self):
+        from App.tui.changes import UndoModal
+        session = self.changes_session([delta('working')], block=True)
+        session.block_seconds = 30
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.type_line(pilot, 'go')
+            await self.wait_for(pilot, lambda: app.runner.busy and app.chat is not None)
+            undo = next(e for e in __import__('App.tui.palette', fromlist=['x']).entries(app) if e.name == 'Undo')
+            undo.run()  # As chosen in the palette.
+            await self.type_line(pilot, 'next')
+            await pilot.pause(0.2)
+            self.assertNotIsInstance(app.screen, UndoModal)
+            self.assertEqual([str(item) for item in app.queued], ['Undo', 'next'])
+            self.assertIn('Queued: Undo', self.notes(app))
+            session.release.set()
+            await self.wait_for(pilot, lambda: isinstance(app.screen, UndoModal))
+            await pilot.pause(0.3)
+            self.assertEqual(len(session.calls), 1)  # 'next' waits while the undo screen is open.
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: len(session.calls) == 2)
+        self.assertEqual(session.calls[1]['text'], 'next')
+
+    async def test_expired_request_under_a_picker_answers_the_picker(self):
+        from textual.screen import ModalScreen
+        from App.tui.bridge import ConfirmRequest, RequestExpired
+        from App.tui.modals import ConfirmModal
+        from App.tui.pickers import PickerModal
+        app = self.app(rich_session(self.folder))
+        results, answers = [], []
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.post_message(ConfirmRequest({'id': 'c1', 'name': 'file_ops', 'args': {}}, answers.append))
+            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+            app.push_screen(PickerModal('Pick', ['a', 'b']), callback=results.append)
+            await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))
+            app.post_message(RequestExpired('c1'))
+            await self.wait_for(pilot, lambda: not isinstance(app.screen, ModalScreen))
+            self.assertEqual(results, [None])  # The picker's waiter is answered, never dropped.
+            self.assertEqual(set(answers), {'no'})  # (reply is first-answer-wins; it may be told twice.)
+
+    async def test_idle_model_event_updates_mode_line_with_a_toast(self):
+        session = rich_session(self.folder, [delta('ok')], block=True)
+        session.block_seconds = 0.5
+        idle, taken_while_busy = [], []
+        app = self.app(session)
+
+        def take_idle_events():
+            taken_while_busy.append(app.runner.busy)
+            events, idle[:] = list(idle), []
+            return events
+
+        session.take_idle_events = take_idle_events
+        toasts = capture_toasts(app)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            await self.type_line(pilot, 'hi')
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            session.client.state_data = dict(session.client.state_data, model=r'C:\models\gemma-12b.gguf')
+            idle.append(ev('model', path=r'C:\models\gemma-12b.gguf'))  # Broadcast between turns.
+            await self.wait_for(pilot, lambda: 'Model switched to gemma-12b.' in toasts)
+            self.assertEqual(app.model_name, 'gemma-12b')
+            mode_line = app.chat.query_one('#mode-line').render()
+            self.assertIn('gemma-12b', getattr(mode_line, 'plain', str(mode_line)))
+        self.assertTrue(taken_while_busy)
+        self.assertNotIn(True, taken_while_busy)  # Never during a turn: those events are run_turn's.
+
+    async def test_failed_reconnect_says_queued_items_wait(self):
+        from App.tui.widgets import StatusNote
+        session = rich_session(self.folder)
+        tries = []
+
+        def connect(folder, on_wait=None):
+            tries.append(folder)
+            raise RuntimeError('no engine')
+
+        app = self.app(session, connect=connect)
+        toasts = capture_toasts(app)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.show_chat()
+            app.queue('hello')
+            session.lost = True
+            app.start_reconnect()
+            await self.wait_for(pilot, lambda: len(tries) == 1 and not app._reconnecting)
+            notes = [n.plain for n in app.chat.transcript.query(StatusNote)]
+            self.assertTrue(any('next successful reconnect' in n for n in notes), notes)
+            self.assertTrue(any('next successful reconnect' in t for t in toasts), toasts)
+            self.assertEqual(app.queued, ['hello'])
+            await self.type_line(pilot, 'again')  # Sending tries to reconnect again.
+            await self.wait_for(pilot, lambda: len(tries) == 2 and not app._reconnecting)
+            self.assertEqual(app.queued, ['hello', 'again'])
+
+
+class QuitPromptlyTests(unittest.TestCase):
+    """Quitting never waits for host calls still running: they run on daemon threads, not on
+    Textual thread workers (``asyncio.run`` would wait for those at exit)."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.folder = self.dir.name
+        patcher = mock.patch('App.tui.app.settings_path', return_value=Path(self.folder) / 'cli-tui.json')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+        self.entered = threading.Event()
+
+    def slow(self, result=None):
+        def call(*args, **kwargs):
+            self.entered.set()
+            self.release.wait(30)
+            return result
+        return call
+
+    @staticmethod
+    async def wait_for(pilot, condition, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline:
+                raise AssertionError('timed out waiting for the app')
+            await pilot.pause(0.02)
+
+    def quit_seconds(self, app, drive) -> float:
+        """Run ``app`` as ``app.run`` does (its own ``asyncio.run``), let ``drive`` start a slow
+        host call, press Ctrl+D and return how long until ``asyncio.run`` came back."""
+        import asyncio
+        times, errors = {}, []
+
+        async def main():
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await drive(pilot)
+                await self.wait_for(pilot, self.entered.is_set)
+                times['quit'] = time.monotonic()
+                await pilot.press('ctrl+d')
+
+        def target():
+            try:
+                asyncio.run(main())
+            except BaseException as exc:  # Reported below.
+                errors.append(exc)
+            times['done'] = time.monotonic()
+
+        thread = threading.Thread(target=target, daemon=True)
+        thread.start()
+        thread.join(15)
+        self.assertFalse(thread.is_alive(), 'quitting waited for the host call')
+        if errors:
+            raise errors[0]
+        return times['done'] - times['quit']
+
+    def test_quit_during_slow_set_model_returns_promptly(self):
+        from App.tui.app import VernaApp
+        from App.tui.pickers import PickerModal
+        session = rich_session(self.folder)
+        session.client.set_model = self.slow({'ok': True})
+        app = VernaApp(session, cli_args.Options())
+
+        async def drive(pilot):
+            await pilot.press(*'/model')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))
+            await pilot.press('down', 'enter')
+
+        self.assertLess(self.quit_seconds(app, drive), 2.5)
+
+    def test_quit_during_slow_undo_returns_promptly(self):
+        from App.tui.app import VernaApp
+        from App.tui.changes import UndoModal
+        session = rich_session(self.folder)
+        session.client.changes = lambda diffs=True: {'tasks': [
+            {'task_id': 't1', 'objective': 'Edit', 'files': [{'path': 'a.py', 'state': 'changed', 'diff': None}]}]}
+        session.client.undo = self.slow({'results': []})
+        app = VernaApp(session, cli_args.Options())
+
+        async def drive(pilot):
+            app.action_undo()
+            await self.wait_for(pilot, lambda: isinstance(app.screen, UndoModal))
+            await pilot.pause()
+            await pilot.press('r')
+
+        self.assertLess(self.quit_seconds(app, drive), 2.5)
+
+    def test_quit_during_slow_cancel_returns_promptly(self):
+        from App.tui.app import VernaApp
+        session = rich_session(self.folder, [delta('working')], block=True)
+        session.block_seconds = 30
+        session.cancel = self.slow(True)
+        app = VernaApp(session, cli_args.Options())
+
+        async def drive(pilot):
+            await pilot.press('g', 'o')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: app.runner.busy and app.chat is not None)
+            await pilot.press('escape')
+
+        self.assertLess(self.quit_seconds(app, drive), 2.5)
+
+    def test_quit_during_slow_reconnect_returns_promptly(self):
+        from App.tui.app import VernaApp
+        session = rich_session(self.folder)
+        app = VernaApp(session, cli_args.Options(), connect=self.slow(FakeConnection('cli')),
+                       session_factory=lambda c, folder, options: rich_session(self.folder))
+
+        async def drive(pilot):
+            session.lost = True
+            app.start_reconnect()
+
+        self.assertLess(self.quit_seconds(app, drive), 2.5)
 
 
 from tests.inference_isolation import isolate_module  # noqa: E402

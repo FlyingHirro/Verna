@@ -8,7 +8,7 @@ import unittest
 
 from App.cli import args as cli_args
 from App.cli.session_types import TurnResult
-from tests.test_tui_home import FakeSession, text_of
+from tests.test_tui_home import FakeSession, temp_settings, text_of
 
 _SEQ = itertools.count(1)
 
@@ -26,6 +26,19 @@ def tool(name, detail, done=False, status=None):
     if status is not None:
         data['status'] = status
     return ev('tool', **data)
+
+
+def capture_toasts(app) -> list:
+    """Every ``app.notify`` message, in order (the toasts still show)."""
+    toasts = []
+    real = app.notify
+
+    def notify(message, *args, **kwargs):
+        toasts.append(str(message))
+        return real(message, *args, **kwargs)
+
+    app.notify = notify
+    return toasts
 
 
 class ScriptSession(FakeSession):
@@ -71,6 +84,9 @@ class ScriptSession(FakeSession):
 
 
 class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp_settings(self)
+
     def app(self, session, **options):
         from App.tui.app import VernaApp
         return VernaApp(session, cli_args.Options(**options))
@@ -209,11 +225,13 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
         from App.tui.widgets import StatusNote
         session = ScriptSession([ev('task', status='queued', queued_behind='other'), delta('ok')])
         app = self.app(session)
+        toasts = capture_toasts(app)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             await self.send(app, pilot, 'hi')
             notes = [n.plain for n in self.transcript(app).query(StatusNote)]
             self.assertIn('Queued behind another request…', notes)
+            self.assertIn('Queued behind another request…', toasts)  # Also a toast.
 
     async def test_esc_while_busy_calls_session_cancel_once(self):
         from App.tui.widgets import StatusNote
@@ -373,6 +391,7 @@ class LateRegisterSession(ScriptSession):
 class TurnBoundaryTests(unittest.IsolatedAsyncioTestCase):
     """Review fixes: UI-owned turn boundary, pending cancel, reset/queue/tool pairing."""
 
+    setUp = ChatScreenTests.setUp
     app = ChatScreenTests.app
     wait_for = ChatScreenTests.wait_for
     send = ChatScreenTests.send

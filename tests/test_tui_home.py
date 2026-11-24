@@ -1,5 +1,9 @@
 """Home screen of the full-screen terminal app (Textual), driven headlessly with Pilot."""
+import json
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from App.cli import args as cli_args
@@ -53,12 +57,32 @@ class FakeSession:
         return []
 
 
+def temp_settings(test) -> Path:
+    """Point the app's settings file (theme) at a temp folder for ``test``: never the user's."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    path = Path(folder.name) / 'cli-tui.json'
+    patcher = patch('App.tui.app.settings_path', return_value=path)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return path
+
+
 def text_of(widget) -> str:
     content = widget.content
     return content.plain if hasattr(content, 'plain') else str(content)
 
 
 class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.settings = temp_settings(self)
+
+    def test_settings_file_is_a_temp_file(self):
+        from App.tui import app as app_module
+        self.assertEqual(app_module.settings_path(), self.settings)
+        app_module.save_settings(theme='verna-light')
+        self.assertEqual(json.loads(self.settings.read_text(encoding='utf-8')), {'theme': 'verna-light'})
+
     def app(self, session=None, **options):
         from App.tui.app import VernaApp
         return VernaApp(session or FakeSession(), cli_args.Options(**options))
@@ -66,6 +90,9 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
     async def settle(self, app, pilot):
         await pilot.pause()
         await app.workers.wait_for_complete()
+        deadline = time.monotonic() + 5
+        while app.background_busy() and time.monotonic() < deadline:  # Host calls on daemon threads.
+            await pilot.pause(0.02)
         await pilot.pause()
 
     async def test_home_shows_logo_input_hints_and_footer(self):
