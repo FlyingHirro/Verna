@@ -13,7 +13,7 @@ _lock = threading.RLock()
 _leases = {}
 _current_lease = contextvars.ContextVar('verna_operation_lease', default=None)
 MUTATIONS = {'write', 'append', 'edit', 'move', 'rename', 'delete', 'mkdir'}
-PATH_KEYS = ('path', 'destination', 'cwd', 'reference_path', 'salvar_em', 'arquivo_referencia', 'project', 'pasta', 'blend_file', 'output_path', 'blender_path')
+PATH_KEYS = ('path', 'destination', 'cwd', 'reference_path', 'salvar_em', 'arquivo_referencia', 'project', 'pasta', 'output_path')
 
 
 class FileConflict(RuntimeError):
@@ -92,8 +92,7 @@ def resources(name, args):
         return []
     from tools.registry import _TOOLS_REQUEREM_CONFIRMACAO
     if name in _TOOLS_REQUEREM_CONFIRMACAO:
-        paths = [(os.path.normcase(os.path.realpath(args[key])), key != 'blender_path')
-                 for key in ('blend_file', 'output_path', 'blender_path') if isinstance(args.get(key), str) and args[key]]
+        paths = [(os.path.normcase(os.path.realpath(args['output_path'])), True)] if isinstance(args.get('output_path'), str) and args['output_path'] else []
         return [('*', True), *paths]
     if name in {'file_ops', 'write_file', 'read_pdf', 'analyze_image', 'analyze_video', 'compare_field_across_files'}:
         return [(os.path.normcase(os.path.realpath(args[k])), write if k in {'path', 'destination'} else False)

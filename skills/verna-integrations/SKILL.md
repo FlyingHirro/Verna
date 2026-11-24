@@ -1,6 +1,6 @@
 ---
-description: Use when Hiro asks about or sets up Verna's integrations: Discord bot, Android remote app, Gmail, Spotify, Blender, FFmpeg or web search (SearXNG).
-when: discord, android, celular, verna remote, gmail, spotify, blender, searxng, ffmpeg
+description: Use when Hiro asks about or sets up Verna's integrations: Discord bot, Android remote app, Gmail, Spotify, FFmpeg or web search (SearXNG).
+when: discord, android, celular, verna remote, gmail, spotify, searxng, ffmpeg
 ---
 # Verna integrations
 
@@ -10,8 +10,8 @@ the data directory or explicit paths, authorizing in browser. Spotify uses PKCE,
 SPOTIPY_CLIENT_ID and exact SPOTIPY_REDIRECT_URI (normally
 http://127.0.0.1:8888/callback), no client secret; spotify_pkce_token.json stays
 local. Check devices/playback_verified, not API acceptance. Inspect tools/spotify.py
-before changing desktop album+offset playback. Blender/FFmpeg/browser can use
-VERNA_BLENDER_PATH/VERNA_FFMPEG/VERNA_BROWSER_EXE. Tool presence does not prove
+before changing desktop album+offset playback. FFmpeg/browser can use
+VERNA_FFMPEG/VERNA_BROWSER_EXE. Tool presence does not prove
 accounts/apps are configured.
 
 Discord: optional/off by default; install requirements-discord.txt, set

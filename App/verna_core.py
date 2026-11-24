@@ -1327,7 +1327,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if name in {'execute_code', 'run_command', 'run_tests'}:
             key = 'project' if name == 'run_tests' else 'cwd'
             args.setdefault(key, base)
-        for key in ('path', 'destination', 'cwd', 'reference_path', 'salvar_em', 'arquivo_referencia', 'blend_file', 'output_path', 'blender_path') + (('project',) if name == 'run_tests' else ()):
+        for key in ('path', 'destination', 'cwd', 'reference_path', 'salvar_em', 'arquivo_referencia', 'output_path') + (('project',) if name == 'run_tests' else ()):
             value = args.get(key)
             if isinstance(value, str) and value.strip():
                 path = Path(value).expanduser()

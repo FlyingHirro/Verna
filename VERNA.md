@@ -200,6 +200,6 @@ Windows desktop app: Python 3.14, pywebview, SQLite and local llama.cpp/GGUF or
 Strata inference; no cloud inference account. The runtime supplies the absolute
 application/tools paths. Before reading or changing Verna's own source, setup,
 validation, models, data paths, CLI or panels, read skill `verna-app`; for
-Discord, Android, Gmail, Spotify, Blender or search setup, read `verna-integrations`.
+Discord, Android, Gmail, Spotify or search setup, read `verna-integrations`.
 This guide is loaded from the application path by App/harness.py (maximum 40000
 characters). Keep this guide compact to leave context room for task history and tool results.
