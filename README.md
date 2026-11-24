@@ -1,92 +1,848 @@
 # Verna
 
-Assistente pessoal para Windows com interface desktop, modelos GGUF locais via
-llama.cpp, ferramentas, projetos, memória e skills.
+Verna is a personal AI assistant for Windows that runs entirely on the local PC.
+It chats, remembers, and does real work on the computer: files, commands, a
+headless browser, other desktop apps, routines and integrations. Approvals,
+undo and approval-only learning keep the user in control. There is no cloud
+inference account: chat, vision, agents and memory embeddings run on local GGUF
+models through **llama.cpp**, or on **Strata** presets.
 
-O guia central de operação e desenvolvimento é [VERNA.md](VERNA.md). Ele reúne
-as informações necessárias ao modelo e é carregado pelo aplicativo a cada turno
-principal. O projeto **Verna** usa esse mesmo arquivo como referência.
+Verna is built for one person (Hiro) on his own machine. The desktop UI and the
+model's replies are in Brazilian Portuguese. The terminal app is in English.
 
-## Instalar e executar
+- **Desktop app**: pywebview window (`App/ui/`, HTML/CSS/JS) bridged to Python.
+- **Terminal app**: `verna`, a full-screen Textual TUI, plus `verna -p` for scripts.
+- **Phone**: *Verna Remote*, an Android app that drives the running PC.
+- **Discord**: an optional bot that answers mentions in servers.
 
-Com Python 3.14 (versão testada), na pasta do projeto:
+## Contents
+
+1. [What Verna does](#what-verna-does)
+2. [Install and run](#install-and-run)
+3. [The terminal app (`verna`)](#the-terminal-app-verna)
+4. [Inference backends](#inference-backends)
+5. [Architecture](#architecture)
+6. [Integrations](#integrations)
+7. [Development](#development)
+
+---
+
+## What Verna does
+
+| Area | What you get |
+|---|---|
+| Chat | Streaming answers with visible model thinking, interruption (Interromper / Ctrl+S keeps the partial text), branching, Markdown and math rendering, attachments up to 25 MB per file, screen capture with preview before sending |
+| Tools | Files (`file_ops`), commands and code (`run_command`, `execute_code`, `process_session`), tests (`run_tests`), headless Chromium with vision (`browser`), web search and page fetch, downloads, image/video/PDF analysis, desktop control of other Windows apps (`desktop`), clipboard, charts, Spotify, Gmail, MCP servers, and generated tools under `tools/generated/` |
+| Memory | Global personal memory (SQLite with local embeddings and a keyword fallback), conversation history search across chats, task checkpoints that survive restarts |
+| Projects | A folder, instructions and up to 30 reference files per project. Chats belong to projects and new chats inherit the selected one. Relative paths resolve inside the project folder |
+| Tasks | Every desktop message is a task with status, plan, events and real tool calls. Main requests and routines share one serial queue (one GPU). Unfinished tasks are marked interrupted after a restart and can be resumed without replaying actions |
+| Autonomous mode | Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
+| Approvals | Four permission levels (read-only, ask, trusted project, full access), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
+| Undo | The desktop **Changes** panel and the terminal `/undo` restore files Verna wrote or deleted, per task and per file, keeping conflicts with later edits |
+| Learning | Lessons suggested after corrections and in periodic reviews (facts, preferences or new skills). Nothing applies until approved in the **Aprendizado** panel |
+| Skills | Markdown procedures in `skills/`, activated with `@name`, `/skill name`, by suggestion, or by the model |
+| Scheduling | Reminders (Windows notifications), routines (once / interval / weekly) and event routines (folder, Gmail, local webhook, system events). These run while the app is open or minimized |
+| Agents | `agent_team` runs parallel sub-agents with the parent's context. `delegar_tarefa` runs specialised research, read or write agents |
+| Voice | Dictation with local faster-whisper. Opt-in hands-free mode ("Verna" wake word or Ctrl+Alt+V) with Piper neural speech |
+| Remote | Verna Remote on Android, and the Discord bot |
+
+Verna's personality (sarcastic, playful, efficient) lives in `PERSONALIDADE` in
+`App/verna_core.py`. Its working rules live in [VERNA.md](VERNA.md). The model
+reads that guide on every turn (see [Documentation map](#documentation-map)).
+
+---
+
+## Install and run
+
+### Requirements
+
+- Windows 10/11. Verna is Windows-only.
+- Python 3.14, the tested version.
+- A llama.cpp build with `llama-server.exe` and a GPU backend DLL, or an
+  installed Strata. Verna can download and update official llama.cpp ROCm
+  builds itself once one is configured (see [Updates](#updates)).
+- GGUF model files. Vision needs a matching projector (`mmproj`). Memory uses a
+  separate embeddings GGUF.
+
+### Install
+
+From the repository folder in PowerShell:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m playwright install chromium
+```
+
+Optional extras:
+
+| File | Adds |
+|---|---|
+| `requirements-dev.txt` | pyright, used for post-edit checks and development |
+| `requirements-mcp.txt` | the MCP client SDK |
+| `requirements-discord.txt` | discord.py for the Discord bot |
+
+### Start the desktop app
+
+```powershell
 .\.venv\Scripts\python.exe App\verna_ui_bridge.py
 ```
 
-Na primeira execução, abra **Configurações → Modelo e inferência**. Escolha a
-pasta que contém os pesos GGUF e selecione um modelo; em **Arquivos e servidor**,
-escolha o executável `llama-server.exe` e a DLL de backend de GPU da sua
-distribuição do llama.cpp. **Carregar modelo** aplica tudo de uma vez: o
-aplicativo verifica o carregamento e só então salva a seleção.
-A configuração fica em `config/llamacpp.json`, fora do Git. Dados pessoais
-usam `%USERPROFILE%\.verna` ou a pasta indicada por `VERNA_DATA_DIR`.
+Restart the app after changing native code, tool schemas or the UI. Edits to
+`VERNA.md` and skills are picked up on the next turn.
 
-## Terminal (`verna`)
+### First run: choose a model
 
-Para usar a Verna em qualquer terminal, adicione `bin` ao PATH do usuário uma vez
-e abra um terminal novo:
+Open **Configurações → Modelo e inferência**.
+
+1. Under **Backend de inferência**, keep **llama.cpp** or choose **Strata** (see
+   [Inference backends](#inference-backends)).
+2. For llama.cpp, use **Escolher pasta** to point at your GGUF folder (subfolders
+   are searched), then pick a model. Picking loads nothing. It previews layers,
+   context limit, MTP and projector, plus the exact `llama-server` command.
+3. In **Arquivos e servidor**, choose `llama-server.exe`, the GPU backend DLL and
+   the embeddings model.
+4. Click **Carregar modelo**. Verna loads the model with these settings and saves
+   the selection only after the load succeeds. **Salvar sem carregar** saves for
+   the next message. A failed load keeps the previous selection.
+
+### Where data lives
+
+Personal data defaults to `%USERPROFILE%\.verna`. Set `VERNA_DATA_DIR` to use
+another folder. Databases, caches, local configs and secrets are git-ignored.
+Never commit them.
+
+| Location | Contents |
+|---|---|
+| `DATA_DIR\workspace.sqlite3` | Projects, chat links, tasks, summaries, routines, artifacts, settings (permission level, timeouts, learning), CLI session folders, undo originals. The first migration of an old store leaves a `.pre-v1.bak` copy |
+| `DATA_DIR\memory.sqlite3` | Personal memory |
+| `DATA_DIR\actions.sqlite3` | Action log: every real tool call with arguments, result, duration, origin. Credential-like fields are masked |
+| `DATA_DIR\inference-requests.sqlite3` | Request metadata only, last 5000 calls (migrated once from the old `ollama-requests.sqlite3` name) |
+| `DATA_DIR\attachments\`, `screenshots\`, `browser\`, `piper-voices\` | Imported files, screen captures, browser captures, downloaded Piper voices |
+| `DATA_DIR\cli-host.json`, `cli-logs\`, `cli-tui.json` | Local host registration, logs of terminal-owned engines, TUI settings (theme) |
+| `DATA_DIR\spotify_pkce_token.json` | Spotify token |
+| `%USERPROFILE%\.verna\credentials.json`, `gmail_token.json` | Gmail OAuth client and token. This is a fixed path that ignores `VERNA_DATA_DIR` (a fallback client name is `gmail_credentials.json`) |
+| `tools\conversations.db` | Conversations, messages (FTS index), branches, task checkpoints |
+| `tools\reminders.db`, `tools\page_cache.db`, `verna_notes.db` | Reminders, fetched page cache, legacy notes |
+| `.runtime\` | Discord history, mobile pairing secret (`mobile.json`), runtime scratch |
+| `config\llamacpp.json`, `config\inference.json`, `config\mcp.json` | llama.cpp settings, backend choice, MCP servers (all git-ignored) |
+| `%LOCALAPPDATA%\Verna\runtime`, `models` | Usual home of llama.cpp builds and models |
+
+### Environment variables
+
+All are optional. Each is read when the process starts unless noted.
+
+| Variable | Purpose |
+|---|---|
+| `VERNA_DATA_DIR` | Data folder (default `%USERPROFILE%\.verna`) |
+| `VERNA_LLAMACPP_CONFIG` / `VERNA_INFERENCE_CONFIG` | Other paths for `config/llamacpp.json` / `config/inference.json` |
+| `VERNA_MODEL`, `VERNA_VISION_MODEL`, `VERNA_EMBED_MODEL` | Override the internal aliases `local-chat` / `local-embeddings`. You do not need to match these to GGUF file names |
+| `VERNA_TASK_TIMEOUT` (3600), `VERNA_CHAT_TIMEOUT` (3600), `VERNA_AUTONOMOUS_TIMEOUT` (12000), `VERNA_TOOL_CREATION_TIMEOUT` (1800) | Deadlines in seconds. The task limit caps the others. An environment value wins over **Configurações → Prazos** and locks that field. Read on every use |
+| `VERNA_TIMEZONE` | Time zone for reminders and routines (the default is in `tools/reminders.py`) |
+| `VERNA_WEBHOOK_PORT` | Port of the local webhook trigger server (default 8766) |
+| `VERNA_INFERENCE_CONCURRENCY` | Inference queue concurrency |
+| `VERNA_FFMPEG`, `VERNA_BROWSER_EXE` | FFmpeg executable for video analysis. Edge/Chrome for `desktop_open` |
+| `VERNA_PYTHON` | Python used by `bin\verna.cmd` instead of `.venv` |
+| `VERNA_DISCORD_ENABLED`, `DISCORD_BOT_TOKEN`, `DISCORD_ALLOWED_TOOLS` | Discord bot (see [Discord](#discord)) |
+| `SPOTIPY_CLIENT_ID`, `SPOTIPY_REDIRECT_URI` | Spotify PKCE (see [Spotify](#spotify)) |
+
+---
+
+## The terminal app (`verna`)
+
+### Put it on PATH
 
 ```powershell
 .\.venv\Scripts\python.exe App\verna_cli.py --install-path
 ```
 
-Em qualquer pasta, `verna` abre uma sessão de chat com essa pasta como pasta de
-trabalho. Com o aplicativo aberto, o terminal usa o motor dele; sem o aplicativo,
-o próprio terminal carrega o modelo (só chat: sem rotinas, lembretes, voz ou
-celular). As conversas aparecem também no aplicativo. A interface do terminal
-fica em inglês.
+This adds `bin\` to the user PATH (`HKCU\Environment`). Open a new terminal
+afterwards. `bin\verna.cmd` runs `.venv\Scripts\python.exe App\verna_cli.py`
+(or `%VERNA_PYTHON%`) with UTF-8 enabled and keeps the caller's folder as the
+working folder. In any folder, `verna` opens a session there.
 
-O `verna` interativo abre um aplicativo de tela cheia (TUI): tela inicial, chat, painel
-lateral, modos Chat/Auto/Plan (Plan = somente leitura no turno), paleta de comandos,
-`/changes` e `/undo` e temas. É o único modo interativo; `verna -p` não muda.
+### Command line
 
-| Uso | Faz |
+| Usage | Does |
 |---|---|
-| `verna` / `verna "pedido"` | sessão interativa (opcionalmente já enviando o pedido) |
-| `verna -c` / `verna -r [id]` | continua a última conversa da pasta / escolhe uma |
-| `verna -p "pedido"` | responde e sai; `--output-format text\|json\|stream-json`; stdin em pipe é anexado |
-| `--model`, `--effort`, `--permission`, `--auto` | modelo, nível de raciocínio, permissão só desta sessão, tarefa autônoma |
-| `/model`, `/effort`, `/permissions` | troca modelo (global e salvo), raciocínio, permissão da sessão |
-| `/resume`, `/new`, `/auto <tarefa>`, `/status`, `/help`, `/exit` | conversas, tarefa autônoma, estado, ajuda, sair |
-| `@arquivo`, `!comando` | anexa um arquivo; executa um comando na pasta e envia a saída junto |
+| `verna` / `verna "prompt"` | Full-screen app, optionally sending a first message |
+| `verna -c` / `--continue` | Continue the latest conversation for this folder |
+| `verna -r [ID]` / `--resume [ID]` | Pick one of this folder's conversations, or open `ID`. A word after `-r` is read as the id, so put the prompt first |
+| `verna -p "prompt"` / `--print` | Print mode: one turn, answer to stdout, exit |
+| `--output-format text\|json\|stream-json` | Print-mode output format |
+| `--model NAME` | Switch model before starting (a GGUF, or a Strata preset when Strata is the backend) |
+| `--effort LEVEL` | Thinking level for this session |
+| `--permission read_only\|ask\|trusted_project\|full_access` | Permission level for this session only |
+| `--auto` | Run the prompt as an autonomous task |
+| `--install-path`, `--version`, `--help` | Setup and info |
 
-Teclas da tela cheia:
+Interactive mode is the full-screen app only. Without the `textual` package
+installed, `verna` exits with an error that tells you to install the
+requirements. `verna -p` still works without it.
 
-| Tecla | Faz |
+### Print mode
+
+- Piped stdin is appended to the prompt: `Get-Content log.txt | verna -p "explain"`.
+- No approvals can be shown, so calls that need approval are declined unless
+  `--permission` allows them.
+- `text` prints the answer. `json` prints `{result, status, conversation_id}`.
+  `stream-json` prints every engine event as one JSON line, then that object.
+- In print mode, `--resume` needs an explicit id.
+
+| Exit code | Meaning |
 |---|---|
-| Enter | envia |
-| Shift+Enter / Ctrl+J | nova linha |
-| Esc | interrompe a resposta (nega uma aprovação aberta) |
-| Tab | alterna o modo: Chat / Auto / Plan |
-| Ctrl+P | paleta de comandos |
-| Ctrl+B | mostra / oculta o painel lateral |
-| Ctrl+L | conversas |
-| Ctrl+K | modelo |
-| Ctrl+T | raciocínio |
-| Ctrl+O | expande a última ferramenta |
-| F1 | ajuda com as teclas |
-| Ctrl+D | sai |
+| 0 | completed |
+| 1 | error, or host lost |
+| 2 | usage error (missing prompt, bad `--model` / `--effort` / id) |
+| 3 | incomplete or interrupted |
+| 130 | cancelled |
 
-## Validar
+### How the terminal finds the engine
+
+Only one process may own the model and the GPU. llama.cpp enforces this with a
+`runtime-owner.lock` file.
+
+- The owner (the desktop app, or the first terminal when the desktop is closed)
+  runs a **local host** (`App/local_host.py`). It listens on 127.0.0.1 only, on
+  an ephemeral port, with a per-instance bearer token. It rejects any request
+  with an `Origin` header and any foreign `Host` header. Discovery goes through
+  `DATA_DIR\cli-host.json`.
+- `verna` attaches to a live host. If none answers, it starts a **headless
+  engine** in its own process, registers as the host, and connects to itself.
+  The UI code always runs as a client.
+- Each client gets its own NDJSON event stream filtered to its conversation.
+  Approvals and menus for a terminal's task go only to that terminal. An
+  approval left unanswered for 300 s, or a terminal that disconnects, counts as
+  declined.
+- **Failover**: when the owner goes away, attached terminals report any
+  in-flight answer as interrupted. They then run discovery again, and the first
+  to find no host becomes the new owner. Conversations live in SQLite and
+  continue.
+- **Headless engines run chat only**: no routines, triggers, reminders, Discord,
+  voice or mobile server. A terminal owner logs engine output to
+  `DATA_DIR\cli-logs`.
+- **The desktop yields** while a terminal owns the model. It shows a notice,
+  loads no model and runs no turns. It refuses task resumes, marks routines as
+  missed, and refuses backend switches and Strata updates.
+- Switching the model from a terminal is global and saved, like doing it in
+  Settings. Switching is refused while anything is generating.
+
+**Known limitation:** cancellation works per conversation in the engine. One
+terminal that disconnects or cancels can also cancel another client's queued
+turn in the same conversation.
+
+### Session folder rule
+
+- The terminal's working folder is the session folder. It is stored with each
+  conversation the terminal creates, and tools run there.
+- If the folder is inside an existing Verna project (the most specific match,
+  case-insensitive), new conversations join that project. They get its
+  instructions and references, and tools use the project folder.
+- `--continue`, `--resume` and `/resume` list conversations stored for this
+  folder, plus the enclosing project's conversations.
+- Resuming never rebinds. A chat bound to another folder keeps running in that
+  folder (the CLI says so). A desktop chat stays unbound.
+- At the **trusted project** level, the session folder counts as trusted,
+  except a drive root, the home folder or its ancestors, and Windows system
+  folders. Those behave like **ask**.
+- The permission level is per session (`--permission`, `/permissions`). The
+  global desktop setting is never changed.
+
+### Full-screen app
+
+- **Home screen**: block-letter VERNA logo (a compact wordmark on small
+  terminals), the input box, the `mode · model · backend` line, rotating tips,
+  and a footer with `folder:branch` and the engine owner (desktop or this terminal).
+- **Chat screen**: user blocks; streamed Markdown answers; a `Thinking…` line that
+  collapses to "Thought for Ns"; compact tool lines with bordered output, diffs
+  and errors; `update_plan` as a checklist; queued/waiting status. The footer
+  shows `esc interrupt`, `ctx used/max (%)`, tok/s and `ctrl+p commands`.
+- **Side panel**: shown automatically at 120 columns or wider, toggled with
+  Ctrl+B. It shows the title, context, model and backend, effort, permission,
+  engine owner, active skills, plan, files changed and version.
+- **Modes** (Tab cycles them):
+  - **Chat**: a normal turn.
+  - **Auto**: an autonomous task.
+  - **Plan**: that turn alone runs `read_only`. The session's own permission
+    does not change.
+- **Ctrl+P palette**: fuzzy search over every slash command plus these power
+  tools:
+  - Sessions, Model, Backend, Files (`@` fuzzy file finder), Skills browser.
+  - Changes (diffs), Undo (per-file confirmation), Theme, Toggle side panel,
+    Toggle deep research, Copy last answer, Export conversation (Markdown file
+    in the folder), Keys.
+- **Input**:
+  - `@path` attaches an existing file. `@name` selects a tool or activates a
+    skill.
+  - `!command` runs in the folder and sends its output with the next message.
+- Approvals show the tool, action, target and preview. Press `y` for yes, `a`
+  to always allow it in this conversation, or `n` / Esc for no. Commands typed while a turn runs wait in a queue (read-only ones run
+  at once).
+- Themes: `verna-dark` (default), `verna-light`, `verna-contrast`. The choice is
+  saved in `cli-tui.json`.
+
+### Slash commands
+
+| Command | Does |
+|---|---|
+| `/help` | Commands and keys |
+| `/model [name]`, `/model unload` | List, switch or unload models (GGUFs, or Strata presets when Strata is active). The change is global and saved |
+| `/effort [level]` | Thinking level from the model's advertised options |
+| `/permissions [level]` | This session's permission level |
+| `/skills`, `/skill <name> [task]`, `/skill off [name]` | List, activate or release skills (handled by the core) |
+| `/tools` | Available tools |
+| `/new` (`/clear`), `/resume [id]`, `/rename <title>`, `/sessions` | Conversations in this folder |
+| `/auto <task>` | Autonomous task with live progress |
+| `/deep` | Deep research for the next message |
+| `/status`, `/context`, `/history` | Engine/host/backend/model/queue/folder/project; context usage; reprint the conversation |
+| `/backend [llamacpp\|strata]` | Switch the inference backend (picks a Strata preset) |
+| `/changes`, `/undo` | Files changed in this conversation with diffs; restore them |
+| `/theme [dark\|light\|contrast]`, `/copy`, `/export`, `/files`, `/side`, `/keys` | TUI helpers |
+| `/exit` (`/quit`) | Leave |
+
+### Keys
+
+| Key | Does |
+|---|---|
+| Enter | Send |
+| Shift+Enter / Ctrl+J / Alt+Enter | New line. `App/tui/keys.py` patches Textual's Windows input so Shift+Enter works |
+| Esc | Interrupt the turn (press twice to stop waiting). In a dialog: deny or cancel |
+| Ctrl+C | Interrupt while busy, clear the box, or quit when pressed twice on an empty box |
+| Ctrl+D (Ctrl+Q) | Quit. A pending approval is answered no and a running turn is cancelled |
+| Tab | Cycle mode Chat / Auto / Plan |
+| Ctrl+P | Command palette |
+| Ctrl+B | Side panel |
+| Ctrl+T | Show / hide thinking |
+| Ctrl+O | Expand the last tool output |
+| Ctrl+L / Ctrl+K | Sessions / model |
+| PageUp / PageDown, Ctrl+Home / Ctrl+End | Scroll the conversation |
+| F1 | Key list |
+
+---
+
+## Inference backends
+
+`tools/inference_backend.py` is the one dispatcher for chat. It reads
+`config/inference.json`. A missing file means llama.cpp:
+
+```json
+{"backend": "llamacpp", "strata": {"preset": null, "cli": null, "url": null, "api_key": null}}
+```
+
+**Embeddings always use the llama.cpp embedding runtime.** Keep llama.cpp
+configured even when Strata is the chat backend.
+
+### llama.cpp
+
+- Verna launches and supervises `llama-server` itself
+  (`tools/llamacpp_backend/`). It loads on demand and stops when the app exits.
+- Settings are stored in `config/llamacpp.json`, migrated from the old
+  `.runtime/llamacpp.json`. They include the executable, GPU backend DLL,
+  models folder, context, GPU offload, threads, batch, Flash Attention, KV cache
+  types, generation and sampling, thinking budget, draft/MTP, projector and
+  embeddings. Settings are remembered per model.
+- New models start with up to 32768 context and no draft. Draft tokens = 0
+  disables speculation. Main-GGUF MTP and a separate draft model are different
+  modes.
+- Thinking follows the model's chat template, and its stream is shown
+  separately. Template fixes live in `chat_templates.py`. Prompt caching
+  (`cache_prompt`, slot snapshots) cuts reprocessing.
+- Vision needs a projector. `<model>-mmproj.gguf`, or the only projector in the
+  folder, is detected automatically, and you can override it in the UI.
+- Switching models is blocked during generation.
+
+### Strata
+
+- Verna uses a **saved Strata preset**, which keeps Strata's own tuning and
+  drafters. It does not edit presets. Setup, downloads and tuning stay in the
+  Strata app.
+- Connection order:
+  1. A manual `url` / `api_key` in `config/inference.json` (loopback only).
+  2. A running `strata launch` instance (the chosen preset, or any ready one if
+     no preset is set).
+  3. Otherwise Verna starts the preset in the background on first need.
+- Verna stops only an instance **it** started (on exit or when switching away).
+- The CLI is found at `%LOCALAPPDATA%\Programs\Strata\control\bin\strata.cmd`,
+  then on PATH (`strata.cli` overrides). The API key stays in memory.
+- If Strata is selected but unavailable, Verna shows an error. It never
+  silently falls back to a different model.
+- With Strata active, `/model` and `--model` list and pick presets. They never
+  load a GGUF.
+
+### Switching
+
+Use **Backend de inferência** in Settings, `/backend` in the TUI, or the palette.
+Switching is refused while a generation runs. It **releases the other backend
+first** (only one model on the GPU): moving to Strata unloads the llama.cpp chat
+runtime, and moving away from Strata stops a Verna-started instance.
+
+### Updates
+
+**Configurações → Atualizações** has one card per backend. Updates are disabled
+while generating, and only one runs at a time (`tools/backend_updates.py`):
+
+- **llama.cpp**:
+  - Verna checks official `ggml-org/llama.cpp` `b<N>` releases for the Windows
+    ROCm zip.
+  - The update downloads into a new `llamacpp-rocm-b<N>` folder beside the
+    current build and test-starts it. Only after that test does Verna switch
+    `config/llamacpp.json`.
+  - Old folders stay on disk, so **Voltar para** rolls back.
+- **Strata**: runs Strata's own signed `strata update` for the engine and
+  control. The Strata desktop app updates itself.
+
+---
+
+## Architecture
+
+### Layers
+
+```
+ Desktop window (App/ui, pywebview)     Terminal (App/tui → App/cli Session/HostClient)
+            │                                         │  HTTP + NDJSON, loopback, token
+            ▼                                         ▼
+ Api (App/verna_ui_bridge.py) ──extends──▶ VernaEngine (App/engine.py) ◀── LocalHost (App/local_host.py)
+   + window, voice, mobile, reminders,       conversation cores, serial task queue,
+     Discord, routines/triggers              models, skills, approvals routing
+                                                      │
+                                                      ▼
+                                      VernaCore (App/verna_core.py) + harness
+                                                      │
+                          tools/registry.py ─ permissions ─ action log ─ verification
+                                                      │
+                                   tools/inference_backend.py → llama.cpp | Strata
+```
+
+A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
+`LocalHost`. It never runs a second copy of the agent loop.
+
+### Source map
+
+| Concern | Owning source |
+|---|---|
+| Personality, agent loop, project injection | `App/verna_core.py` (+ `core_context_budget.py`, `core_delivery.py`, `core_task_state.py`, `core_response_parsing.py`) |
+| Prompt assembly, `VERNA.md` loading, turn lifecycle, streaming | `App/harness.py`, `App/runtime_harness.py` |
+| Context, compaction, checkpoints | `App/prompt_context.py`, `App/context_compaction.py`, `App/task_checkpoint.py`, `tools/task_checkpoint.py` |
+| Engine and desktop bridge | `App/engine.py`, `App/verna_ui_bridge.py`, `App/ui_session.py`, `App/runtime_services.py`, `App/ui/` |
+| Projects, tasks, queue, routines, artifacts, learning hooks | `App/workspace_features.py`, `tools/workspace_store.py` |
+| Terminal | `App/verna_cli.py`, `App/cli/` (args, bootstrap, client, session, commands, print mode, install, reconnect), `App/tui/`, `App/local_host.py`, `App/cli_sessions.py`, `bin/verna.cmd` |
+| Tool discovery, protocol, results | `tools/registry.py`, `tool_catalog.py`, `tool_protocol.py`, `tool_result.py` |
+| Permissions, audit, verification, cancellation | `tools/permissions.py`, `action_log.py`, `action_history.py`, `verification.py`, `verify_artifact.py`, `execution_control.py`, `operation_guard.py` |
+| Files and commands | `tools/file_ops.py`, `file_editing.py`, `text_reader.py`, `repository_search.py`, `run_command.py`, `process_session.py`, `terminal_process.py`, `owned_process.py`, `post_edit_check.py` |
+| Undo | `App/file_undo.py` |
+| Inference | `tools/inference_backend.py`, `tools/llamacpp_backend/`, `tools/strata_backend/`, `model_config.py`, `inference_queue.py`, `inference_telemetry.py`, `inference_metrics.py`, `backend_updates.py` |
+| Browser and vision | `tools/browser*.py`, `vision_support.py`, `analyze_image.py`, `analyze_video.py` |
+| Memory and history | `tools/memory.py`, `conversation_store.py`, `conversation_history.py` |
+| Agents | `App/agent_team.py`, `App/subagentes.py`, `tools/delegar_tarefa.py` |
+| Skills and generated tools | `tools/skills.py`, `skills/`, `tools/generated_tool_support.py`, `tools/generated/` |
+| Learning | `App/learning.py` |
+| Scheduling | `tools/reminders.py`, `App/reminder_service.py`, `tools/routines.py`, `App/event_triggers.py` |
+| MCP | `tools/mcp_client.py`, `tools/mcp_tools.py` |
+| Voice | `App/voice_service.py`, `voice_conversation.py`, `voice_tts.py` |
+| Discord / Android | `App/discord_service.py`; `App/mobile_server.py`, `mobile_features.py`, `tailscale_connection.py`, `App/ui/mobile.js`, `android/` |
+| Contextual panel | `App/contextual_activity.py`, `App/activity_inbox.py`, `App/ui/context-activity.js` |
+| Tests and evaluations | `tests/`, `experiments/` (git-ignored reports go to `output/`) |
+
+### How a turn flows
+
+1. **Entry.** The desktop, a terminal, a routine, the phone or Discord submits
+   a message. The engine creates a task and puts it on the serial queue.
+2. **Prompt.**
+   - `App/harness.py` builds one system message from the personality,
+     `VERNA.md` (loaded from the app folder, UTF-8, at most 40000 characters;
+     a missing or oversized guide fails the turn explicitly), explicit project
+     instructions and approved preferences.
+   - Project references, memories, retrieved chats, checkpoints and summaries
+     go in as user-role **data**, never as instructions.
+   - The history is kept stable before the variable data so llama.cpp can reuse
+     its prompt cache.
+3. **Context budget.** The window is the configured context capped by the
+   model's limit, minus room for output, tool schemas and template overhead.
+   Older turns are compacted into factual handoffs (`context_compaction.py`).
+   Tool call/result groups stay together.
+4. **Inference.**
+   - `RuntimeHarness` streams through a bounded queue. It checks
+     cancellation and deadlines even when no tokens arrive.
+   - Native tool calls are parsed strictly. Malformed calls get a bounded
+     retry using a JSON envelope.
+5. **Tools.**
+   - The model starts with `execute_code` and `load_tools`, then loads the
+     schemas it needs. The full schema is validated before dispatch.
+   - Up to four independent reads run in parallel. Mutations, browser calls and
+     generated tools run in order.
+   - Commands run in owned process trees (a kill-on-close Job Object), with
+     optional read/write resource leases.
+6. **Permissions.** `tools/registry.py` (`requer_confirmacao`) marks risky calls,
+   and `tools/permissions.py` applies the level (table below). Approvals go to
+   the client that owns the task. A declined call is final, and the same call
+   cannot be repeated in that turn.
+7. **Results.** Every result is
+   `{result_version: 1, ok, status, data, error}`. `error`, `blocked`,
+   `declined`, `cancelled`, `timeout`, `conflict` and `incomplete` are not
+   success. Each call is written to the action log.
+8. **Completion gates.**
+   - Normal chat allows up to 40 tool rounds. A premature final answer gets
+     repair prompts.
+   - Unresolved failed mutations mark the answer incomplete.
+   - In autonomous mode, changed source needs current test receipts from
+     `run_tests`. Documents, binaries and deletions need `verify_artifact`
+     receipts tied to SHA-256.
+
+### Permission levels
+
+| Level | Behaviour |
+|---|---|
+| Read-only | Anything that writes or executes is refused without a dialog |
+| Ask (default) | `write_file`, deletes, commands, code and downloads ask. `file_ops` edits inside the active project run freely |
+| Trusted project | File changes and commands inside the active project (or the terminal's session folder) run without a dialog |
+| Full access | No dialogs |
+
+At every level except read-only, edits to Verna's own source, `VERNA.md`,
+skills and config still ask. "Allow in this conversation" covers one
+tool+action. Discord never gets approvals: calls that need confirmation are
+declined. The global level is changed only in **Configurações → Permissões**.
+
+### Undo (Changes)
+
+- Before eligible `file_ops` write/append/edit/delete and `write_file` calls,
+  Verna stores the originals in the workspace database. Limits are 10 MB per
+  file and 100 MB per task.
+- Restoring works per task and per file, keeps conflicts with later edits, and
+  reports the result for each file.
+- Not covered: folder operations, links, move/rename, changes made by commands,
+  file permissions, created parent folders and external effects.
+- The model cannot trigger undo. Only the user can, from the desktop Changes
+  panel or the terminal's `/undo`.
+
+### Post-edit checks
+
+After a successful edit of a `.py`, `.js/.mjs/.cjs` or `.json` file,
+`tools/post_edit_check.py` runs a one-shot checker:
+
+| File type | Checker |
+|---|---|
+| Python | pyright from `requirements-dev.txt`, else from PATH |
+| JavaScript | `node --check` |
+| JSON | a JSON parse |
+
+The tool result gains `diagnostics` with only the errors the edit
+**introduced**. They are compared by rule and message against a baseline taken
+before the edit, so pre-existing errors are only counted. A missing or slow
+checker (15 s limit) reports `unavailable` / `timeout` and never fails the edit.
+
+### Memory, history and continuity
+
+- Personal memory is global. It holds only durable facts the user shared, and
+  you can edit or delete entries in the **Memórias** panel. Embeddings run on
+  CPU. Reindex after changing the encoder, because vectors from different
+  encoders are never compared.
+- `conversation_history` searches and pages other chats. Automatic retrieval
+  stays inside the current project.
+- `task_checkpoint` keeps the request, corrections, plan, decisions, pending
+  work, artifacts and verification obligations for each task. Test receipts are
+  never trusted after a restart.
+- `action_history` reads the real past results by id. Nothing is replayed.
+
+### Skills
+
+- Skills are `skills/<name>/SKILL.md` (or `skills/<name>.md`) with an optional
+  header of three one-line keys. Names use lowercase letters, digits, `_` and
+  `-`, up to 64 characters.
+  - `description:` (up to 200 characters, starting "Use when …") is what the
+    model sees in the catalog.
+  - `when:` takes up to 24 comma-separated phrases. Typing a matching message
+    shows a "Sugestão" chip.
+  - `auto: true` activates the skill on a match in any channel.
+- Limits: the catalog shows 32 skills, each file holds up to 12000 characters,
+  and at most 4 skills (32000 characters total) are active at once. Activating
+  another releases the least recently used.
+- Activate with `@name` (`@skill:name` when a tool has the same name),
+  `/skill name task`, or by the model with `skills(action='read')`. Release with
+  `/skill off`, `/skills off`, the chip's ✕, or by the model.
+- Activation is per conversation and does not survive a restart. Instructions
+  enter the conversation where the skill was activated, never the system
+  prompt, so the prompt cache stays valid.
+- Skills load only from this app folder. They grant no tools or permissions,
+  and their scripts never run on discovery. New or edited files are picked up
+  on the next request.
+- Notable skills:
+  - `verna-app` and `verna-integrations`: facts about Verna itself, read
+    before changing its source or setting up integrations.
+  - `create-tool`: the only supported way to create or edit tools in
+    `tools/generated/`.
+  - `create-skill`, `plan`, `review-code`, `empirical-debugging`,
+    `research-planner`, and a `threejs-*` game suite.
+
+### Learning with approval
+
+`App/learning.py` suggests lessons from two sources:
+
+- After a message that looks like a correction.
+- Every 10 completed turns, in a background review. The review is skipped when
+  the model is busy.
+
+A suggestion can be a **fact** (saved to memory), a **preference** (added to the
+"approved preferences" block of the system prompt), or a **skill** (written to
+`skills/<name>/SKILL.md`). Skills are suggested only after a task with at least
+5 successful tool calls. Suggestions wait in the **Aprendizado** panel, can be
+edited, and apply only after approval. At most 30 can be pending.
+
+### Routines, event triggers and reminders
+
+- **Reminders**: an exact time or a relative delay, with optional repetition.
+  Verna sends a Windows notification and an in-app alert, with done / snooze /
+  reschedule. Overdue reminders are delivered once when the app reopens.
+- **Routines**: once, interval or weekly. Each run gets its own conversation.
+  Missed runs are flagged for manual recovery (**Executar uma vez**). There is
+  no Windows startup service.
+- **Event routines** (`schedule=event`, `App/event_triggers.py`) fire on:
+  - a settled file in a folder (`pattern`);
+  - new Gmail matching a query;
+  - a local webhook on 127.0.0.1 (URL and secret shown in **Rotinas**);
+  - a system event: `process_started`, `process_stopped`, `usb_inserted`,
+    `battery_low` or `unlocked`.
+
+  Each routine has a cooldown. Event data reaches the model as untrusted data,
+  and Gmail and webhook runs are capped at the **ask** level.
+
+All of these need the desktop app open or minimized.
+
+---
+
+## Integrations
+
+Having a tool does not prove the account behind it is configured. Live behaviour
+always needs a real check.
+
+### MCP servers
+
+Verna is an MCP **client**, not a server. It supports local **stdio** processes
+and **Streamable HTTP** servers. Sessions stay open while the app runs.
+
+1. Run `.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt`.
+2. Open **Configurações → MCP**, paste the server JSON, save, then click
+   **Conectar e listar ferramentas**. You can also edit `config/mcp.json`
+   (git-ignored); see `config/mcp.example.json`.
+
+```json
+{
+  "mcpServers": {
+    "my-server": {
+      "command": "C:/path/python.exe",
+      "args": ["C:/path/server.py"],
+      "env": {"API_KEY": "${MY_API_KEY}"},
+      "timeout": 60
+    },
+    "remote": {
+      "url": "https://example.invalid/mcp",
+      "headers": {"Authorization": "Bearer ${MCP_TOKEN}"},
+      "enabled": false
+    }
+  }
+}
+```
+
+- `cwd` is optional. Verna never runs the command through a shell. For Node
+  servers, use `npx` (or the full path to `npx.cmd`).
+- `${VAR}` references must exist in Verna's own environment. Restart after
+  changing them. Prefer variable references over literal secrets, because
+  `config/mcp.json` stores what you save as plain text.
+- Saving in the UI closes existing sessions. The next call reconnects. Servers
+  never start when the app opens.
+- The model loads the `mcp` tool, then calls `list_servers` → `list_tools`
+  (exact names and schemas) → `call_tool` with `server`, `tool` and
+  `arguments`. Arguments are validated against the server schema.
+  `list_tools` and `call_tool` go through normal approval, because they can
+  start a process.
+- Timeouts are 1–600 s (default 60). Calls are never retried automatically, and
+  cancelling does not undo server-side effects.
+- Supported: **tools** only. Not yet supported: resources, prompts, legacy SSE
+  and interactive OAuth. Remote servers can use configured headers.
+
+### Discord
+
+Optional and off by default (`App/discord_service.py`).
+
+1. Run `pip install -r requirements-discord.txt`.
+2. Create a bot (not a user token). Install it with the `bot` OAuth2 scope and
+   grant View Channel, Send Messages, Read Message History, and Send Messages
+   in Threads.
+3. In the shell that launches Verna, set `VERNA_DISCORD_ENABLED=1` and
+   `DISCORD_BOT_TOKEN` from your secret store, then start the app. `.env` is
+   not loaded. Restart after any change.
+
+How it behaves:
+
+- Any human who directly mentions the bot in an accessible server channel or
+  thread can use it. DMs, bot messages, empty prompts and role/everyone
+  mentions are ignored.
+- It needs only the Guilds and Guild Messages intents. Message Content is not
+  required.
+- History is isolated per server, channel or thread, and author: the last 40
+  messages per key, in `.runtime/discord/history.sqlite3`. Speakers are
+  identified by stable user IDs, and nobody is assumed to be Hiro. Personal
+  memory and cross-chat retrieval are off.
+- Allowed tools default to `web_search,fetch_page,get_weather,calculate,text_utils,time_flow`.
+  Override them on the host with `DISCORD_ALLOWED_TOOLS`; an empty value
+  disables all tools. Remote users cannot change this list. Actions that need
+  confirmation are declined.
+- One worker serializes requests. Shutdown sets the bot offline before the
+  window closes. A forced kill can leave stale presence.
+
+### Android: Verna Remote
+
+`android/` contains a native Android 8+ app (`com.verna.remote`, version
+2.1.0). It controls the running PC: models, tools and data all stay on the PC.
+
+- On the PC, open **Configurações → Celular Android** and choose **Ativar via
+  Tailscale** (the PC's Tailscale IPv4) or **Ativar na rede local**. Both use
+  HTTP port **8765**. In the app, enter the address (a bare IPv4 is completed)
+  and the key.
+- Use only a trusted network or a private VPN. Never forward the port on the
+  router. Allow TCP 8765 only on the private interface if the firewall blocks it.
+- The secret is stored in `.runtime/mobile.json` on the PC and in the Android
+  Keystore on the phone. Access lasts for the session only. Revoking the key
+  invalidates all clients.
+- Features: chat with streaming, thinking and autonomous mode; interrupt;
+  approvals; model selection; conversations and projects; tasks; attachments
+  (25 MB); file previews; PC screen capture; voice transcription on the PC;
+  inference status; reconnect.
+- Desktop only: the model library and paths, advanced inference settings, MCP
+  setup, and file restoration (Changes).
+- Build with JDK 21 and Android SDK 36 (build-tools 36.0.0):
+
+```powershell
+Push-Location android
+.\gradlew.bat assembleDebug lintDebug
+Pop-Location
+# APK: android\app\build\outputs\apk\debug\app-debug.apk
+.\.venv\Scripts\python.exe -m unittest tests.test_mobile_server tests.test_mobile_frontend -v
+```
+
+Phone and network behaviour needs a check on a real device.
+
+### Gmail
+
+`tools/generated/gmail_manager.py` handles list, read, send, reply,
+attachments and download_attachment. It uses a Google **Desktop OAuth** client
+JSON at `%USERPROFILE%\.verna\credentials.json` (or `gmail_credentials.json`,
+or `credentials_path`). The token goes to `gmail_token.json` (or `token_path`).
+The first use opens the browser to authorize. Every call asks for confirmation.
+The `check-mail` skill and Gmail event routines build on this tool.
+
+### Spotify
+
+`tools/spotify.py` uses OAuth **PKCE**, so there is no client secret.
+
+1. Create an app at developer.spotify.com/dashboard and copy its **Client ID**.
+2. Add the exact redirect URI `http://127.0.0.1:8888/callback` (an IP, not
+   `localhost`).
+3. Set the user environment variables:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("SPOTIPY_CLIENT_ID", "<client id>", "User")
+   [Environment]::SetEnvironmentVariable("SPOTIPY_REDIRECT_URI", "http://127.0.0.1:8888/callback", "User")
+   ```
+
+4. Restart Verna and ask for Spotify devices. The browser opens to authorize,
+   and the token is saved to `DATA_DIR\spotify_pkce_token.json`.
+
+How playback works:
+
+- Playback needs Premium and an active device.
+- The tool reports `playback_verified: true` only after it sees the requested
+  track playing. API acceptance alone returns `incomplete`.
+- On the desktop client, single tracks play through their album with an offset.
+  This works around a client bug where a plain URI list stops playback.
+
+### Web search and SearXNG
+
+`web_search` tries DuckDuckGo (`ddgs`), then a local SearXNG at
+`http://localhost:8080`, then Wikipedia. `image_search` uses DuckDuckGo, then
+Bing. To run SearXNG (for example in Docker), copy
+`searxng/settings.example.yml` to the git-ignored `searxng/settings.yml` and set
+your own `secret_key`.
+
+### FFmpeg and browser
+
+- `analyze_video` samples 1–12 frames with FFmpeg. It looks for `VERNA_FFMPEG`,
+  then `ffmpeg` on PATH, then the binary bundled with `imageio-ffmpeg`. It does
+  not transcribe audio.
+- The `browser` tool uses Playwright's own headless Chromium, never the user's
+  logged-in browser.
+- `desktop_open` opens URLs in Edge/Chrome. `VERNA_BROWSER_EXE` picks the
+  executable.
+
+### Voice
+
+- **Dictation**: records up to two minutes and transcribes locally with
+  faster-whisper on CPU. You review the text before sending.
+- **Hands-free** (opt-in, off by default): say "Verna" or press **Ctrl+Alt+V**,
+  then speak. A tiny Whisper model spots the wake word. Answers are spoken with
+  **Piper** neural voices (Brazilian Portuguese and US English), downloaded to
+  `DATA_DIR\piper-voices` on first use. Playback can be interrupted
+  (barge-in), and a short follow-up window accepts a reply without the wake word.
+
+---
+
+## Development
+
+### Validate
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 .\.venv\Scripts\python.exe -m compileall -q App tools tests
+.\.venv\Scripts\python.exe -m pip check
 ```
 
-Testes de interface exigem o Chromium do Playwright. Transportes simulados não
-comprovam a qualidade do modelo real nem efeitos em serviços externos.
+Run a single module with
+`.\.venv\Scripts\python.exe -m unittest tests.test_local_host -v`. Pyright comes
+from `requirements-dev.txt`.
 
-Os manuais detalhados e relatórios anteriores estão em [docs/reference/](docs/reference/),
-identificados como material histórico. Procedimentos carregados sob demanda
-continuam em [skills/](skills/README.md).
+### Test conventions
 
-## Integrações MCP
+- Tests use `unittest` (discoverable by pytest too), with temporary databases
+  and folders. Never touch the real data folder or real accounts.
+- Tests must not follow the user's backend choice. End every test module that
+  can reach inference with:
 
-Conecte servidores locais ou remotos em **Configurações → MCP**.
-Veja o [guia de configuração](docs/MCP.md).
+  ```python
+  from tests.inference_isolation import isolate_module
+  isolate_module(globals())
+  ```
+
+  This points `VERNA_INFERENCE_CONFIG` at a missing file for each test, so the
+  dispatcher defaults to llama.cpp. A Strata test sets the variable itself
+  after `setUp`.
+- Frontend and browser tests (`test_frontend_*`, `test_browser_*`,
+  `test_mobile_frontend`, …) drive real Chromium, so they need
+  `playwright install chromium`.
+- TUI tests drive Textual headlessly (`App.run_test()` / Pilot) and assert on
+  text. The integration tests run a real `Session` → `HostClient` →
+  `LocalHost` against a fake engine.
+- Behaviour changes need a meaningful test that exercises the changed code.
+  Compiling is not enough.
+- Simulated transports prove neither real-model quality nor external effects.
+  The interactive terminal, the phone and live accounts need manual runs.
+
+### Real-model evaluations
+
+`experiments/harness_power_smoke.py` runs a smoke task, and
+`experiments/harness_task_eval.py` (`--list`, `--repeats N`) runs graded tasks.
+Both use the configured local model and write reports to the git-ignored
+`output/`. A report should record the suite and revision, model, settings,
+repeats, traces and whether it was real or simulated. Do not compare runs from
+different suites or prompts as if they were controlled experiments.
+
+### Documentation map
+
+| File | Audience and role |
+|---|---|
+| `README.md` | Humans: this overview of the whole project |
+| `VERNA.md` | The model: compact operating rules loaded into every turn's system prompt by `App/harness.py` (40000-character limit; keep it small to leave context room) |
+| `skills/` | On-demand procedures for the model. `skills/verna-app` and `skills/verna-integrations` hold app internals and setup facts so `VERNA.md` stays lean. `skills/README.md` explains the format |
+| `DESIGN.md`, `PRODUCT.md` | Desktop UI design system (tokens, typography, components) and product context, for UI work |
+
+Documentation is not proof: check the owning source before changing behaviour.
+Never put tokens, credentials or private chat exports in code, references,
+project instructions or docs.

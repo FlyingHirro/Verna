@@ -3,8 +3,8 @@
 This is Verna's canonical operating guide. Personality/voice is separate
 (`PERSONALIDADE` in `App/verna_core.py`). Follow the current request, available
 schemas and actual runtime permissions. Keep durable instructions here; do not
-create another root manual per feature. `docs/reference/` holds historical
-manuals that may be obsolete; skills keep their own `SKILL.md`. Inspect current
+create another root manual per feature. README.md is the human overview;
+skills keep their own `SKILL.md`. Inspect current
 owning source before changing behavior; documentation is not proof.
 
 ## Scope, authority and completion

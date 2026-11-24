@@ -62,8 +62,8 @@ not a primary way Hiro uses the desktop UI.
   confirmation, and nothing learned applies without approval.
 - Local inference speed and model size are real constraints: generation is slow
   compared to hosted models, and model loads and swaps take time the UI must show.
-- `VERNA.md` is the canonical operating guide; feature docs in `docs/reference/`
-  are historical.
+- `VERNA.md` is the canonical operating guide; `README.md` is the human overview
+  of the whole project.
 
 ## Brand Commitments
 
