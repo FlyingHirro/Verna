@@ -133,10 +133,19 @@ class WorkspaceFeatures:
     def _learn_from_turn(self, conversation_id, text):
         """Corrections ask for a lesson; every REVIEW_EVERY turns a periodic review runs (both in background)."""
         from App import learning
-        if learning.looks_like_correction(text):
-            self._extract_correction(conversation_id, text)
-        if learning.review_due(learning.count_turn(conversation_id)):
-            self._review_due_conversation(conversation_id)
+        try:
+            if learning.looks_like_correction(text):
+                self._extract_correction(conversation_id, text)
+            if learning.review_due(learning.count_turn(conversation_id)):
+                self._review_due_conversation(conversation_id)
+        except Exception as exc:  # learning is optional; it must never fail a finished turn
+            print(f'[learning] {type(exc).__name__}: {exc}')
+
+    def _cancel_learning_review(self):
+        """A new turn takes priority over a running background review."""
+        control = getattr(self, '_learning_review_control', None)
+        if control is not None:
+            control.event.set()
 
     def _notify_lesson(self, item):
         if item and self._window:
@@ -165,19 +174,25 @@ class WorkspaceFeatures:
     def _review_due_conversation(self, conversation_id):
         """Start the periodic review unless the model is busy; returns the thread or None."""
         from App import learning
-        from tools import action_log, inference_queue
+        from tools import action_log, inference_queue, execution_control as execution
         if inference_queue.QUEUE.active or inference_queue.QUEUE.waiting:
             return None  # never compete with a live turn; the next due turn tries again
+        control = execution.ExecutionControl(timeout=150)
+        self._learning_review_control = control
         def work():
             try:
-                page = conversation_store.pagina_mensagens(conversation_id, None, 20).get('items', [])
-                exchanges = [{'role': m['role'], 'content': str(m.get('content') or '')[:1500]} for m in page]
-                actions = list(reversed(action_log.list_actions(conversation_id, limit=100)))
-                tools_summary = [f"{a['tool']}: {a['status']}" for a in actions]
-                successes = sum(a['status'] == 'returned' for a in actions)
-                suggestions = learning.review(exchanges, tools_summary, successes >= learning.SKILL_MIN_TOOL_CALLS)
-                for lesson in suggestions:
-                    self._notify_lesson(learning.suggest(lesson, 'review'))
+                with execution.scope(control):
+                    page = conversation_store.pagina_mensagens(conversation_id, None, 20).get('items', [])
+                    exchanges = [{'role': m['role'], 'content': str(m.get('content') or '')[:800]} for m in page]
+                    actions = list(reversed(action_log.list_actions(conversation_id, limit=100)))
+                    tools_summary = [f"{a['tool']}: {a['status']}" for a in actions]
+                    successes = sum(a['status'] == 'returned' for a in actions)
+                    suggestions = learning.review(exchanges, tools_summary, successes >= learning.SKILL_MIN_TOOL_CALLS)
+                    control.check()  # cancelled by a new turn: drop the results
+                    for lesson in suggestions:
+                        self._notify_lesson(learning.suggest(lesson, 'review'))
+            except execution.OperationStopped:
+                pass
             except Exception as exc:
                 print(f'[learning] review {type(exc).__name__}: {exc}')
         thread = threading.Thread(target=work, name='verna-learning-review', daemon=True)
@@ -276,6 +291,7 @@ class WorkspaceFeatures:
                 else:
                     core._confirm = lambda n, a: self._confirm_task(task_id, conversation_id, n, a)
                     core._interact = lambda a: self._interact_task(task_id, conversation_id, a)
+                self._cancel_learning_review()
                 store.save('task', {**current, 'status': 'running'}, task_id)
                 self._task_event(task_id, conversation_id, 'started', 'Iniciando tarefa')
                 method = core.enviar_mensagem_autonoma if autonomous else core.enviar_mensagem

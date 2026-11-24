@@ -217,7 +217,7 @@ def review_due(count):
 
 
 def review_prompt(exchanges, tools_summary, allow_skill):
-    lines = '\n'.join(f"{m.get('role', '?')}: {str(m.get('content', ''))[:1500]}" for m in exchanges)
+    lines = '\n'.join(f"{m.get('role', '?')}: {str(m.get('content', ''))[:800]}" for m in exchanges)
     tools = '\n'.join(tools_summary[-60:]) or '(none)'
     skill = ("- kind='skill': a reusable multi-step procedure that worked in this conversation and is "
              "likely to recur. Give name (lowercase-hyphenated), description starting 'Use when', "
@@ -271,10 +271,10 @@ def review(exchanges, tools_summary, allow_skill, chat=None):
         from tools.model_config import MODEL
 
         def chat(prompt):
-            with inference_client(timeout=180) as client:
+            with inference_client(timeout=150, queue_priority=1) as client:  # background priority
                 response = client.chat(model=MODEL, stream=False, think=False, format=REVIEW_SCHEMA,
                                        messages=[{'role': 'user', 'content': prompt}],
-                                       options={'temperature': 0.1, 'num_predict': 900})
+                                       options={'temperature': 0.1, 'num_predict': 700})
             return response.message.content or ''
     raw = chat(review_prompt(exchanges, tools_summary, allow_skill))
     try:

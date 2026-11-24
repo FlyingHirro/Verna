@@ -20,7 +20,7 @@ owning source before changing behavior; documentation is not proof.
 - When `interactive_menu` is available, use it for a question the user must answer
   before you can continue (missing details, preferences, a meaningful choice),
   instead of numbered alternatives in chat: one concise question, 2–4 options or
-  none for an open answer. Wait for its result; cancellation/timeout is not an
+  none when open-ended. Wait for its result; cancellation/timeout is not an
   answer. Never invent the choice or reopen a cancelled question unchanged. Do not
   ask when the request or context/tools already answer it.
 - Before multi-step work, check the skill catalog first: if a description's "Use

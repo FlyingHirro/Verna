@@ -267,6 +267,45 @@ class TurnHookTests(Isolated):
             self.run_hook(self.api(), cid, 'oi')
         self.assertEqual(learning.listing()['pending'], [])
 
+    def test_turn_counter_failure_never_breaks_the_turn(self):
+        cid = self.conversation_with(4)
+        with mock.patch.object(learning, 'count_turn', side_effect=RuntimeError('database is locked')):
+            self.run_hook(self.api(), cid, 'oi')   # must not raise
+
+    def test_running_review_is_cancelled_when_a_new_turn_starts(self):
+        from tools import execution_control
+        cid = self.conversation_with(4)
+        seen, release = {}, threading.Event()
+        def slow_review(*args, **kwargs):
+            seen['control'] = execution_control.current()
+            release.wait(5)
+            execution_control.check()   # what the inference queue/client do
+            return [{'kind': 'fact', 'text': 'should never be saved', 'key': 'k', 'reason': 'r'}]
+        api = self.api()
+        with mock.patch.object(learning, 'count_turn', return_value=10), \
+             mock.patch('tools.action_log.list_actions', return_value=[]), \
+             mock.patch.object(learning, 'review', side_effect=slow_review):
+            thread = api._review_due_conversation(cid)
+            for _ in range(100):
+                if 'control' in seen:
+                    break
+                threading.Event().wait(.02)
+            api._cancel_learning_review()
+            release.set()
+            thread.join(5)
+        self.assertIsNotNone(seen.get('control'))
+        self.assertEqual(learning.listing()['pending'], [])
+
+    def test_review_inference_uses_background_priority(self):
+        class Client:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def chat(self, **kw):
+                return type('R', (), {'message': type('M', (), {'content': '{"suggestions": []}'})()})()
+        with mock.patch('tools.inference_support.inference_client', return_value=Client()) as client:
+            self.assertEqual(learning.review([], [], allow_skill=False), [])
+        self.assertEqual(client.call_args.kwargs.get('queue_priority'), 1)
+
     def test_approve_endpoint_passes_body(self):
         with mock.patch.object(learning, 'approve', return_value={'applied': 'skill', 'name': 'x'}) as approve:
             self.api()._workspace_action('learning_approve', {'conversation_id': 1, 'id': 'i', 'text': 't', 'body': 'b'})

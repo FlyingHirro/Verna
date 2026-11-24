@@ -50,7 +50,7 @@ class CheckerTests(_TempDir):
         with patch('tools.post_edit_check._pyright_path', return_value=None):
             self.assertEqual(run_check(self.write('m.py', 'x=1\n'))['status'], 'unavailable')
         with patch('tools.post_edit_check._pyright_path', return_value='pyright'), \
-             patch('tools.post_edit_check.subprocess.run', side_effect=subprocess.TimeoutExpired('pyright', 15)):
+             patch('tools.post_edit_check._run', side_effect=subprocess.TimeoutExpired('pyright', 15)):
             self.assertEqual(run_check(self.write('m.py', 'x=1\n'))['status'], 'timeout')
 
     def test_compare_reports_only_new_errors_ignoring_line_shifts(self):
@@ -139,6 +139,53 @@ class TrackTests(_TempDir):
         self.assertEqual(checker.call_count, 1)   # baseline came from the cache
         self.assertEqual((second['data']['diagnostics']['status'],
                           second['data']['diagnostics']['preexisting_count']), ('clean', 0))
+
+    @unittest.skipUnless(PYRIGHT, 'pyright not installed')
+    def test_new_module_importing_project_package_has_no_false_errors(self):
+        (self.dir / '.git').mkdir()
+        (self.dir / 'pkg').mkdir()
+        (self.dir / 'pkg' / '__init__.py').write_text('', encoding='utf-8')
+        (self.dir / 'pkg' / 'mod.py').write_text('def f():\n    return 1\n', encoding='utf-8')
+        (self.dir / 'app').mkdir()
+        path = self.dir / 'app' / 'new.py'
+        args = {'action': 'write', 'path': str(path), 'text': 'from pkg.mod import f\nprint(f())\n'}
+        out = tool_result.normalize(self.run_tracked(args, post_edit_check.BaselineCache()))
+        self.assertEqual((out['data']['diagnostics']['status'], out['data']['diagnostics']['new']), ('clean', []))
+
+    def test_failed_baseline_never_reports_preexisting_errors_as_new(self):
+        path = self.write('c.json', '{"a": 1')
+        real = run_check
+        calls = iter([{'checker': 'json', 'status': 'timeout', 'errors': []}])
+        def flaky(target, timeout=15.0):
+            return next(calls, None) or real(target, timeout)
+        args = {'action': 'edit', 'path': str(path), 'find': '"a"', 'replacement': '"b"'}
+        with patch('tools.post_edit_check.run_check', side_effect=flaky):
+            out = tool_result.normalize(self.run_tracked(args, post_edit_check.BaselineCache()))
+        self.assertEqual((out['data']['diagnostics']['status'], out['data']['diagnostics']['new']), ('unavailable', []))
+
+    def test_write_file_keeps_legacy_text_for_subagents(self):
+        from tools import write_file
+        from tools.post_edit_check import track
+        path = self.dir / 'report.json'
+        args = {'path': str(path), 'conteudo': '{"ok": true}'}
+        with track('write_file', args, post_edit_check.BaselineCache()) as attach:
+            out = attach(write_file.run(args))
+        self.assertTrue(out.startswith('Arquivo salvo em'), out)
+        self.assertIn('[diagnostics]', out)
+        with patch('tools.post_edit_check.run_check', wraps=run_check) as checker, \
+             track('write_file', args, post_edit_check.BaselineCache()) as attach:
+            refused = write_file.run(args)   # exists, no overwrite → refusal text
+            self.assertEqual(attach(refused), refused)
+        self.assertEqual(checker.call_count, 1)   # baseline only; no "clean" stamp on a refusal
+
+    def test_checker_timeout_kills_the_whole_process_tree(self):
+        import time
+        script = ('import subprocess, sys, time; '
+                  'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]); time.sleep(30)')
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            post_edit_check._run([sys.executable, '-c', script], self.dir / 'x.py', 1.0)
+        self.assertLess(time.monotonic() - started, 8)
 
     def test_core_dispatch_attaches_diagnostics(self):
         from App import verna_core

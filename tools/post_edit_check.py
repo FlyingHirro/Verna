@@ -15,13 +15,14 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
-from tools import tool_result
+from tools import execution_control as execution, tool_result
+from tools.owned_process import owned_process
 
 TIMEOUT = 15.0
 MAX_NEW = 10
 _CHECKERS = {'.py': 'pyright', '.js': 'node', '.mjs': 'node', '.cjs': 'node', '.json': 'json'}
-_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
 def checker_for(path):
@@ -32,16 +33,40 @@ def _pyright_path():
     return shutil.which('pyright', path=str(Path(sys.executable).parent)) or shutil.which('pyright')
 
 
-def _run(argv, path, timeout):
-    return subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                          timeout=timeout, cwd=str(path.parent), creationflags=_NO_WINDOW)
+_ROOT_MARKERS = ('pyrightconfig.json', 'pyproject.toml', '.git')
+
+
+def project_root(path):
+    """Nearest folder with a project marker, so imports of sibling packages resolve."""
+    path = Path(path).absolute()
+    for folder in path.parents:
+        if any((folder / marker).exists() for marker in _ROOT_MARKERS):
+            return folder
+    return path.parent
+
+
+def _run(argv, path, timeout, cwd=None):
+    """Run a checker as an owned process tree: timeout or cancellation kills all of it."""
+    deadline = time.monotonic() + timeout
+    with owned_process(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+                       errors='replace', cwd=str(cwd or Path(path).parent)) as proc:
+        while True:
+            execution.check()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            try:
+                stdout, stderr = proc.communicate(timeout=min(.2, left))
+                return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                continue
 
 
 def _pyright(path, timeout):
     exe = _pyright_path()
     if not exe:
         return None
-    output = json.loads(_run([exe, '--outputjson', str(path)], path, timeout).stdout)
+    output = json.loads(_run([exe, '--outputjson', str(path)], path, timeout, project_root(path)).stdout)
     return [{'line': item['range']['start']['line'] + 1, 'rule': item.get('rule') or 'error',
              'message': item.get('message', '')}
             for item in output.get('generalDiagnostics', []) if item.get('severity') == 'error']
@@ -71,7 +96,7 @@ def _json(path, timeout):
 
 def run_check(path, timeout=TIMEOUT):
     """{'checker', 'status': ok|unavailable|timeout, 'errors': [...]}; never raises."""
-    path = Path(path)
+    path = Path(path).absolute()
     checker = checker_for(path)
     try:
         errors = {'pyright': _pyright, 'node': _node, 'json': _json}[checker](path, timeout)
@@ -137,24 +162,37 @@ def track(name, args, cache):
                 baseline = cache.get(path, digest)
                 if baseline is None:
                     report = run_check(path)
-                    baseline = report['errors'] if report['status'] == 'ok' else []
                     if report['status'] == 'ok':
+                        baseline = report['errors']
                         cache.put(path, digest, baseline)
+                    # else: baseline unknown (None) -- pre-existing errors must not look new.
     except Exception:
         path = None
+
+    def succeeded(result):
+        if name == 'write_file':  # legacy text results; refusals are plain strings too
+            return isinstance(result, str) and result.startswith('Arquivo salvo em')
+        return tool_result.normalize(result)['status'] == 'ok'
 
     def attach(result):
         if path is None:
             return result
         try:
-            report = tool_result.normalize(result)
-            if report['status'] != 'ok':
+            if not succeeded(result):
                 return result
             after = run_check(path)
             if after['status'] == 'ok':
                 cache.put(path, _sha256(path), after['errors'])
-            diagnostics = compare(after['checker'] or checker_for(path), baseline, after)
+            checker = after['checker'] or checker_for(path)
+            if baseline is None and after['status'] == 'ok':
+                diagnostics = {'checker': checker, 'status': 'unavailable', 'new': [], 'preexisting_count': 0}
+            else:
+                diagnostics = compare(checker, baseline, after)
+            report = tool_result.normalize(result)
             data = report['data']
+            if isinstance(data, str) and data == result:
+                # Legacy text results stay byte-identical at the start (subagents match on them).
+                return result + '\n[diagnostics] ' + json.dumps(diagnostics, ensure_ascii=False)
             report['data'] = ({**data, 'diagnostics': diagnostics} if isinstance(data, dict)
                               else {'output': data, 'diagnostics': diagnostics})
             return tool_result.dumps(report)
