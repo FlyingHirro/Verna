@@ -28,6 +28,25 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(system.count(harness.load_harness()), 1)
         self.assertIn(TOOLS_DIRECTORY, system)
 
+    def test_guide_is_lean_and_points_to_application_skills(self):
+        text = harness.load_harness()
+        self.assertLessEqual(len(text), 15000)
+        self.assertIn('verna-app', text)
+        self.assertIn('verna-integrations', text)
+        for moved in ('Terminal CLI (`verna`', 'Discord: optional', 'Android 8+'):
+            self.assertNotIn(moved, text)
+
+    def test_application_skills_hold_moved_sections_and_auto_suggest(self):
+        from tools import skills
+        app, integrations = skills.read('verna-app'), skills.read('verna-integrations')
+        self.assertIn('Terminal CLI (`verna`', app['content'])
+        self.assertIn('| Concern | Owning source |', app['content'])
+        self.assertIn('VERNA_DATA_DIR', app['content'])
+        self.assertIn('Discord: optional', integrations['content'])
+        self.assertIn('Android 8+', integrations['content'])
+        self.assertEqual(skills.suggest('muda o contexto do modelo gguf nas configurações')[0]['name'], 'verna-app')
+        self.assertEqual(skills.suggest('configura o bot do discord')[0]['name'], 'verna-integrations')
+
     def test_harness_path_does_not_depend_on_cwd_or_project_file(self):
         with patch('os.getcwd', return_value='Z:/unrelated-project'):
             self.assertEqual(harness.HARNESS_PATH, Path(__file__).resolve().parents[1] / 'VERNA.md')
