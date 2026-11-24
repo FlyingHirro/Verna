@@ -1,0 +1,365 @@
+"""Chat screen of the full-screen terminal app: turn bridge, streaming transcript, modes."""
+import itertools
+import json
+import threading
+import time
+import unittest
+
+from App.cli import args as cli_args
+from App.cli.session_types import TurnResult
+from tests.test_tui_home import FakeSession, text_of
+
+_SEQ = itertools.count(1)
+
+
+def ev(event_kind, /, **data):
+    return {'seq': next(_SEQ), 'kind': event_kind, 'data': data}
+
+
+def delta(text):
+    return ev('text', kind='delta', text=text)
+
+
+def tool(name, detail, done=False, status=None):
+    data = {'name': name, 'done': done, 'detail': json.dumps(detail) if isinstance(detail, dict) else detail}
+    if status is not None:
+        data['status'] = status
+    return ev('tool', **data)
+
+
+class ScriptSession(FakeSession):
+    """``run_turn`` replays ``script`` (real-shape host events) through the callbacks."""
+
+    def __init__(self, script=(), *, block=False, result=None, **kwargs):
+        super().__init__(**kwargs)
+        self.script = list(script)
+        self.block = block
+        self.result = result
+        self.calls = []
+        self.answers = []
+        self.release = threading.Event()
+
+    def run_turn(self, text, *, attachments=(), autonomous=False, permission=None,
+                 on_event, on_confirm, on_menu):
+        self.calls.append({'text': text, 'attachments': attachments, 'autonomous': autonomous,
+                           'permission': permission, 'deep': self.deep_next,
+                           'thread': threading.current_thread()})
+        self.deep_next = False
+        parts = []
+        for item in self.script:
+            on_event(item)
+            data = item['data']
+            if item['kind'] == 'text' and data.get('kind') == 'delta':
+                parts.append(data['text'])
+            elif item['kind'] == 'confirm':
+                self.answers.append(on_confirm(data))
+            elif item['kind'] == 'menu':
+                self.answers.append(on_menu(data))
+        if self.block:
+            self.release.wait(5)
+        if self.result is not None:
+            return self.result
+        return TurnResult(''.join(parts), 'cancelled' if self.cancels else 'completed')
+
+    def cancel(self):
+        self.cancels += 1
+        if self.cancels >= 2:
+            self.release.set()
+        return True
+
+
+class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
+    def app(self, session, **options):
+        from App.tui.app import VernaApp
+        return VernaApp(session, cli_args.Options(**options))
+
+    async def wait_for(self, pilot, condition, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail('timed out waiting for the app')
+            await pilot.pause(0.02)
+        await pilot.pause()
+
+    async def send(self, app, pilot, text):
+        done = app.turns_finished
+        await pilot.press(*text)
+        await pilot.press('enter')
+        await self.wait_for(pilot, lambda: app.turns_finished > done)
+        await pilot.pause()
+
+    def transcript(self, app):
+        return app.screen.query_one('#transcript')
+
+    async def test_send_switches_to_chat_and_streams_answer(self):
+        from App.tui.chat import ChatScreen
+        from App.tui.widgets import AnswerBlock, UserMessage
+        session = ScriptSession([delta('Hi '), delta('there')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hello')
+            self.assertIsInstance(app.screen, ChatScreen)
+            transcript = self.transcript(app)
+            self.assertEqual([u.text for u in transcript.query(UserMessage)], ['hello'])
+            answers = list(transcript.query(AnswerBlock))
+            self.assertEqual(answers[-1].text, 'Hi there')
+            await answers[-1].settle()
+            self.assertEqual(answers[-1].source, 'Hi there')
+            self.assertEqual(session.calls[0]['text'], 'hello')
+            self.assertIsNot(session.calls[0]['thread'], threading.main_thread())
+            self.assertEqual(app.screen.query_one('#prompt').text, '')
+            self.assertIs(app.focused, app.screen.query_one('#prompt'))
+            self.assertFalse(app.runner.busy)
+            for selector in ('#mode-line', '#statusbar'):
+                app.screen.query_one(selector)
+
+    async def test_thinking_collapses_to_thought_for(self):
+        from App.tui.widgets import ThinkingLine
+        session = ScriptSession([ev('thought', text='Let me think'), ev('thought', text=' more'),
+                                 delta('Answer')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            line = self.transcript(app).query_one(ThinkingLine)
+            self.assertTrue(line.plain.startswith('Thought for '), line.plain)
+            self.assertNotIn('Let me think', line.plain)
+            line.toggle()
+            await pilot.pause()
+            self.assertIn('Let me think more', line.plain)
+            # A live line shows the spinner text.
+            live = ThinkingLine()
+            await self.transcript(app).mount(live)
+            self.assertIn('Thinking…', live.plain)
+
+    async def test_tool_lines_and_failure_mark(self):
+        from App.tui.widgets import ToolBlock, ToolLine
+        ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}
+        failed = {'result_version': 1, 'ok': False, 'status': 'error', 'data': {'stdout': '3 failed'},
+                  'error': {'code': 'error', 'message': 'exit code 1: 3 failed'}}
+        session = ScriptSession([
+            tool('read_file', {'path': 'src/app.py'}),
+            tool('read_file', ok_result, done=True, status='ok'),
+            tool('run_command', {'command': 'pytest -q'}),
+            tool('run_command', failed, done=True, status='error'),
+            delta('Done.'),
+        ])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'run tests')
+            transcript = self.transcript(app)
+            lines = list(transcript.query(ToolLine))
+            self.assertEqual(len(lines), 2)
+            self.assertTrue(lines[0].plain.startswith('✓ Read file src/app.py'), lines[0].plain)
+            self.assertTrue(lines[1].plain.startswith('✗ Run command'), lines[1].plain)
+            self.assertIn('exit code 1: 3 failed', lines[1].plain)
+            block = transcript.query_one(ToolBlock)
+            self.assertIn('$ pytest -q', block.plain)
+            self.assertIn('3 failed', block.plain)
+            line = transcript.tool_start('grep', '"needle"')
+            await pilot.pause()
+            self.assertEqual(line.plain, '→ Grep "needle"')
+
+    async def test_diff_result_renders_bordered_block(self):
+        from App.tui.widgets import ToolBlock
+        diff = '--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+new\n'
+        result = {'result_version': 1, 'ok': True, 'status': 'ok', 'error': None,
+                  'data': {'path': 'x.py', 'diff': diff}}
+        session = ScriptSession([tool('edit_file', {'path': 'x.py'}),
+                                 tool('edit_file', result, done=True, status='ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'edit')
+            block = self.transcript(app).query_one(ToolBlock)
+            self.assertIn('+new', block.plain)
+            self.assertIn('-old', block.plain)
+
+    async def test_plan_renders_checklist(self):
+        from App.tui.widgets import PlanChecklist, ToolLine
+        plan = {'plan': [{'step': 'Read', 'status': 'completed'}, {'step': 'Fix', 'status': 'in_progress'},
+                         {'step': 'Test', 'status': 'pending'}]}
+        session = ScriptSession([tool('update_plan', plan),
+                                 tool('update_plan', 'Plan updated.', done=True, status='ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'plan it')
+            checklist = self.transcript(app).query_one(PlanChecklist)
+            self.assertEqual(checklist.plain.splitlines(), ['[x] Read', '[>] Fix', '[ ] Test'])
+            self.assertEqual(len(self.transcript(app).query(ToolLine)), 0)
+
+    async def test_context_event_updates_statusbar(self):
+        session = ScriptSession([ev('text', kind='context', used=9000, maximum=76800, rate=31)])
+        app = self.app(session)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hi')
+            bar = app.screen.query_one('#statusbar')
+            self.assertIn('ctx 9000/76800 (12%)', bar.plain)
+            self.assertIn('31 tok/s', bar.plain)
+            self.assertIn('ctrl+p commands', bar.plain)
+            self.assertNotIn('esc interrupt', bar.plain)
+
+    async def test_queued_task_event_shows_status(self):
+        from App.tui.widgets import StatusNote
+        session = ScriptSession([ev('task', status='queued', queued_behind='other'), delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hi')
+            notes = [n.plain for n in self.transcript(app).query(StatusNote)]
+            self.assertIn('Queued behind another request…', notes)
+
+    async def test_esc_while_busy_calls_session_cancel_once(self):
+        from App.tui.widgets import StatusNote
+        session = ScriptSession([delta('partial')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'go')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: session.calls and app.runner.busy)
+            self.assertIn('esc interrupt', app.screen.query_one('#statusbar').plain)
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: session.cancels >= 1)
+            await pilot.pause(0.05)
+            self.assertEqual(session.cancels, 1)
+            self.assertTrue(app.runner.busy)
+            await pilot.press('escape')  # Second press gives up.
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            self.assertEqual(session.cancels, 2)
+            self.assertIn('Interrupted.', [n.plain for n in self.transcript(app).query(StatusNote)])
+            await pilot.press('escape')  # Idle: nothing to cancel.
+            await pilot.pause()
+            self.assertEqual(session.cancels, 2)
+
+    async def test_tab_cycles_modes_and_plan_sends_read_only(self):
+        session = ScriptSession([delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press('tab')
+            self.assertEqual(app.mode, 'auto')
+            await self.send(app, pilot, 'a')
+            await pilot.press('tab')
+            await pilot.pause()
+            self.assertEqual(app.mode, 'plan')
+            self.assertTrue(text_of(app.screen.query_one('#mode-line')).startswith('Plan · '))
+            await self.send(app, pilot, 'b')
+            await pilot.press('tab')
+            self.assertEqual(app.mode, 'chat')
+            await self.send(app, pilot, 'c')
+            seen = [(c['text'], c['autonomous'], c['permission']) for c in session.calls]
+            self.assertEqual(seen, [('a', True, None), ('b', False, 'read_only'), ('c', False, None)])
+
+    async def test_streaming_is_batched(self):
+        from App.tui.widgets import AnswerBlock
+        chars = ''.join(itertools.islice(itertools.cycle('abcdefg hij\n'), 2000))
+        session = ScriptSession([delta(c) for c in chars])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'long')
+            answer = self.transcript(app).query_one(AnswerBlock)
+            await answer.settle()
+            self.assertLessEqual(answer.updates, 200)
+            self.assertEqual(answer.text, chars)
+            self.assertEqual(answer.source, chars)
+
+    async def test_answer_with_unicode_renders(self):
+        from App.tui.widgets import AnswerBlock
+        session = ScriptSession([delta('ação '), delta('✓ 🚀')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'olá ✓')
+            answer = self.transcript(app).query_one(AnswerBlock)
+            await answer.settle()
+            await pilot.pause()
+            self.assertEqual(answer.source, 'ação ✓ 🚀')
+            self.assertIn('ação', app.export_screenshot())
+            self.assertIn('olá', app.screen.query_one('UserMessage').text)
+
+    async def test_confirm_and_menu_get_default_replies(self):
+        session = ScriptSession([
+            ev('confirm', id='c1', name='write_file', args={'path': 'x.txt'}),
+            ev('menu', id='m1', question='Pick one', options=['a', 'b']),
+            delta('fine'),
+        ])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'write')
+            self.assertEqual(session.answers, ['no', None])
+
+    async def test_initial_prompt_is_sent_once(self):
+        from App.tui.chat import ChatScreen
+        session = ScriptSession([delta('on it')])
+        app = self.app(session, prompt='fix the tests')
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            self.assertIsInstance(app.screen, ChatScreen)
+            self.assertEqual([c['text'] for c in session.calls], ['fix the tests'])
+
+    async def test_deep_next_applies_to_one_message(self):
+        session = ScriptSession([delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.deep_next = True
+            await self.send(app, pilot, 'a')
+            await self.send(app, pilot, 'b')
+            self.assertEqual([c['deep'] for c in session.calls], [True, False])
+            self.assertFalse(app.deep_next)
+
+    async def test_failed_turn_shows_error(self):
+        from App.tui.widgets import StatusNote
+        session = ScriptSession([], result=TurnResult('host said no', 'error'))
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'x')
+            notes = [n.plain for n in self.transcript(app).query(StatusNote)]
+            self.assertIn('The request failed. host said no', notes)
+
+
+class TurnRunnerTests(unittest.TestCase):
+    def test_cancel_answers_a_pending_confirm_with_no(self):
+        from App.tui.bridge import ConfirmRequest, TurnRunner
+
+        class App:
+            def __init__(self):
+                self.messages = []
+
+            def post_message(self, message):
+                self.messages.append(message)
+                return True
+
+        session = ScriptSession([ev('confirm', id='c1', name='write_file', args={})])
+        app = App()
+        runner = TurnRunner(app, session)
+        runner.start('x')
+        deadline = time.monotonic() + 5
+        while not any(isinstance(m, ConfirmRequest) for m in app.messages):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.assertTrue(runner.busy)
+        with self.assertRaises(RuntimeError):
+            runner.start('y')  # One turn at a time.
+        runner.cancel()
+        runner.join(5)
+        self.assertFalse(runner.busy)
+        self.assertEqual((session.cancels, session.answers), (1, ['no']))
+        self.assertEqual(session.calls[0]['permission'], None)
+
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
+
+isolate_module(globals())
+
+
+if __name__ == '__main__':
+    unittest.main()

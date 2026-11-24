@@ -6,10 +6,11 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
-from textual.widgets import Static, TextArea
+from textual.widgets import Static
 
 from App.cli import commands
 from App.tui import logo
+from App.tui.widgets import PALETTE, PromptInput
 
 PLACEHOLDER = 'Ask anything… "Fix the failing tests"'
 HINTS = (('tab', ' modes'), ('   ', ''), ('ctrl+p', ' commands'))
@@ -28,18 +29,6 @@ TIPS = (
 )
 MODE_LABELS = {'chat': 'Chat', 'auto': 'Auto', 'plan': 'Plan'}
 
-# Fallbacks for the theme variables the screens read (see VernaApp.get_theme_variable_defaults).
-PALETTE = {
-    'verna-ver': '#626a7e',
-    'verna-na': '#f2a65a',
-    'verna-muted': '#8a91a5',
-    'verna-text': '#e4e7ee',
-    'mode-chat': '#f2a65a',
-    'mode-auto': '#9ece6a',
-    'mode-plan': '#7aa2f7',
-}
-
-
 def git_branch(folder: str) -> str:
     """The checked-out branch of ``folder`` (short commit when detached), or '' outside a repo."""
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -54,6 +43,20 @@ def git_branch(folder: str) -> str:
         return git('rev-parse', '--short', 'HEAD') if branch == 'HEAD' else branch
     except (OSError, subprocess.SubprocessError, ValueError):
         return ''
+
+
+def mode_line(app, colours: dict) -> Text:
+    """'<Mode> · <model> · <backend>' (the line under the input on every screen)."""
+    mode = app.mode
+    line = Text(no_wrap=True, overflow='ellipsis')
+    colour = colours.get('mode-' + mode, colours['verna-text'])
+    line.append(MODE_LABELS.get(mode, mode.title()), style=f'bold {colour}')
+    line.append(' · ', style=colours['verna-muted'])
+    line.append(app.model_name or '…', style=colours['verna-text'])
+    if app.backend_name:
+        line.append(' · ', style=colours['verna-muted'])
+        line.append(app.backend_name, style=colours['verna-muted'])
+    return line
 
 
 def _version() -> str:
@@ -88,7 +91,7 @@ class HomeScreen(Screen):
         with Vertical(id='home'):
             yield Logo(id='logo')
             with Vertical(id='input-panel'):
-                yield TextArea(self.app.options.prompt or '', id='prompt', placeholder=PLACEHOLDER,
+                yield PromptInput(self.app.options.prompt or '', id='prompt', placeholder=PLACEHOLDER,
                                compact=True, highlight_cursor_line=False, soft_wrap=True)
                 yield Static(id='mode-line')
             yield Static(id='hints')
@@ -103,7 +106,7 @@ class HomeScreen(Screen):
             self.watch(self.app, name, lambda _value: self.show_mode_line(), init=False)
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self.restyle())
         self.set_interval(TIP_SECONDS, self.next_tip)
-        self.query_one('#prompt', TextArea).focus()
+        self.query_one('#prompt', PromptInput).focus()
         self.run_worker(self._load_branch, thread=True, group='home-branch', exit_on_error=False)
 
     # --- drawing -----------------------------------------------------------
@@ -126,17 +129,7 @@ class HomeScreen(Screen):
         self.show_footer()
 
     def show_mode_line(self) -> None:
-        colours = self.colours()
-        mode = self.app.mode
-        line = Text(no_wrap=True, overflow='ellipsis')
-        colour = colours.get('mode-' + mode, colours['verna-text'])
-        line.append(MODE_LABELS.get(mode, mode.title()), style=f'bold {colour}')
-        line.append(' · ', style=colours['verna-muted'])
-        line.append(self.app.model_name or '…', style=colours['verna-text'])
-        if self.app.backend_name:
-            line.append(' · ', style=colours['verna-muted'])
-            line.append(self.app.backend_name, style=colours['verna-muted'])
-        self.query_one('#mode-line', Static).update(line)
+        self.query_one('#mode-line', Static).update(mode_line(self.app, self.colours()))
 
     def show_tip(self) -> None:
         colours = self.colours()

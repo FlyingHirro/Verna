@@ -5,6 +5,8 @@ back with ``call_from_thread``. An engine owned by this process prints its diagn
 ``sys.stdout``; while the app runs Textual captures those prints, and ``engine_log`` (the
 CLI's log file) receives them, so they never reach the screen.
 """
+import threading
+
 from textual import events
 from textual.app import App
 from textual.binding import Binding
@@ -12,7 +14,9 @@ from textual.reactive import reactive
 from textual.screen import ModalScreen
 from textual.theme import Theme
 
-from App.cli import commands
+from App.cli import approvals, commands
+from App.tui.bridge import ConfirmRequest, MenuRequest, TurnEvent, TurnFinished, TurnRunner
+from App.tui.chat import ChatScreen
 from App.tui.screens import PALETTE, HomeScreen
 
 MODES = ('chat', 'auto', 'plan')
@@ -40,7 +44,11 @@ def backend_label(state: dict) -> str:
 
 class VernaApp(App):
     """``mode`` is the Tab-cycled turn mode ('chat', 'auto', 'plan'); ``deep_next`` asks for
-    deep research on the next message only."""
+    deep research on the next message only.
+
+    The first message switches to the ``ChatScreen``; ``runner`` (a ``TurnRunner``) runs each
+    turn on its own thread and posts its events back here. Messages sent while a turn runs
+    wait in ``queued`` and go out, in order, when it ends."""
 
     CSS_PATH = 'theme.tcss'
     TITLE = 'Verna'
@@ -62,6 +70,11 @@ class VernaApp(App):
         self.session_factory = session_factory
         self.engine_log = engine_log
         self.deep_next = False
+        self.runner = TurnRunner(self, session)
+        self.chat = None
+        self.queued = []
+        self.turns_finished = 0
+        self.context_max = None
         self.set_reactive(VernaApp.mode, 'auto' if getattr(options, 'autonomous', False) else 'chat')
         self.register_theme(VERNA_DARK)
         self.theme = 'verna-dark'
@@ -74,6 +87,9 @@ class VernaApp(App):
             self.begin_capture_print(self)
         self.push_screen(HomeScreen())
         self.refresh_state()
+        if (self.options.prompt or '').strip():  # `verna "fix the tests"`: send it once, now.
+            # A worker task, not a callback: submit awaits the screen switch.
+            self.run_worker(self.submit(self.options.prompt), group='initial-prompt', exit_on_error=False)
 
     def on_print(self, event: events.Print) -> None:
         """Engine diagnostics printed while the app runs go to the CLI's engine log."""
@@ -98,6 +114,66 @@ class VernaApp(App):
     def _apply_state(self, state: dict) -> None:
         self.model_name = commands.model_label(state.get('model'))
         self.backend_name = backend_label(state)
+        if isinstance(state.get('context'), int) and state['context'] > 0:
+            self.context_max = state['context']
+            if self.chat is not None and self.chat.is_mounted and self.chat.statusbar.maximum is None:
+                self.chat.statusbar.set_context(maximum=self.context_max)
+
+    # --- turns ---------------------------------------------------------------
+
+    async def on_prompt_input_submitted(self, message) -> None:
+        message.input.clear()
+        await self.submit(message.text)
+
+    async def submit(self, text: str) -> None:
+        """Send ``text`` as a message (after the running turn, if there is one)."""
+        if not str(text or '').strip():
+            return
+        if self.runner.busy:
+            self.queued.append(text)
+            if self.chat is not None:
+                self.chat.transcript.status('Queued: ' + ' '.join(text.split())[:80])
+            return
+        body, attachments = commands.parse_mentions(text, str(self.session.folder))
+        if not body.strip() and not attachments:
+            return
+        await self.show_chat()
+        if self.runner.busy:  # Another submit started a turn while the screen switched.
+            self.queued.append(text)
+            return
+        self.chat.begin_turn(text)
+        deep, self.deep_next = self.deep_next, False
+        self.runner.start(body, attachments=attachments, mode=self.mode, deep=deep)
+
+    async def show_chat(self) -> None:
+        if self.chat is None or not self.chat.is_attached:
+            self.chat = ChatScreen()
+        if self.screen is not self.chat:
+            await self.switch_screen(self.chat)
+
+    def on_turn_event(self, message: TurnEvent) -> None:
+        if self.chat is not None:
+            self.chat.turn_event(message.event)
+
+    def on_confirm_request(self, message: ConfirmRequest) -> None:
+        # Approval dialogs come later: until then every request is declined, visibly.
+        if self.chat is not None:
+            self.chat.transcript.status(approvals.confirm_header(message.data) + ' — declined', 'warning')
+        message.reply('no')
+
+    def on_menu_request(self, message: MenuRequest) -> None:
+        if self.chat is not None:
+            question = str(message.data.get('question') or 'A choice was requested')
+            self.chat.transcript.status(question + ' — cancelled', 'warning')
+        message.reply(None)
+
+    async def on_turn_finished(self, message: TurnFinished) -> None:
+        self.turns_finished += 1
+        if self.chat is not None:
+            self.chat.turn_finished(message.result)
+        self.refresh_state()
+        if self.queued and not self.runner.busy:
+            await self.submit(self.queued.pop(0))
 
     # --- actions -----------------------------------------------------------
 
@@ -110,4 +186,6 @@ class VernaApp(App):
         self.mode = MODES[(MODES.index(self.mode) + 1) % len(MODES)] if self.mode in MODES else MODES[0]
 
     def action_quit_app(self) -> None:
+        if self.runner.busy:  # Cancelling talks to the host: never on the UI thread.
+            threading.Thread(target=self.runner.cancel, name='verna-tui-cancel', daemon=True).start()
         self.exit(return_code=0)

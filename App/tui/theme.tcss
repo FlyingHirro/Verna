@@ -96,3 +96,94 @@ HomeScreen {
     width: auto;
     height: 1;
 }
+
+/* --- chat screen ------------------------------------------------------- */
+
+ChatScreen {
+    layout: vertical;
+}
+
+#transcript {
+    height: 1fr;
+    width: 100%;
+    padding: 1 2 0 2;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: $background;
+    scrollbar-color: $panel-lighten-2;
+    scrollbar-color-hover: $verna-muted;
+    scrollbar-color-active: $primary;
+}
+
+UserMessage {
+    width: 100%;
+    background: $surface;
+    border-left: outer $primary;
+    padding: 1 2;
+    margin: 1 0 1 0;
+}
+
+AnswerBlock {
+    margin: 1 0 1 0;
+    padding: 0 0 0 1;
+    background: transparent;
+}
+
+AnswerBlock > MarkdownBlock:last-child {
+    margin-bottom: 0;
+}
+
+ThinkingLine {
+    padding: 0 0 0 1;
+    margin: 0 0 1 0;
+}
+
+ToolLine {
+    padding: 0 0 0 1;
+}
+
+ToolBlock {
+    margin: 0 0 1 2;
+    padding: 0 1;
+    background: $surface;
+    border: round $panel-lighten-2;
+}
+
+ToolBlock.-error {
+    border: round $error 60%;
+}
+
+PlanChecklist {
+    margin: 1 0 1 1;
+    padding: 0 2;
+    border-left: outer $secondary;
+}
+
+StatusNote {
+    padding: 0 0 0 1;
+    margin: 0 0 1 0;
+}
+
+#chat-input {
+    width: 100%;
+    height: auto;
+    margin: 1 2 0 2;
+    background: $surface;
+    border-left: outer $mode-chat;
+    padding: 1 2 1 2;
+}
+
+#chat-input.-auto {
+    border-left: outer $mode-auto;
+}
+
+#chat-input.-plan {
+    border-left: outer $mode-plan;
+}
+
+#statusbar {
+    dock: bottom;
+    height: 1;
+    width: 100%;
+    padding: 0 2;
+    background: $background;
+}
