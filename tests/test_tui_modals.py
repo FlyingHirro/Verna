@@ -1,4 +1,5 @@
 """Approval and menu modals, newline keys (Shift+Enter on Windows), Ctrl+C, help."""
+import tempfile
 import threading
 import time
 import unittest
@@ -88,7 +89,8 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
             await self.start(app, pilot)
             await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
             self.assertTrue(app.screen.query_one('#confirm-preview').has_class('-command'))
-            app.save_screenshot('confirm-modal.svg', path='.')
+            with tempfile.TemporaryDirectory() as shots:  # Never write into the working directory.
+                app.save_screenshot('confirm-modal.svg', path=shots)
             await pilot.press('n')
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
 

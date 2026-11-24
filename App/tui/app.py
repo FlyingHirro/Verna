@@ -4,25 +4,43 @@ Every Session / HostClient call runs off the UI thread (Textual thread workers);
 back with ``call_from_thread``. An engine owned by this process prints its diagnostics to
 ``sys.stdout``; while the app runs Textual captures those prints, and ``engine_log`` (the
 CLI's log file) receives them, so they never reach the screen.
+
+Slash commands typed in the prompt go through ``App.cli.commands.dispatch`` (in a worker) with
+a ``ReplContext`` whose ``pick`` opens a ``PickerModal`` and blocks that worker until it is
+answered; a few commands are the app's own (``TUI_COMMANDS``). ``!command`` runs in the folder
+and its output goes with the next message, as in the inline REPL.
 """
+import json
 import threading
 import time
+from pathlib import Path
 
 from textual import events
 from textual.app import App
 from textual.binding import Binding
+from textual.message import Message
 from textual.reactive import reactive
 from textual.screen import ModalScreen
 from textual.theme import Theme
 
 from App.cli import approvals, commands
+from App.cli import reconnect as shared_reconnect
+from App.cli.client import HostLost
+from App.tui import side
 from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
 from App.tui.chat import ChatScreen
 from App.tui.modals import ConfirmModal, HelpModal, MenuModal, RequestModal
-from App.tui.screens import PALETTE, HomeScreen
+from App.tui.palette import VernaCommands
+from App.tui.pickers import NEW_CONVERSATION, FileFinderModal, PickerModal, SessionsModal, SkillsModal
+from App.tui.screens import PALETTE, HomeScreen, git_branch
+from App.tui.widgets import PlanChecklist
 
 MODES = ('chat', 'auto', 'plan')
 QUIT_PRESS_SECONDS = 2.0  # Ctrl+C twice on an empty box within this long quits.
+SHELL_CONTEXT_LIMIT = 20000  # As the inline REPL: a !command's output kept for the next message.
+WAIT_TEXT = 'The engine is shutting down; waiting to take over…'
+LOST_TEXT = 'Lost the connection to the Verna engine. Reconnecting…'
+HISTORY_PAGES = 200  # Export reads at most this many history pages.
 clock = time.monotonic
 
 VERNA_DARK = Theme(
@@ -40,6 +58,104 @@ VERNA_DARK = Theme(
     dark=True,
     variables=dict(PALETTE),
 )
+VERNA_LIGHT = Theme(
+    name='verna-light',
+    primary='#b5591a',
+    secondary='#2f5bb7',
+    accent='#b5591a',
+    foreground='#1f2330',
+    background='#f7f5f0',
+    surface='#ebe7de',
+    panel='#e0dbcf',
+    success='#3d7a1f',
+    warning='#9a6a00',
+    error='#c22d48',
+    dark=False,
+    variables={'verna-ver': '#8a8f9c', 'verna-na': '#b5591a', 'verna-muted': '#5f6575',
+               'verna-text': '#1f2330', 'mode-chat': '#b5591a', 'mode-auto': '#3d7a1f', 'mode-plan': '#2f5bb7'},
+)
+VERNA_CONTRAST = Theme(
+    name='verna-contrast',
+    primary='#ffb000',
+    secondary='#5fd7ff',
+    accent='#ffb000',
+    foreground='#ffffff',
+    background='#000000',
+    surface='#0c0c0c',
+    panel='#1c1c1c',
+    success='#5fff5f',
+    warning='#ffd700',
+    error='#ff5f5f',
+    dark=True,
+    variables={'verna-ver': '#bcbcbc', 'verna-na': '#ffb000', 'verna-muted': '#d0d0d0',
+               'verna-text': '#ffffff', 'mode-chat': '#ffb000', 'mode-auto': '#5fff5f', 'mode-plan': '#5fd7ff'},
+)
+THEMES = {theme.name: theme for theme in (VERNA_DARK, VERNA_LIGHT, VERNA_CONTRAST)}
+THEME_LABELS = {'verna-dark': 'Verna dark', 'verna-light': 'Verna light', 'verna-contrast': 'Verna high contrast'}
+THEME_ALIASES = {'dark': 'verna-dark', 'light': 'verna-light', 'contrast': 'verna-contrast',
+                 'high-contrast': 'verna-contrast', 'hc': 'verna-contrast'}
+DEFAULT_THEME = 'verna-dark'
+TUI_COMMANDS = ('theme', 'copy', 'export', 'sessions', 'files', 'side', 'keys')
+
+
+def settings_path() -> Path:
+    from tools.toolkit_support import DATA_DIR
+    return Path(DATA_DIR) / 'cli-tui.json'
+
+
+def load_settings() -> dict:
+    try:
+        data = json.loads(settings_path().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_settings(**values) -> None:
+    data = load_settings()
+    data.update(values)
+    path = settings_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def theme_name(text: str):
+    """'light', 'verna-light' or 'Verna light' -> 'verna-light'; None when unknown."""
+    key = str(text or '').strip().lower().replace(' ', '-')
+    if key in THEMES:
+        return key
+    if key.startswith('verna-'):
+        key = key[len('verna-'):]
+    return THEME_ALIASES.get(key.replace('_', '-'))
+
+
+def split_command(text: str):
+    """('model', 'qwen') for '/model qwen'; (None, '') when ``text`` is not a slash command
+    (the same rule as ``commands.dispatch``)."""
+    line = str(text or '').strip()
+    if not line.startswith('/') or len(line) < 2 or line[1].isspace():
+        return None, ''
+    name, arg = (line[1:].split(None, 1) + [''])[:2]
+    return name.lower(), arg.strip()
+
+
+def _default_session_factory(connection, folder, options):
+    from App.cli.session import Session
+    return Session(connection, folder, options)
+
+
+def export_markdown(title: str, folder, items) -> str:
+    names = {'user': 'You', 'assistant': 'Verna'}
+    lines = [f'# {title}', '', f"_Exported from Verna on {time.strftime('%Y-%m-%d %H:%M')} · {folder}_", '']
+    for item in items:
+        role = item.get('role') if isinstance(item, dict) else None
+        content = str(item.get('content') or '').strip() if role in names else ''
+        if content:
+            lines += [f'## {names[role]}', '', content, '']
+    return '\n'.join(lines).rstrip() + '\n'
 
 
 def queued_note(text: str) -> str:
@@ -50,23 +166,33 @@ def backend_label(state: dict) -> str:
     return 'Strata' if state.get('backend') == 'strata' else 'llama.cpp'
 
 
+class EngineLost(Message):
+    """The Session's host went away or is closing (posted from its reader thread)."""
+
+
 class VernaApp(App):
     """``mode`` is the Tab-cycled turn mode ('chat', 'auto', 'plan'); ``deep_next`` asks for
     deep research on the next message only.
 
     The first message switches to the ``ChatScreen``; ``runner`` (a ``TurnRunner``) runs each
     turn on its own thread and posts its events back here. Messages sent while a turn runs
-    wait in ``queued`` and go out, in order, when it ends."""
+    wait in ``queued`` and go out, in order, when it ends. Sessions made by a reconnect are in
+    ``created`` (``run_tui`` closes them and their connections)."""
 
     CSS_PATH = 'theme.tcss'
     TITLE = 'Verna'
     ENABLE_COMMAND_PALETTE = True
+    COMMANDS = {VernaCommands}
     BINDINGS = [
         Binding('tab', 'cycle_mode', 'modes', priority=True, show=False),
         Binding('ctrl+d', 'quit_app', 'quit', priority=True, show=False),
         Binding('ctrl+c', 'ctrl_c', 'interrupt / quit', priority=True, show=False),
         Binding('f1', 'help', 'keys', priority=True, show=False),
+        Binding('ctrl+b', 'toggle_side', 'side panel', priority=True, show=False),
+        Binding('ctrl+l', 'sessions', 'sessions', priority=True, show=False),
+        Binding('ctrl+k', 'model', 'model', priority=True, show=False),
     ]
+    MODAL_BLOCKED = frozenset({'cycle_mode', 'toggle_side', 'sessions', 'model'})
 
     mode = reactive('chat')
     model_name = reactive('')
@@ -77,23 +203,40 @@ class VernaApp(App):
         self.session = session
         self.options = options
         self.connect = connect
-        self.session_factory = session_factory
+        self.session_factory = session_factory or _default_session_factory
         self.engine_log = engine_log
         self.deep_next = False
         self.runner = TurnRunner(self, session)
         self.chat = None
         self.queued = []
+        self.created = []         # Sessions made by reconnecting (closed by run_tui).
+        self.cmd_state = {}       # ctx_used, ctx_max, rate, skills: what /status and /context read.
+        self.ctx = commands.ReplContext(session=session, state=self.cmd_state, pick=self.pick, say=self._say)
+        self.shell_context = []   # !command outputs that go with the next message.
+        self.last_answer = ''
+        self.conversation_title = ''
+        self.active_skills = []
+        self.branch = ''
+        self.side_pref = None     # None: shown when wide enough; True / False after Ctrl+B.
         self._sending = False     # A submit is switching to the chat screen before its turn starts.
         self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
         self._request = None      # (open RequestModal, its reply) while an approval/menu waits.
         self._expired = set()     # Request ids the host closed before their dialog opened.
         self._last_ctrl_c = 0.0
-        session.on_expired = self._on_expired  # Called from the Session's reader thread.
+        self._quitting = False
+        self._reconnecting = False
+        self._hook(session)
         self.turns_finished = 0
         self.context_max = None
         self.set_reactive(VernaApp.mode, 'auto' if getattr(options, 'autonomous', False) else 'chat')
-        self.register_theme(VERNA_DARK)
-        self.theme = 'verna-dark'
+        for theme in THEMES.values():
+            self.register_theme(theme)
+        saved = load_settings().get('theme')
+        self.theme = saved if saved in THEMES else DEFAULT_THEME
+
+    def _hook(self, session) -> None:
+        session.on_expired = self._on_expired  # Called from the Session's reader thread.
+        session.on_lost = self._on_lost
 
     def get_theme_variable_defaults(self) -> dict:
         return dict(PALETTE)
@@ -103,9 +246,13 @@ class VernaApp(App):
             self.begin_capture_print(self)
         self.push_screen(HomeScreen())
         self.refresh_state()
+        self.run_worker(self._load_branch, thread=True, group='branch', exit_on_error=False)
+        self.theme_changed_signal.subscribe(self, lambda _theme: self.refresh_side())
         if (self.options.prompt or '').strip():  # `verna "fix the tests"`: send it once, now.
             # A worker task, not a callback: submit awaits the screen switch.
             self.run_worker(self.submit(self.options.prompt), group='initial-prompt', exit_on_error=False)
+        elif self.options.resume is True and commands.current_conversation(self.session) is None:
+            self.action_sessions()  # `verna -r` without an id: pick one of this folder's chats.
 
     def on_print(self, event: events.Print) -> None:
         """Engine diagnostics printed while the app runs go to the CLI's engine log."""
@@ -115,38 +262,348 @@ class VernaApp(App):
         except (AttributeError, OSError, ValueError):
             pass
 
+    def _say(self, text: str) -> None:
+        """``ReplContext.say`` (from a command worker): progress such as 'Loading <model>…'."""
+        self.call_from_thread(self.notify, str(text), timeout=4)
+
     # --- host state (off the UI thread) -------------------------------------
 
     def refresh_state(self) -> None:
         self.run_worker(self._load_state, thread=True, group='state', exclusive=True, exit_on_error=False)
 
     def _load_state(self) -> None:
+        session = self.session
+        client = session.client
         try:
-            state = self.session.client.state() or {}
+            state = client.state() or {}
         except Exception:  # HostLost or anything else: best effort, the mode line keeps what it had.
             return
-        self.call_from_thread(self._apply_state, state)
+        extra = {}
+        try:
+            skills = client.skills() or {}
+            extra['skills'] = [str(s.get('name') or '?') if isinstance(s, dict) else str(s)
+                               for s in skills.get('active') or []]
+        except Exception:
+            pass
+        cid = commands.current_conversation(session)
+        extra['title'] = ''
+        if cid is not None:
+            try:
+                for conv in client.conversations(session.folder) or []:
+                    if isinstance(conv, dict) and conv.get('id') == cid:
+                        extra['title'] = str(conv.get('titulo') or conv.get('title') or '')
+                        break
+            except Exception:
+                pass
+            extra['title'] = extra['title'] or f'Conversation {cid}'
+        self.call_from_thread(self._apply_state, state, extra)
 
-    def _apply_state(self, state: dict) -> None:
+    def _apply_state(self, state: dict, extra: dict | None = None) -> None:
+        extra = extra or {}
         self.model_name = commands.model_label(state.get('model'))
         self.backend_name = backend_label(state)
         if isinstance(state.get('context'), int) and state['context'] > 0:
             self.context_max = state['context']
+            self.cmd_state.setdefault('ctx_max', self.context_max)
             if self.chat is not None and self.chat.is_mounted and self.chat.statusbar.maximum is None:
                 self.chat.statusbar.set_context(maximum=self.context_max)
+        if 'skills' in extra:
+            self.active_skills = extra['skills']
+            self.cmd_state['skills'] = extra['skills']
+        if 'title' in extra:
+            self.conversation_title = extra['title']
+        self.refresh_side()
 
-    # --- turns ---------------------------------------------------------------
+    def _load_branch(self) -> None:
+        branch = git_branch(str(self.session.folder))
+        if branch:
+            self.call_from_thread(self._set_branch, branch)
+
+    def _set_branch(self, branch: str) -> None:
+        self.branch = branch
+        self.refresh_side()
+
+    # --- side panel ------------------------------------------------------------
+
+    def side_info(self) -> dict:
+        from App.verna_cli import VERSION
+        session = self.session
+        steps = []
+        if self.chat is not None and self.chat.is_mounted:
+            plans = list(self.chat.transcript.query(PlanChecklist))
+            steps = plans[-1].steps if plans else []
+        folder = side.short_folder(str(session.folder)) + (f':{self.branch}' if self.branch else '')
+        return {
+            'title': self.conversation_title or 'New conversation',
+            'context': side.context_lines(self.cmd_state.get('ctx_used'),
+                                          self.cmd_state.get('ctx_max') or self.context_max),
+            'model': [self.model_name or '…', self.backend_name] if self.backend_name else [self.model_name or '…'],
+            'effort': getattr(session, 'effort', None) or 'default',
+            'permission': getattr(session, 'permission', None) or 'ask',
+            'engine': commands.owner_label(session.connection),
+            'skills': list(self.active_skills) or ['none'],
+            'plan': side.plan_lines(steps),
+            'changes': '—',
+            'folder': [folder, f'verna {VERSION}'],
+        }
+
+    def refresh_side(self) -> None:
+        chat = self.chat
+        if chat is None or not chat.is_mounted:
+            return
+        try:
+            chat.side.show(self.side_info())
+        except Exception:  # The panel must never break the chat.
+            pass
+
+    def side_visible(self) -> bool:
+        if self.side_pref is not None:
+            return self.side_pref
+        return self.size.width >= side.SIDE_MIN_WIDTH
+
+    def action_toggle_side(self) -> None:
+        self.side_pref = not self.side_visible()
+        if self.chat is not None and self.chat.is_mounted:
+            self.chat.update_side()
+            self.refresh_side()
+
+    # --- input: messages, slash commands, !shell ----------------------------------
 
     async def on_prompt_input_submitted(self, message) -> None:
         message.input.clear()
-        await self.submit(message.text)
+        await self.handle_line(message.text)
+
+    def run_command_line(self, line: str) -> None:
+        """Run ``line`` as if typed (the palette and key bindings)."""
+        self.call_later(self.handle_line, line)
+
+    def prefill(self, text: str) -> None:
+        """Put ``text`` in the prompt to finish typing (e.g. '/rename ')."""
+        prompt = next(iter(self.screen.query('#prompt')), None)
+        if prompt is not None:
+            prompt.load_text(text)
+            prompt.move_cursor(prompt.document.end)
+            prompt.focus()
+
+    async def handle_line(self, text: str) -> None:
+        if not str(text or '').strip():
+            return
+        if text.startswith('!'):
+            await self.run_shell_line(text[1:].strip())
+            return
+        name, arg = split_command(text)
+        if name is None or name in commands.PASSTHROUGH:
+            await self.submit(text)  # /skill and /skills go to Verna unchanged.
+            return
+        if name in TUI_COMMANDS:
+            self.tui_command(name, arg)
+        elif name == 'deep':
+            self.action_toggle_deep()
+        elif name == 'resume' and not arg:
+            self.action_sessions()
+        elif name == 'effort' and not arg:
+            self.run_worker(self._effort_picker, thread=True, group='command', exit_on_error=False)
+        elif name == 'permissions' and not arg:
+            self.run_worker(self._permission_picker, thread=True, group='command', exit_on_error=False)
+        else:
+            self.run_worker(lambda: self._command(name, text), thread=True, group='command', exit_on_error=False)
+
+    def tui_command(self, name: str, arg: str) -> None:
+        if name == 'theme':
+            if not arg:
+                self.action_theme()
+            elif theme_name(arg):
+                self.set_theme(theme_name(arg))
+            else:
+                self.notify(f"Unknown theme {arg}. Choose: dark, light, contrast.", severity='warning')
+        elif name == 'copy':
+            self.action_copy()
+        elif name == 'export':
+            self.action_export()
+        elif name == 'sessions':
+            self.action_sessions()
+        elif name == 'files':
+            self.action_files()
+        elif name == 'side':
+            self.action_toggle_side()
+        elif name == 'keys':
+            self.action_help()
+
+    # Command workers (threads): host calls happen here, never on the UI thread.
+
+    def _command(self, name: str, line: str) -> None:
+        history = None
+        try:
+            result = commands.dispatch(line, self.ctx)
+            if name == 'resume' and result is not None and result.refresh:
+                history = self._fetch_history()
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
+        except Exception as exc:  # A failing command must not end the app.
+            result = commands.CommandResult(f'The command failed: {type(exc).__name__}: {exc}')
+        self.call_from_thread(self._command_done, name, line, result, history)
+
+    def _effort_picker(self) -> None:
+        try:
+            data = self.session.client.thinking() or {}
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
+        except Exception as exc:
+            self.call_from_thread(self.notify, f'Could not read the effort levels: {exc}', severity='error')
+            return
+        values = [str(o['value']) for o in data.get('options') or [] if isinstance(o, dict) and o.get('value')]
+        if not values:
+            self.call_from_thread(self._command_done, 'effort', '/effort',
+                                  commands.CommandResult('This model does not offer thinking levels.'), None)
+            return
+        current = getattr(self.session, 'effort', None) or data.get('current')
+        index = self.pick('Thinking effort', [('* ' if v == current else '  ') + v for v in values])
+        if index is not None:
+            self._command('effort', f'/effort {values[index]}')
+
+    def _permission_picker(self) -> None:
+        from tools import permissions
+        levels = list(permissions.LEVELS)
+        current = getattr(self.session, 'permission', None)
+        index = self.pick('Permission level for this session',
+                          [('* ' if level == current else '  ') + level for level in levels])
+        if index is not None:
+            self._command('permissions', f'/permissions {levels[index]}')
+
+    def _fetch_history(self, all_pages: bool = False) -> list:
+        """The conversation's messages: the last page, or (``all_pages``) every page."""
+        client = self.session.client
+        cid = commands.current_conversation(self.session)
+        if cid is None:
+            return []
+        if not all_pages:
+            return list((client.history(cid) or {}).get('items') or [])
+        items, offset = [], 0
+        for _ in range(HISTORY_PAGES):
+            page = client.history(cid, offset=offset) or {}
+            got = list(page.get('items') or [])
+            items += got
+            offset += len(got)
+            if not got or offset >= int(page.get('total') or 0):
+                break
+        return items
+
+    def pick(self, title: str, labels) -> int | None:
+        """``ReplContext.pick`` from a worker thread: open a ``PickerModal`` and wait for it.
+        Blocks the worker, never the UI thread. None when cancelled or the app closes."""
+        if self._quitting:
+            return None
+        done = threading.Event()
+        box = [None]
+
+        def answered(value):
+            box[0] = value
+            done.set()
+
+        self.call_from_thread(lambda: self.push_screen(PickerModal(title, list(labels)), callback=answered))
+        while not done.wait(0.1):
+            if self._quitting:
+                return None
+        return box[0]
+
+    async def _command_done(self, name, line, result, history=None) -> None:
+        if result is None:  # Not a command after all: a message.
+            await self.submit(line)
+            return
+        if history is not None:
+            await self.show_conversation(history)
+        if name in ('new', 'clear') and result.refresh:
+            self.conversation_title = ''
+            await self.show_home()
+            if result.output:
+                self.notify(result.output, timeout=3)
+        elif result.output:
+            await self.show_chat()
+            self.chat.transcript.command_output(result.output)
+        if result.refresh:
+            self.refresh_state()
+        self.refresh_side()
+        if result.exit:
+            self.action_quit_app()
+        elif result.send is not None:
+            if self.runner.busy or self._sending:
+                self.notify('Wait for the running turn to finish, then send the task again.', severity='warning')
+            else:
+                await self._send(result.send, mode='auto' if result.autonomous else None)
+
+    def _lost_during_command(self) -> None:
+        try:
+            self.session.lost = True
+        except AttributeError:
+            pass
+        self.notify('The engine went away while the command ran; run it again once reconnected.',
+                    severity='warning')
+        self.start_reconnect()
+
+    # !command
+
+    async def run_shell_line(self, cmd: str) -> None:
+        if not cmd:
+            self.notify('Usage: !<command>', severity='warning')
+            return
+        await self.show_chat()
+        self.run_worker(lambda: self._shell(cmd), thread=True, group='shell', exit_on_error=False)
+
+    def _shell(self, cmd: str) -> None:
+        try:
+            res = commands.run_shell(cmd, self.session.folder)
+        except OSError as exc:
+            self.call_from_thread(self.notify, f'Could not run the command: {exc}', severity='error')
+            return
+        self.call_from_thread(self._shell_done, cmd, res)
+
+    def _shell_done(self, cmd: str, res) -> None:
+        output = res.output.rstrip('\n')
+        if self.chat is not None and self.chat.is_mounted:
+            self.chat.transcript.shell_output(cmd, output, res.code)
+            self.chat.transcript.status(f'(exit {res.code}) The output goes with your next message.')
+        context = f'[Output of !{cmd} (exit {res.code})]\n{output}'
+        if len(context) > SHELL_CONTEXT_LIMIT:
+            context = context[:SHELL_CONTEXT_LIMIT] + '\n[… output truncated]'
+        self.shell_context.append(context)
+
+    # @ file finder
+
+    def on_prompt_input_mention_requested(self, message) -> None:
+        self.open_file_finder(message.input)
+
+    def open_file_finder(self, prompt) -> None:
+        def chosen(path, prompt=prompt):
+            if path and prompt.is_mounted:
+                prompt.insert(path + ' ')
+            if prompt.is_mounted:
+                prompt.focus()
+
+        self.push_screen(FileFinderModal(str(self.session.folder)), callback=chosen)
+
+    def action_files(self) -> None:
+        prompt = next(iter(self.screen.query('#prompt')), None)
+        if prompt is None:
+            return
+        row, column = prompt.cursor_location
+        line = prompt.document.get_line(row)
+        prompt.insert('@' if column == 0 or line[column - 1:column].isspace() else ' @')
+        self.open_file_finder(prompt)
+
+    # --- turns ---------------------------------------------------------------
 
     async def submit(self, text: str) -> None:
         """Send ``text`` as a message (after the running turn and the messages queued before it)."""
         if not str(text or '').strip():
             return
-        if self.runner.busy or self.queued or self._sending:
+        if self.runner.busy or self.queued or self._sending or self._reconnecting:
             self.queue(text)
+            return
+        if getattr(self.session, 'lost', False) and self.connect is not None:
+            self.queue(text)  # Sent once reconnected.
+            self.start_reconnect()
             return
         await self._send(text)
 
@@ -165,7 +622,7 @@ class VernaApp(App):
             self.chat.transcript.status(queued_note(text))
         self._unnoted.clear()
 
-    async def _send(self, text: str, *, from_queue: bool = False) -> bool:
+    async def _send(self, text: str, *, from_queue: bool = False, mode: str | None = None) -> bool:
         """Start a turn for ``text`` now; False when there was nothing to send."""
         body, attachments = commands.parse_mentions(text, str(self.session.folder))
         if not body.strip() and not attachments:
@@ -178,11 +635,19 @@ class VernaApp(App):
         if self.runner.busy:  # Another turn started while the screen switched.
             self.queue(text, first=from_queue)
             return True
+        if self.shell_context:  # !command outputs go with this message (as the inline REPL).
+            body = '\n\n'.join(self.shell_context) + ('\n\n' + body if body else '')
+            self.shell_context.clear()
         self.chat.begin_turn(text)
         self._note_queued()
         deep, self.deep_next = self.deep_next, False
-        self.runner.start(body, attachments=attachments, mode=self.mode, deep=deep)
+        self.runner.start(body, attachments=attachments, mode=mode or self.mode, deep=deep)
         return True
+
+    async def _drain_queue(self) -> None:
+        while self.queued and not self.runner.busy and not self._sending:
+            if await self._send(self.queued.pop(0), from_queue=True):
+                break
 
     async def show_chat(self) -> None:
         if self.chat is None or not self.chat.is_attached:
@@ -190,9 +655,41 @@ class VernaApp(App):
         if self.screen is not self.chat:
             await self.switch_screen(self.chat)
 
+    async def show_home(self) -> None:
+        self.chat = None
+        if not isinstance(self.screen, HomeScreen):
+            await self.switch_screen(HomeScreen(prompt=''))
+
+    async def show_conversation(self, items) -> None:
+        """A fresh chat screen with an opened conversation's saved messages."""
+        self.chat = ChatScreen()
+        await self.switch_screen(self.chat)
+        transcript = self.chat.transcript
+        for item in items or []:
+            role = item.get('role') if isinstance(item, dict) else None
+            content = str(item.get('content') or '').strip() if role else ''
+            if not content:
+                continue
+            if role == 'user':
+                transcript.add_user(content)
+            elif role == 'assistant':
+                transcript.add_answer(content)
+        self.last_answer = next((str(i.get('content') or '') for i in reversed(items or [])
+                                 if isinstance(i, dict) and i.get('role') == 'assistant'), self.last_answer)
+
     def on_turn_event(self, message: TurnEvent) -> None:
+        event = message.event
         if self.chat is not None:
-            self.chat.turn_event(message.event)
+            self.chat.turn_event(event)
+        kind = event.get('kind')
+        data = event.get('data') if isinstance(event.get('data'), dict) else {}
+        if kind == 'text' and data.get('kind') == 'context':
+            for key, name in (('ctx_used', 'used'), ('ctx_max', 'maximum'), ('rate', 'rate')):
+                if data.get(name) is not None:
+                    self.cmd_state[key] = data[name]
+            self.refresh_side()
+        elif kind in ('progress', 'tool', 'model'):
+            self.refresh_side()
 
     # --- approvals and menus ---------------------------------------------------
 
@@ -203,14 +700,14 @@ class VernaApp(App):
         self.show_request(MenuModal(message.data), message.reply)
 
     def show_request(self, modal: RequestModal, reply) -> None:
-        """Open ``modal`` over whatever is on screen (other dialogs and the palette close first);
-        its answer goes to ``reply``."""
+        """Open ``modal`` over whatever is on screen (other dialogs and the palette are
+        dismissed first, with their 'nothing chosen' result); its answer goes to ``reply``."""
         if modal.request_id is not None and modal.request_id in self._expired:
             self._expired.discard(modal.request_id)  # Closed by the host before it got here.
             reply(modal.default)
             return
         while isinstance(self.screen, ModalScreen) and not isinstance(self.screen, RequestModal):
-            self.pop_screen()
+            self.screen.dismiss(None)  # A picker waiting on its result gets None, never hangs.
 
         def answered(answer, modal=modal):
             if self._request is not None and self._request[0] is modal:
@@ -241,21 +738,211 @@ class VernaApp(App):
 
     async def on_turn_finished(self, message: TurnFinished) -> None:
         self.turns_finished += 1
-        self.close_request()  # Cancelled with a dialog open: its answer was already 'no' / None.
-        self._expired.clear()
-        if self.chat is not None:
-            self.chat.turn_finished(message.result)
-        self.runner.finish()  # Only now may the next turn start (see TurnRunner).
+        result = message.result
+        try:
+            self.close_request()  # Cancelled with a dialog open: its answer was already 'no' / None.
+            self._expired.clear()
+            if result.text and result.status in ('completed', 'incomplete'):
+                self.last_answer = result.text
+            if self.chat is not None:
+                self.chat.turn_finished(result)
+        finally:
+            self.runner.finish()  # Only now may the next turn start (see TurnRunner).
         self.refresh_state()
-        while self.queued and not self.runner.busy and not self._sending:
-            if await self._send(self.queued.pop(0), from_queue=True):
-                break
+        if getattr(self.session, 'lost', False) and self.connect is not None:
+            self.start_reconnect()
+            return
+        await self._drain_queue()
+
+    # --- reconnect -------------------------------------------------------------
+
+    def _on_lost(self) -> None:
+        self.post_message(EngineLost())
+
+    def on_engine_lost(self, message: EngineLost) -> None:
+        if self.runner.busy:
+            return  # The turn ends (interrupted) first; on_turn_finished reconnects.
+        self.start_reconnect()
+
+    def start_reconnect(self) -> None:
+        if self._reconnecting or self._quitting:
+            return
+        if self.connect is None:
+            self.notify('Lost the connection to the Verna engine.', severity='error')
+            return
+        self._reconnecting = True
+        self.notify(LOST_TEXT, severity='warning')
+        self.run_worker(self._reconnect, thread=True, group='reconnect', exit_on_error=False)
+
+    def _reconnect(self) -> None:
+        def waiting():
+            self.call_from_thread(self.notify, WAIT_TEXT, severity='warning', timeout=10)
+
+        try:
+            new = shared_reconnect.reconnect(self.session, self.options, connect=self.connect,
+                                             session_factory=self.session_factory, on_wait=waiting)
+        except Exception as exc:
+            self.call_from_thread(self._reconnect_failed, exc)
+            return
+        self.call_from_thread(self._reconnected, new)
+
+    async def _reconnected(self, new) -> None:
+        self.created.append(new)
+        self._hook(new)
+        self.session = new
+        self.runner.session = new
+        self.ctx.session = new
+        self._reconnecting = False
+        self.refresh_state()
+        self.notify(f'Reconnected (engine: {commands.owner_label(new.connection)}).', timeout=4)
+        if self._quitting:
+            return
+        await self._drain_queue()
+
+    def _reconnect_failed(self, exc) -> None:
+        self._reconnecting = False
+        self.notify(f'Could not reconnect: {exc}', severity='error', timeout=8)
+
+    # --- power tools -------------------------------------------------------------
+
+    def action_model(self) -> None:
+        self.run_command_line('/model')
+
+    def action_sessions(self) -> None:
+        self.run_worker(self._load_sessions, thread=True, group='sessions', exit_on_error=False)
+
+    def _load_sessions(self) -> None:
+        session = self.session
+        try:
+            convs = session.client.conversations(session.folder) or []
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
+        except Exception as exc:
+            self.call_from_thread(self.notify, f'Could not list the conversations: {exc}', severity='error')
+            return
+        self.call_from_thread(self._open_sessions, convs, commands.current_conversation(session))
+
+    def _open_sessions(self, convs, current) -> None:
+        def chosen(value):
+            if value == NEW_CONVERSATION:
+                self.run_command_line('/new')
+            elif value is not None:
+                self.run_worker(lambda: self._command('resume', f'/resume {value}'), thread=True,
+                                group='command', exit_on_error=False)
+
+        self.push_screen(SessionsModal(convs, current=current), callback=chosen)
+
+    def action_skills(self) -> None:
+        self.run_worker(self._load_skills, thread=True, group='skills', exit_on_error=False)
+
+    def _load_skills(self) -> None:
+        try:
+            data = self.session.client.skills() or {}
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
+        except Exception as exc:
+            self.call_from_thread(self.notify, f'Could not list the skills: {exc}', severity='error')
+            return
+        catalog = (data.get('catalog') or {}).get('skills') or []
+        active = [str(s.get('name')) if isinstance(s, dict) else str(s) for s in data.get('active') or []]
+        self.call_from_thread(self._open_skills, catalog, active)
+
+    def _open_skills(self, catalog, active) -> None:
+        if not catalog:
+            self.notify('No skills installed.')
+            return
+
+        def chosen(name):
+            if name:
+                turn_on = name not in active
+                self.run_worker(lambda: self._toggle_skill(name, turn_on), thread=True, group='skills',
+                                exit_on_error=False)
+
+        self.push_screen(SkillsModal(catalog, active), callback=chosen)
+
+    def _toggle_skill(self, name: str, active: bool) -> None:
+        try:
+            result = self.session.client.set_skill(name, active) or {}
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
+        except Exception as exc:
+            self.call_from_thread(self.notify, f'Could not change the skill: {exc}', severity='error')
+            return
+        if result.get('ok') is False:
+            self.call_from_thread(self.notify, str(result.get('error') or 'Could not change the skill.'),
+                                  severity='warning')
+            return
+        self.call_from_thread(self.notify, f"Skill {name} {'on' if active else 'off'}.", timeout=3)
+        self.call_from_thread(self.refresh_state)
+
+    def action_theme(self) -> None:
+        names = list(THEMES)
+
+        def chosen(index):
+            if index is not None:
+                self.set_theme(names[index])
+
+        self.push_screen(PickerModal('Theme', [THEME_LABELS[n] for n in names],
+                                     current=names.index(self.theme) if self.theme in names else None),
+                         callback=chosen)
+
+    def set_theme(self, name: str) -> None:
+        self.theme = name
+        save_settings(theme=name)
+        self.notify(f'Theme: {THEME_LABELS.get(name, name)}.', timeout=2)
+
+    def action_toggle_deep(self) -> None:
+        self.deep_next = not self.deep_next
+        self.notify('Deep research is on for the next message.' if self.deep_next else 'Deep research is off.',
+                    timeout=3)
+
+    def action_copy(self) -> None:
+        text = self.last_answer
+        if not text.strip():
+            self.notify('No answer to copy yet.', severity='warning')
+            return
+        self.run_worker(lambda: self._copy(text), thread=True, group='copy', exit_on_error=False)
+
+    def _copy(self, text: str) -> None:
+        import pyperclip
+        try:
+            pyperclip.copy(text)
+        except Exception as exc:
+            self.call_from_thread(self.notify, f'Could not copy: {exc}', severity='error')
+            return
+        self.call_from_thread(self.notify, 'Copied the last answer.', timeout=2)
+
+    def action_export(self) -> None:
+        self.run_worker(self._export, thread=True, group='export', exit_on_error=False)
+
+    def _export(self) -> None:
+        session = self.session
+        cid = commands.current_conversation(session)
+        if cid is None:
+            self.call_from_thread(self.notify, 'Nothing to export yet.', severity='warning')
+            return
+        try:
+            items = self._fetch_history(all_pages=True)
+            name = f"verna-{cid}-{time.strftime('%Y%m%d-%H%M')}.md"
+            path = Path(str(session.folder)) / name
+            path.write_text(export_markdown(self.conversation_title or f'Conversation {cid}', session.folder, items),
+                            encoding='utf-8')
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
+        except Exception as exc:
+            self.call_from_thread(self.notify, f'Could not export: {exc}', severity='error')
+            return
+        self.call_from_thread(self._command_done, 'export', '/export', commands.CommandResult(f'Exported to {path}'))
 
     # --- actions -----------------------------------------------------------
 
     def check_action(self, action: str, parameters) -> bool | None:
-        if action == 'cycle_mode' and isinstance(self.screen, ModalScreen):
-            return False  # Tab moves focus inside dialogs and the command palette.
+        if action in self.MODAL_BLOCKED and isinstance(self.screen, ModalScreen):
+            return False  # Tab moves focus inside dialogs; the others wait until it closes.
         return True
 
     def action_cycle_mode(self) -> None:
@@ -275,7 +962,7 @@ class VernaApp(App):
             screen.answer_default()
             return
         if isinstance(screen, ModalScreen):
-            self.pop_screen()
+            screen.dismiss(None)
             return
         if self.runner.busy:
             if isinstance(screen, ChatScreen):
@@ -294,7 +981,10 @@ class VernaApp(App):
         self.notify('Press Ctrl+C again to quit.', timeout=QUIT_PRESS_SECONDS)
 
     def action_quit_app(self) -> None:
-        if self._request is not None:  # A waiting approval is answered 'no' (menus: cancelled).
+        """Leave. A waiting approval is answered 'no' (menus: cancelled) and a running turn is
+        cancelled; ``run_tui`` / ``verna_cli`` then close the Sessions and connections."""
+        self._quitting = True  # Pickers waiting in command workers return None.
+        if self._request is not None:
             modal, reply = self._request
             self._request = None
             reply(modal.default)

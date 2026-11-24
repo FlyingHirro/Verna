@@ -82,8 +82,9 @@ class Logo(Static):
 class HomeScreen(Screen):
     """Shown until a conversation starts (and after /new)."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, prompt=None, **kwargs):
         super().__init__(**kwargs)
+        self._prompt = prompt  # None: the command line's prompt (`verna "..."`).
         self._tip_index = random.randrange(len(TIPS))
         self._branch = ''
 
@@ -91,7 +92,7 @@ class HomeScreen(Screen):
         with Vertical(id='home'):
             yield Logo(id='logo')
             with Vertical(id='input-panel'):
-                yield PromptInput(self.app.options.prompt or '', id='prompt', placeholder=PLACEHOLDER,
+                yield PromptInput((self.app.options.prompt if self._prompt is None else self._prompt) or '', id='prompt', placeholder=PLACEHOLDER,
                                compact=True, highlight_cursor_line=False, soft_wrap=True)
                 yield Static(id='mode-line')
             yield Static(id='hints')

@@ -624,6 +624,60 @@ class ReplTests(unittest.TestCase):
         self.assertIn('Reconnecting', out)
         self.assertTrue(new_conn.closed)
 
+    def test_repl_uses_shared_reconnect_helper(self):
+        from App.cli import reconnect as shared
+
+        def lose(session, text, on_event, on_confirm, on_menu):
+            session.lost = True
+            return TurnResult('', 'interrupted')
+
+        first = FakeSession(self.dir.name, script=lose)
+        second = FakeSession(self.dir.name)
+        first.permission, first.effort = 'full_access', 'high'
+        calls = []
+        real = shared.reconnect
+
+        def spy(old, options, **kw):
+            calls.append((old, sorted(kw)))
+            return real(old, options, **kw)
+
+        with mock.patch.object(shared, 'reconnect', spy):
+            code, out = self.run_repl(first, 'a\rb\r/exit\r', connect=lambda folder: FakeConnection('cli'),
+                                      session_factory=lambda conn, folder, options: second)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(calls, [(first, ['connect', 'on_wait', 'session_factory'])])
+        self.assertEqual([t[0] for t in second.turns], ['b'])
+        self.assertEqual((second.permission, second.effort), ('full_access', 'high'))
+
+    def test_shared_reconnect_helper_passes_on_wait_and_closes_on_failure(self):
+        from App.cli.reconnect import reconnect
+        old = FakeSession(self.dir.name)
+        old.permission, old.effort = 'read_only', 'low'
+        waited, conns = [], []
+
+        def connect(folder, on_wait=None):
+            on_wait()
+            conns.append(FakeConnection('cli'))
+            return conns[-1]
+
+        new = FakeSession(self.dir.name)
+        got = reconnect(old, Options(prompt='x', continue_latest=True), connect=connect,
+                        session_factory=lambda c, f, o: (waited.append(o), new)[1],
+                        on_wait=lambda: waited.append('wait'))
+        self.assertIs(got, new)
+        self.assertTrue(old.closed)
+        self.assertEqual(waited[0], 'wait')
+        self.assertEqual((waited[1].resume, waited[1].prompt, waited[1].continue_latest), ('5', None, False))
+        self.assertEqual((new.permission, new.effort), ('read_only', 'low'))
+
+        def broken(c, f, o):
+            raise KeyError('client_id')
+
+        with self.assertRaises(KeyError):
+            reconnect(FakeSession(self.dir.name), Options(), connect=lambda folder: conns.append(
+                FakeConnection('cli')) or conns[-1], session_factory=broken)
+        self.assertTrue(conns[-1].closed)  # Never leak the new connection.
+
     def test_owner_exit_asks_when_other_terminals_attached(self):
         s = FakeSession(self.dir.name, FakeConnection('cli', owned=(object(), FakeHost(3))))
         code, out = self.run_repl(s, '/exit\rn\rhello\r/exit\ry\r')

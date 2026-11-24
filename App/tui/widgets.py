@@ -115,7 +115,29 @@ class PromptInput(TextArea):
         def control(self) -> 'PromptInput':
             return self.input
 
+    class MentionRequested(Message):
+        """``@`` was typed at the start of a word: the app opens the file finder."""
+
+        def __init__(self, input: 'PromptInput'):
+            super().__init__()
+            self.input = input
+
+        @property
+        def control(self) -> 'PromptInput':
+            return self.input
+
+    def _at_word_start(self) -> bool:
+        row, column = self.cursor_location
+        if column == 0:
+            return True
+        line = self.document.get_line(row)
+        return column <= len(line) and line[column - 1].isspace()
+
     async def _on_key(self, event: events.Key) -> None:
+        if event.character == '@' and not self.read_only and self._at_word_start():
+            await super()._on_key(event)  # The @ stays; the finder adds the path after it.
+            self.post_message(self.MentionRequested(self))
+            return
         if event.key == 'enter':
             event.stop()
             event.prevent_default()
@@ -175,6 +197,17 @@ class StatusNote(Block):
     def content(self, colours):
         colour = {'warning': colours['warning'], 'error': colours['error']}.get(self.tone, colours['verna-muted'])
         return Text(self.text, style=colour if self.tone != 'muted' else f'italic {colour}')
+
+
+class CommandOutput(Block):
+    """What a slash command printed (``/status``, ``/model``…), as a quiet block."""
+
+    def __init__(self, text: str, **kwargs):
+        super().__init__(**kwargs)
+        self.text = str(text or '').rstrip()
+
+    def content(self, colours):
+        return Text(self.text, style=colours['foreground'])
 
 
 class AnswerBlock(Markdown):
@@ -527,6 +560,27 @@ class Transcript(VerticalScroll):
     def status(self, text: str, tone: str = 'muted') -> StatusNote:
         self._close_answer()
         return self._add(StatusNote(text, tone))
+
+    def command_output(self, text: str) -> CommandOutput:
+        self._close_answer()
+        self.anchor()
+        return self._add(CommandOutput(text))
+
+    def shell_output(self, command: str, output: str, code: int) -> ToolBlock:
+        """A ``!command`` and its output as a bordered block (Ctrl+O / click expands it)."""
+        self._close_answer()
+        self.anchor()
+        block = self._add(ToolBlock('output', f'$ {command}', output or '(no output)', ok=code == 0))
+        self.last_tool = None
+        return block
+
+    def add_answer(self, text: str) -> None:
+        """A saved answer (an opened conversation): the whole Markdown at once."""
+        if not str(text or '').strip():
+            return
+        self.end_turn()
+        self.answer_delta(str(text))
+        self._close_answer()
 
     def end_turn(self) -> None:
         """Flush streamed text and settle live blocks (spinners, running tools)."""

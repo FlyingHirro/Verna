@@ -268,3 +268,69 @@ ConfirmModal, MenuModal, HelpModal {
     width: 100%;
     height: auto;
 }
+
+/* --- chat body and side panel ------------------------------------------ */
+
+#chat-body {
+    height: 1fr;
+    width: 100%;
+}
+
+#chat-main {
+    width: 1fr;
+    height: 100%;
+}
+
+#side {
+    width: 34;
+    height: 100%;
+    background: $surface;
+    padding: 1 2;
+    margin: 1 2 0 0;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: $surface;
+    scrollbar-color: $panel-lighten-2;
+}
+
+.side-section {
+    width: 100%;
+    height: auto;
+    margin-bottom: 1;
+}
+
+CommandOutput {
+    padding: 0 0 0 2;
+    margin: 0 0 1 0;
+    border-left: outer $panel-lighten-2;
+}
+
+/* --- pickers: models, effort, sessions, skills, files, themes ------------- */
+
+PickerModal, SessionsModal, SkillsModal, FileFinderModal {
+    align: center middle;
+    background: $background 70%;
+}
+
+.picker-card {
+    max-width: 80;
+}
+
+#picker-search {
+    width: 100%;
+    margin-bottom: 1;
+    background: $panel;
+    border: none;
+    padding: 0 1;
+}
+
+#picker-options {
+    height: auto;
+    max-height: 18;
+    border: none;
+    background: $surface;
+    padding: 0;
+}
+
+#picker-options:focus {
+    border: none;
+}

@@ -8,7 +8,7 @@ prompt, and the live prompt comes back with the draft the user had typed.
 """
 import concurrent.futures
 import contextlib
-import dataclasses
+import functools
 import hashlib
 import os
 import re
@@ -26,6 +26,7 @@ from prompt_toolkit.output import create_output
 from prompt_toolkit.patch_stdout import StdoutProxy
 
 from App.cli import approvals, bootstrap, commands, keys
+from App.cli import reconnect as shared_reconnect
 from App.cli.client import HostLost
 from App.cli.render import Renderer, parse_args, tool_ok, tool_summary
 from App.cli.session_types import TurnResult
@@ -714,34 +715,26 @@ class Repl:
     def reconnect(self):
         old = self.session
         self.say('Lost the connection to the Verna engine. Reconnecting…', 'yellow')
-        cid = commands.current_conversation(old)
-        try:
-            old.close()  # Stops its event reader; the caller still closes the connection it gave us.
-        except Exception:
-            pass
         for conn in self.created_connections:
             try:
                 conn.close()
             except Exception:
                 pass
         self.created_connections.clear()
+        @functools.wraps(self.connect)  # Same signature, so on_wait is passed only where supported.
+        def connect(*args, **kwargs):
+            connection = self.connect(*args, **kwargs)
+            self.created_connections.append(connection)  # Closed when the REPL ends.
+            return connection
+
         try:
-            if self.connect is bootstrap.connect:
-                connection = self.connect(old.folder, on_wait=lambda: self.say(
-                    'The engine is shutting down; waiting to take over…', 'yellow'))
-            else:
-                connection = self.connect(old.folder)
-            self.created_connections.append(connection)
-            options = dataclasses.replace(self.options, prompt=None, print_mode=False, continue_latest=False,
-                                          resume=str(cid) if cid is not None else None, model=None,
-                                          autonomous=False, effort=old.effort, permission=old.permission)
-            new = self.session_factory(connection, old.folder, options)
+            new = shared_reconnect.reconnect(
+                old, self.options, connect=connect, session_factory=self.session_factory,
+                on_wait=lambda: self.say('The engine is shutting down; waiting to take over…', 'yellow'))
         except Exception as exc:  # Any failure here is reported; the REPL then ends with code 1.
             self.say(f'Could not reconnect: {exc}', 'red')
             return False
         self.created_sessions.append(new)
-        _set(new, 'permission', old.permission)
-        _set(new, 'effort', old.effort)
         self._hook(new)
         self.session = new
         self.ctx.session = new

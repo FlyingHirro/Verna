@@ -16,6 +16,15 @@ def run_tui(session, options, *, stdout=None, connect=None, session_factory=None
     install_shift_enter()  # Before the input thread starts: Shift+Enter = newline on Windows.
     engine_log = sys.stdout if stdout is not None and sys.stdout is not stdout else None
     app = VernaApp(session, options, connect=connect, session_factory=session_factory, engine_log=engine_log)
-    app.run()
+    try:
+        app.run()
+    finally:
+        # Sessions made by reconnecting, and their connections (the caller closes its own).
+        for made in getattr(app, 'created', ()):
+            for close in (getattr(made, 'close', None), getattr(getattr(made, 'connection', None), 'close', None)):
+                try:
+                    close and close()
+                except Exception:
+                    pass
     code = app.return_code
     return code if isinstance(code, int) else 0

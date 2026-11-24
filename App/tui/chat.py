@@ -7,12 +7,13 @@ import time
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Static
 
 from App.cli.render import parse_args, tool_ok, tool_summary
 from App.tui.screens import mode_line
+from App.tui.side import SidePanel
 from App.tui.widgets import (QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, palette,
                              tool_key)
 
@@ -34,11 +35,14 @@ class ChatScreen(Screen):
         self._queued_shown = False
 
     def compose(self) -> ComposeResult:
-        yield Transcript(id='transcript')
-        with Vertical(id='chat-input'):
-            yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
-                              highlight_cursor_line=False, soft_wrap=True)
-            yield Static(id='mode-line')
+        with Horizontal(id='chat-body'):
+            with Vertical(id='chat-main'):
+                yield Transcript(id='transcript')
+                with Vertical(id='chat-input'):
+                    yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
+                                      highlight_cursor_line=False, soft_wrap=True)
+                    yield Static(id='mode-line')
+            yield SidePanel(id='side')
         yield StatusBar(id='statusbar')
 
     @property
@@ -49,11 +53,27 @@ class ChatScreen(Screen):
     def statusbar(self) -> StatusBar:
         return self.query_one('#statusbar', StatusBar)
 
+    @property
+    def side(self) -> SidePanel:
+        return self.query_one('#side', SidePanel)
+
+    def update_side(self) -> None:
+        """Show the side panel when the app wants it (wide enough, or Ctrl+B)."""
+        visible = getattr(self.app, 'side_visible', lambda: False)()
+        self.side.display = visible
+
+    def on_resize(self, event) -> None:
+        self.update_side()
+
     def on_mount(self) -> None:
         for name in ('mode', 'model_name', 'backend_name'):
             self.watch(self.app, name, lambda _value: self.show_mode_line(), init=False)
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self.show_mode_line())
         self.show_mode_line()
+        self.update_side()
+        refresh_side = getattr(self.app, 'refresh_side', None)
+        if refresh_side is not None:
+            refresh_side()
         maximum = getattr(self.app, 'context_max', None)
         if maximum:
             self.statusbar.set_context(maximum=maximum)
