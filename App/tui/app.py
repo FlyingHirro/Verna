@@ -225,6 +225,7 @@ class VernaApp(App):
         self.deep_next = False
         self.runner = TurnRunner(self, session)
         self.chat = None
+        self._changes_gen = 0
         self.changes_count = None  # Files changed in this conversation (None: unknown).
         self.queued = []
         self.created = []         # Sessions made by reconnecting (closed by run_tui).
@@ -265,6 +266,7 @@ class VernaApp(App):
             self.begin_capture_print(self)
         self.push_screen(HomeScreen())
         self.refresh_state()
+        self.refresh_changes()
         self.run_worker(self._load_branch, thread=True, group='branch', exit_on_error=False)
         self.theme_changed_signal.subscribe(self, lambda _theme: self.refresh_side())
         if (self.options.prompt or '').strip():  # `verna "fix the tests"`: send it once, now.
@@ -595,7 +597,10 @@ class VernaApp(App):
             await self.show_chat()
             self.chat.transcript.command_output(result.output)
         if result.refresh:
+            if name in ('new', 'clear', 'resume'):
+                self.changes_count = None  # Another conversation: recount below.
             self.refresh_state()
+            self.refresh_changes()
         self.refresh_side()
         if result.exit:
             self.action_quit_app()
@@ -907,6 +912,7 @@ class VernaApp(App):
         self.ctx.session = new
         self._reconnecting = False
         self.refresh_state()
+        self.refresh_changes()
         self.notify(f'Reconnected (engine: {commands.owner_label(new.connection)}).', timeout=4)
         if self._quitting:
             return
@@ -1012,17 +1018,24 @@ class VernaApp(App):
 
     def refresh_changes(self) -> None:
         """Recount the files changed in this conversation (side panel), off the UI thread."""
-        self.run_worker(self._count_changes, thread=True, group='changes-count', exclusive=True,
-                        exit_on_error=False)
+        self._changes_gen += 1
+        generation = self._changes_gen
+        self.run_worker(lambda: self._count_changes(generation), thread=True, group='changes-count',
+                        exclusive=True, exit_on_error=False)
 
-    def _count_changes(self) -> None:
+    def _count_changes(self, generation: int) -> None:
         try:
             count = count_files(self.session.client.changes())
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
         except Exception:  # Best effort: the panel keeps what it had.
             return
-        self.call_from_thread(self._set_changes_count, count)
+        self.call_from_thread(self._set_changes_count, count, generation)
 
-    def _set_changes_count(self, count: int) -> None:
+    def _set_changes_count(self, count: int, generation: int | None = None) -> None:
+        if generation is not None and generation != self._changes_gen:
+            return  # A newer count was requested (or fresher data arrived).
         self.changes_count = count
         self.refresh_side()
 
@@ -1044,6 +1057,7 @@ class VernaApp(App):
         self.call_from_thread(self._open_changes, data, undo)
 
     def _open_changes(self, data: dict, undo: bool) -> None:
+        self._changes_gen += 1
         self._set_changes_count(count_files(data))
         if not changed_tasks(data):
             self.notify('Nothing to undo.' if undo else 'No files changed in this conversation.', timeout=3)

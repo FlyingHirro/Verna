@@ -93,8 +93,6 @@ class ChangesTests(unittest.IsolatedAsyncioTestCase):
             styles = {text.plain[s.start:s.end].strip(): str(s.style) for s in text.spans}
             self.assertEqual(styles['+new line'], colours['success'])
             self.assertEqual(styles['-old line'], colours['error'])
-            with tempfile.TemporaryDirectory() as shots:
-                app.save_screenshot('changes.svg', path=shots)
             await pilot.press('escape', 'escape', 'escape')
             await pilot.pause()
             self.assertFalse(isinstance(app.screen, ChangesModal))
@@ -119,6 +117,54 @@ class ChangesTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('a.py', modal.results_plain)
             self.assertIn('c.py', modal.results_plain)
             self.assertNotIn('b.bin', modal.results_plain)
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: not isinstance(app.screen, UndoModal))
+
+    async def test_escape_while_restoring_waits_for_results(self):
+        import threading
+        from App.tui.changes import UndoModal
+        session = self.session()
+        gate = threading.Event()
+        fast = session.client.undo
+
+        def slow(task_id, paths):
+            gate.wait(5)
+            return fast(task_id, paths)
+
+        session.client.undo = slow
+        app = self.app(session)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            await self.type_line(pilot, '/undo')
+            await self.wait_for(pilot, lambda: isinstance(app.screen, UndoModal))
+            modal = app.screen
+            await pilot.press('r')
+            await self.wait_for(pilot, lambda: modal.busy)
+            await pilot.press('escape')
+            await pilot.pause()
+            self.assertIs(app.screen, modal)
+            self.assertIn('Restoring', modal.results_plain)
+            gate.set()
+            await self.wait_for(pilot, lambda: modal.results is not None)
+            self.assertIn('a.py', modal.results_plain)
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: not isinstance(app.screen, UndoModal))
+
+    async def test_undo_modal_switches_task_with_arrows(self):
+        from App.tui.changes import UndoModal
+        session = self.session()
+        app = self.app(session)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            await self.type_line(pilot, '/undo')
+            await self.wait_for(pilot, lambda: isinstance(app.screen, UndoModal))
+            modal = app.screen
+            await pilot.press('left')
+            await pilot.pause()
+            self.assertEqual(modal.selected_paths, ['old.txt'])
+            await pilot.press('r')
+            await self.wait_for(pilot, lambda: modal.results is not None)
+            self.assertEqual(session.client.undo_calls, [('t1', ['old.txt'])])
             await pilot.press('escape')
             await self.wait_for(pilot, lambda: not isinstance(app.screen, UndoModal))
 

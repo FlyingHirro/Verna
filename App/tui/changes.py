@@ -47,8 +47,11 @@ def diff_text(diff, colours) -> Text:
         return Text(NO_PREVIEW, style=colours['verna-muted'])
     text = Text()
     lines = str(diff).splitlines()
+    in_hunk = False
     for n, line in enumerate(lines):
-        if line.startswith(('+++', '---')):
+        if line.startswith('@@'):
+            in_hunk = True
+        if not in_hunk and line.startswith(('+++ ', '--- ')):
             style = f"bold {colours['foreground']}"
         elif line.startswith('+'):
             style = colours['success']
@@ -239,6 +242,9 @@ class UndoModal(ModalScreen):
             return
         self.busy = True
         self.error = ''
+        colours = palette(self.app)
+        self.query_one('#undo-scroll').display = True
+        self.query_one('#undo-results', Static).update(Text('Restoring…', style=colours['verna-muted']))
         self.run_worker(lambda: self._restore(str(task.get('task_id')), paths), thread=True, group='undo',
                         exit_on_error=False)
 
@@ -288,4 +294,6 @@ class UndoModal(ModalScreen):
         return self.query_one('#undo-results', Static).render().plain
 
     def action_cancel(self) -> None:
+        if self.busy:
+            return  # The restore is running; its results are shown when it ends.
         self.dismiss(self.results)
