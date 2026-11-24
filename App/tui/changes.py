@@ -3,9 +3,11 @@
 ``HostClient.undo``).
 
 Both are cards over a dimmed backdrop in the picker styling. The undo call is made by the
-caller's ``restore(task_id, paths)`` function and runs in a worker thread here, never on the UI
+caller's ``restore(task_id, paths)`` function and runs on a daemon thread here, never on the UI
 loop.
 """
+import threading
+
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -169,7 +171,7 @@ class ChangesModal(ModalScreen):
 class UndoModal(ModalScreen):
     """Restore files of one task (the last one with changes by default; left / right switch task).
 
-    ``restore(task_id, paths)`` is ``HostClient.undo``; it runs in a worker thread. Dismisses
+    ``restore(task_id, paths)`` is ``HostClient.undo``; it runs on a daemon thread. Dismisses
     with the results list (None when nothing was restored)."""
 
     BINDINGS = [
@@ -245,22 +247,33 @@ class UndoModal(ModalScreen):
         colours = palette(self.app)
         self.query_one('#undo-scroll').display = True
         self.query_one('#undo-results', Static).update(Text('Restoring…', style=colours['verna-muted']))
-        self.run_worker(lambda: self._restore(str(task.get('task_id')), paths), thread=True, group='undo',
-                        exit_on_error=False)
+        # A daemon thread, not a Textual worker: quitting must not wait for a slow restore.
+        threading.Thread(target=self._restore, args=(str(task.get('task_id')), paths), name='verna-tui-undo',
+                         daemon=True).start()
 
     def _restore(self, task_id: str, paths: list) -> None:
         try:
             results = (self.restore(task_id, paths) or {}).get('results') or []
         except HostError as exc:
-            self.app.call_from_thread(self._show_error, str(exc))
+            self._back(self._show_error, str(exc))
             return
         except HostLost:
-            self.app.call_from_thread(self._show_error, 'Lost the connection to the Verna engine.')
+            self._back(self._show_error, 'Lost the connection to the Verna engine.')
             return
         except Exception as exc:
-            self.app.call_from_thread(self._show_error, f'Could not undo: {exc}')
+            self._back(self._show_error, f'Could not undo: {exc}')
             return
-        self.app.call_from_thread(self._show_results, results)
+        self._back(self._show_results, results)
+
+    def _back(self, callback, *args) -> None:
+        """From the restore thread to the UI; nothing once the app has stopped."""
+        app = self.app
+        if not app.is_running:
+            return
+        try:
+            app.call_from_thread(callback, *args)
+        except Exception:
+            pass
 
     def _show_error(self, message: str) -> None:
         colours = palette(self.app)

@@ -3,6 +3,7 @@
 ``turn_event`` turns host events (the wire envelope ``{'seq', 'kind', 'data'}``) into
 transcript blocks, like the inline REPL's ``on_event`` does into printed lines.
 """
+import threading
 import time
 
 from textual.app import ComposeResult

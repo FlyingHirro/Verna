@@ -1,7 +1,8 @@
 """The full-screen Verna app (Textual) on top of an ``App.cli.session.Session``.
 
-Every Session / HostClient call runs off the UI thread (Textual thread workers); results come
-back with ``call_from_thread``. An engine owned by this process prints its diagnostics to
+Every Session / HostClient call runs off the UI thread, on daemon threads (``in_thread``; never
+Textual thread workers, which quitting would wait for); results come back with
+``call_from_thread``. An engine owned by this process prints its diagnostics to
 ``sys.stdout``; while the app runs Textual captures those prints, and ``engine_log`` (the
 CLI's log file) receives them, so they never reach the screen.
 
@@ -240,6 +241,9 @@ class VernaApp(App):
         self._sending = False     # A submit is switching to the chat screen before its turn starts.
         self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
         self._request = None      # (open RequestModal, its reply) while an approval/menu waits.
+        self._state_gen = 0
+        self._host_threads = set()  # Daemon threads making host calls (see in_thread).
+        self._threads_lock = threading.Lock()
         self._expired = set()     # Request ids the host closed before their dialog opened.
         self._last_ctrl_c = 0.0
         self._quitting = False
@@ -285,14 +289,16 @@ class VernaApp(App):
 
     def _say(self, text: str) -> None:
         """``ReplContext.say`` (from a command worker): progress such as 'Loading <model>…'."""
-        self.call_from_thread(self.notify, str(text), timeout=4)
+        self._from_worker(self.notify, str(text), timeout=4)
 
     # --- host state (off the UI thread) -------------------------------------
 
     def refresh_state(self) -> None:
-        self.run_worker(self._load_state, thread=True, group='state', exclusive=True, exit_on_error=False)
+        self._state_gen += 1
+        generation = self._state_gen
+        self.in_thread(lambda: self._load_state(generation), 'state')
 
-    def _load_state(self) -> None:
+    def _load_state(self, generation: int | None = None) -> None:
         session = self.session
         client = session.client
         try:
@@ -317,9 +323,11 @@ class VernaApp(App):
             except Exception:
                 pass
             extra['title'] = extra['title'] or f'Conversation {cid}'
-        self.call_from_thread(self._apply_state, state, extra)
+        self._from_worker(self._apply_state, state, extra, generation)
 
-    def _apply_state(self, state: dict, extra: dict | None = None) -> None:
+    def _apply_state(self, state: dict, extra: dict | None = None, generation: int | None = None) -> None:
+        if generation is not None and generation != self._state_gen:
+            return  # A newer read was asked for: it wins.
         extra = extra or {}
         self.model_name = commands.model_label(state.get('model'))
         self.backend_name = backend_label(state)
@@ -338,7 +346,7 @@ class VernaApp(App):
     def _load_branch(self) -> None:
         branch = git_branch(str(self.session.folder))
         if branch:
-            self.call_from_thread(self._set_branch, branch)
+            self._from_worker(self._set_branch, branch)
 
     def _set_branch(self, branch: str) -> None:
         self.branch = branch
@@ -452,7 +460,31 @@ class VernaApp(App):
             finally:
                 self._from_worker(self._end_work)
 
-        self.run_worker(run, thread=True, group='command', exit_on_error=False)
+        self.in_thread(run, 'command')
+
+    def in_thread(self, fn, name: str = 'host') -> threading.Thread:
+        """Run ``fn`` (host calls, which can block for minutes) on a daemon thread, as the
+        TurnRunner does. Never a Textual thread worker: ``App.run`` waits for those when it
+        exits, so a slow /model or reconnect would hold up quitting."""
+        def run():
+            try:
+                fn()
+            except Exception:  # A failing background call must not end the app.
+                pass
+            finally:
+                with self._threads_lock:
+                    self._host_threads.discard(thread)
+
+        thread = threading.Thread(target=run, name=f'verna-tui-{name}', daemon=True)
+        with self._threads_lock:
+            self._host_threads.add(thread)
+        thread.start()
+        return thread
+
+    def background_busy(self) -> bool:
+        """Some call started by ``in_thread`` is still running (tests wait on this)."""
+        with self._threads_lock:
+            return bool(self._host_threads)
 
     def _from_worker(self, callback, *args, **kwargs):
         """``call_from_thread`` that is a no-op once the app has stopped."""
@@ -502,24 +534,24 @@ class VernaApp(App):
             if name == 'resume' and result is not None and result.refresh:
                 history = self._fetch_history()
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
             return
         except Exception as exc:  # A failing command must not end the app.
             result = commands.CommandResult(f'The command failed: {type(exc).__name__}: {exc}')
-        self.call_from_thread(self._command_done, name, line, result, history)
+        self._from_worker(self._command_done, name, line, result, history)
 
     def _effort_picker(self) -> None:
         try:
             data = self.session.client.thinking() or {}
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
             return
         except Exception as exc:
-            self.call_from_thread(self.notify, f'Could not read the effort levels: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not read the effort levels: {exc}', severity='error')
             return
         values = [str(o['value']) for o in data.get('options') or [] if isinstance(o, dict) and o.get('value')]
         if not values:
-            self.call_from_thread(self._command_done, 'effort', '/effort',
+            self._from_worker(self._command_done, 'effort', '/effort',
                                   commands.CommandResult('This model does not offer thinking levels.'), None)
             return
         current = getattr(self.session, 'effort', None) or data.get('current')
@@ -632,9 +664,9 @@ class VernaApp(App):
         try:
             res = commands.run_shell(cmd, self.session.folder)
         except OSError as exc:
-            self.call_from_thread(self.notify, f'Could not run the command: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not run the command: {exc}', severity='error')
             return
-        self.call_from_thread(self._shell_done, cmd, res)
+        self._from_worker(self._shell_done, cmd, res)
 
     def _shell_done(self, cmd: str, res) -> None:
         output = res.output.rstrip('\n')
@@ -875,7 +907,7 @@ class VernaApp(App):
             return
         self._reconnecting = True
         self.notify(LOST_TEXT, severity='warning')
-        self.run_worker(self._reconnect, thread=True, group='reconnect', exit_on_error=False)
+        self.in_thread(self._reconnect, 'reconnect')
 
     def _reconnect(self) -> None:
         def waiting():
@@ -890,7 +922,7 @@ class VernaApp(App):
         if self._quitting or not self.is_running:
             self._discard(new)  # Quit while reconnecting: nobody else will close it.
             return
-        self.call_from_thread(self._reconnected, new)
+        self._from_worker(self._reconnected, new)
 
     @staticmethod
     def _discard(session) -> None:
@@ -934,7 +966,7 @@ class VernaApp(App):
         if self.list_modal_open():
             return
         self._inflight += 1  # Ends when the modal is answered (and what it started is done).
-        self.run_worker(self._load_sessions, thread=True, group='sessions', exit_on_error=False)
+        self.in_thread(self._load_sessions, 'sessions')
 
     def _load_sessions(self) -> None:
         session = self.session
@@ -967,7 +999,7 @@ class VernaApp(App):
         if self.list_modal_open():
             return
         self._inflight += 1
-        self.run_worker(self._load_skills, thread=True, group='skills', exit_on_error=False)
+        self.in_thread(self._load_skills, 'skills')
 
     def _load_skills(self) -> None:
         try:
@@ -1005,14 +1037,14 @@ class VernaApp(App):
             self.call_from_thread(self._lost_during_command)
             return
         except Exception as exc:
-            self.call_from_thread(self.notify, f'Could not change the skill: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not change the skill: {exc}', severity='error')
             return
         if result.get('ok') is False:
-            self.call_from_thread(self.notify, str(result.get('error') or 'Could not change the skill.'),
+            self._from_worker(self.notify, str(result.get('error') or 'Could not change the skill.'),
                                   severity='warning')
             return
-        self.call_from_thread(self.notify, f"Skill {name} {'on' if active else 'off'}.", timeout=3)
-        self.call_from_thread(self.refresh_state)
+        self._from_worker(self.notify, f"Skill {name} {'on' if active else 'off'}.", timeout=3)
+        self._from_worker(self.refresh_state)
 
     # --- changes and undo ----------------------------------------------------------
 
@@ -1020,18 +1052,17 @@ class VernaApp(App):
         """Recount the files changed in this conversation (side panel), off the UI thread."""
         self._changes_gen += 1
         generation = self._changes_gen
-        self.run_worker(lambda: self._count_changes(generation), thread=True, group='changes-count',
-                        exclusive=True, exit_on_error=False)
+        self.in_thread(lambda: self._count_changes(generation), 'changes-count')
 
     def _count_changes(self, generation: int) -> None:
         try:
             count = count_files(self.session.client.changes(diffs=False))
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
             return
         except Exception:  # Best effort: the panel keeps what it had.
             return
-        self.call_from_thread(self._set_changes_count, count, generation)
+        self._from_worker(self._set_changes_count, count, generation)
 
     def _set_changes_count(self, count: int, generation: int | None = None) -> None:
         if generation is not None and generation != self._changes_gen:
@@ -1040,7 +1071,7 @@ class VernaApp(App):
         self.refresh_side()
 
     def action_changes(self) -> None:
-        self.run_worker(lambda: self._load_changes(False), thread=True, group='changes', exit_on_error=False)
+        self.in_thread(lambda: self._load_changes(False), 'changes')
 
     def action_undo(self) -> None:
         self.run_worker(lambda: self._load_changes(True), thread=True, group='changes', exit_on_error=False)
@@ -1049,12 +1080,12 @@ class VernaApp(App):
         try:
             data = self.session.client.changes() or {}
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
             return
         except Exception as exc:
             self.call_from_thread(self.notify, f'Could not list the changes: {exc}', severity='error')
             return
-        self.call_from_thread(self._open_changes, data, undo)
+        self._from_worker(self._open_changes, data, undo)
 
     def _open_changes(self, data: dict, undo: bool) -> None:
         self._changes_gen += 1
@@ -1095,25 +1126,25 @@ class VernaApp(App):
         if not text.strip():
             self.notify('No answer to copy yet.', severity='warning')
             return
-        self.run_worker(lambda: self._copy(text), thread=True, group='copy', exit_on_error=False)
+        self.in_thread(lambda: self._copy(text), 'copy')
 
     def _copy(self, text: str) -> None:
         import pyperclip
         try:
             pyperclip.copy(text)
         except Exception as exc:
-            self.call_from_thread(self.notify, f'Could not copy: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not copy: {exc}', severity='error')
             return
-        self.call_from_thread(self.notify, 'Copied the last answer.', timeout=2)
+        self._from_worker(self.notify, 'Copied the last answer.', timeout=2)
 
     def action_export(self) -> None:
-        self.run_worker(self._export, thread=True, group='export', exit_on_error=False)
+        self.in_thread(self._export, 'export')
 
     def _export(self) -> None:
         session = self.session
         cid = commands.current_conversation(session)
         if cid is None:
-            self.call_from_thread(self.notify, 'Nothing to export yet.', severity='warning')
+            self._from_worker(self.notify, 'Nothing to export yet.', severity='warning')
             return
         try:
             items = self._fetch_history(all_pages=True)
@@ -1122,12 +1153,12 @@ class VernaApp(App):
             path.write_text(export_markdown(self.conversation_title or f'Conversation {cid}', session.folder, items),
                             encoding='utf-8')
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
             return
         except Exception as exc:
-            self.call_from_thread(self.notify, f'Could not export: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not export: {exc}', severity='error')
             return
-        self.call_from_thread(self._command_done, 'export', '/export', commands.CommandResult(f'Exported to {path}'))
+        self._from_worker(self._command_done, 'export', '/export', commands.CommandResult(f'Exported to {path}'))
 
     # --- actions -----------------------------------------------------------
 
