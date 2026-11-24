@@ -13,7 +13,8 @@ from textual.widgets import Static
 
 from App.cli.render import parse_args, tool_ok, tool_summary
 from App.tui.screens import mode_line
-from App.tui.widgets import (QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, palette)
+from App.tui.widgets import (QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, palette,
+                             tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
 MODE_CLASSES = ('-chat', '-auto', '-plan')
@@ -28,7 +29,7 @@ class ChatScreen(Screen):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self._started = {}       # tool name -> (monotonic start, summary)
+        self._started = {}       # tool key -> [(monotonic start, summary), ...] oldest first
         self._answered = False   # Answer text arrived during this turn.
         self._queued_shown = False
 
@@ -99,6 +100,7 @@ class ChatScreen(Screen):
                     self._answered = self._answered or bool(text)
                     transcript.answer_delta(text)
                 elif sub == 'reset':
+                    self._answered = False  # A final result with no new deltas still shows.
                     transcript.answer_reset()
                 elif sub == 'context':
                     self.statusbar.set_context(data.get('used'), data.get('maximum'), data.get('rate'))
@@ -123,23 +125,27 @@ class ChatScreen(Screen):
         transcript = self.transcript
         name = str(data.get('name') or 'tool')
         detail = str(data.get('detail') or '')
+        key = tool_key(data)
         if data.get('done'):
-            started, summary = self._started.pop(name, (None, ''))
+            running = self._started.get(key) or []
+            started, summary = running.pop(0) if running else (None, '')
+            if not running:
+                self._started.pop(key, None)
             duration = time.monotonic() - started if started else None
             failed = data.get('ok') is False or bool(data.get('error'))
             status = data.get('status') or ('error' if failed else 'ok')
             if is_plan_tool(name) and tool_ok(status):
                 return  # The checklist was shown when the plan was sent.
-            transcript.tool_result(name, summary, status, duration, detail)
+            transcript.tool_result(name, summary, status, duration, detail, key=key)
             return
         args = parse_args(detail)
         if is_plan_tool(name) and args is not None and isinstance(args.get('plan'), list):
-            self._started[name] = (time.monotonic(), 'plan')
+            self._started.setdefault(key, []).append((time.monotonic(), 'plan'))
             transcript.plan(args['plan'])
             return
         summary = tool_summary(name, detail)
-        self._started[name] = (time.monotonic(), summary)
-        transcript.tool_start(name, summary, args)
+        self._started.setdefault(key, []).append((time.monotonic(), summary))
+        transcript.tool_start(name, summary, args, key=key)
 
     def task_event(self, data: dict) -> None:
         """The turn's task waits behind another request, or for an approval."""

@@ -1,4 +1,5 @@
 """Chat screen of the full-screen terminal app: turn bridge, streaming transcript, modes."""
+import asyncio
 import itertools
 import json
 import threading
@@ -328,7 +329,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
 
 class TurnRunnerTests(unittest.TestCase):
     def test_cancel_answers_a_pending_confirm_with_no(self):
-        from App.tui.bridge import ConfirmRequest, TurnRunner
+        from App.tui.bridge import ConfirmRequest, TurnFinished, TurnRunner
 
         class App:
             def __init__(self):
@@ -351,9 +352,128 @@ class TurnRunnerTests(unittest.TestCase):
             runner.start('y')  # One turn at a time.
         runner.cancel()
         runner.join(5)
+        self.assertTrue(runner.busy)  # The UI thread ends the turn, once it handled TurnFinished.
+        self.assertTrue(any(isinstance(m, TurnFinished) for m in app.messages))
+        runner.finish()
         self.assertFalse(runner.busy)
         self.assertEqual((session.cancels, session.answers), (1, ['no']))
         self.assertEqual(session.calls[0]['permission'], None)
+
+
+class LateRegisterSession(ScriptSession):
+    """``cancel`` returns False (no turn yet) until ``run_turn`` has registered its turn."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.registered = threading.Event()
+        self.go = threading.Event()
+        self.false_cancels = 0
+
+    def run_turn(self, text, **kwargs):
+        self.go.wait(5)
+        self.registered.set()
+        return super().run_turn(text, **kwargs)
+
+    def cancel(self):
+        if not self.registered.is_set():
+            self.false_cancels += 1
+            return False
+        return super().cancel()
+
+
+class TurnBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    """Review fixes: UI-owned turn boundary, pending cancel, reset/queue/tool pairing."""
+
+    app = ChatScreenTests.app
+    wait_for = ChatScreenTests.wait_for
+    send = ChatScreenTests.send
+    transcript = ChatScreenTests.transcript
+
+    async def test_submit_while_turn_finished_pending_waits_in_order(self):
+        from App.tui.widgets import AnswerBlock, UserMessage
+        session = ScriptSession([delta('ok')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'one')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: session.calls and app.runner.busy)
+            await app.submit('two')  # Queued behind the running turn.
+            session.release.set()
+            app.runner.join(5)  # Turn thread done; its TurnFinished not handled yet (no await).
+            await app.submit('three')
+            self.assertEqual(app.queued, ['two', 'three'])
+            self.assertEqual(len(session.calls), 1)
+            await self.wait_for(pilot, lambda: app.turns_finished == 3)
+            self.assertEqual([c['text'] for c in session.calls], ['one', 'two', 'three'])
+            transcript = self.transcript(app)
+            self.assertEqual([u.text for u in transcript.query(UserMessage)], ['one', 'two', 'three'])
+            self.assertEqual([a.text for a in transcript.query(AnswerBlock)], ['ok', 'ok', 'ok'])
+            self.assertFalse(app.runner.busy)
+            self.assertNotIn('esc interrupt', app.screen.query_one('#statusbar').plain)
+
+    async def test_result_text_shows_after_reset_without_deltas(self):
+        from App.tui.widgets import AnswerBlock
+        session = ScriptSession([delta('draft'), ev('text', kind='reset')],
+                                result=TurnResult('final answer', 'completed'))
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            texts = [a.text for a in self.transcript(app).query(AnswerBlock)]
+            self.assertEqual(texts[-1], 'final answer')
+
+    async def test_esc_before_turn_registered_cancels_once_registered(self):
+        session = LateRegisterSession([delta('x')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'go')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: app.runner.busy)
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: session.false_cancels >= 1)
+            session.go.set()
+            await self.wait_for(pilot, lambda: session.cancels >= 1)
+            self.assertEqual(session.cancels, 1)
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+
+    async def test_message_queued_during_screen_switch_gets_note(self):
+        from App.tui.widgets import StatusNote
+        session = ScriptSession([delta('ok')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await asyncio.gather(app.submit('first'), app.submit('second'))
+            await self.wait_for(pilot, lambda: session.calls and app.runner.busy)
+            notes = [n.plain for n in self.transcript(app).query(StatusNote)]
+            self.assertIn('Queued: second', notes)
+            session.release.set()
+            await self.wait_for(pilot, lambda: app.turns_finished == 2)
+            self.assertEqual([c['text'] for c in session.calls], ['first', 'second'])
+
+    async def test_same_tool_twice_pairs_results_in_order(self):
+        from App.tui.widgets import ToolLine
+        ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}
+        failed = {'result_version': 1, 'ok': False, 'status': 'error', 'data': {},
+                  'error': {'code': 'error', 'message': 'missing'}}
+        session = ScriptSession([
+            tool('read_file', {'path': 'a.py'}),
+            tool('read_file', {'path': 'b.py'}),
+            tool('read_file', ok_result, done=True, status='ok'),
+            tool('read_file', failed, done=True, status='error'),
+        ])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            lines = list(self.transcript(app).query(ToolLine))
+            self.assertEqual(len(lines), 2)
+            self.assertEqual([(l.summary, l.state) for l in lines], [(lines[0].summary, 'ok'),
+                                                                     (lines[1].summary, 'error')])
+            self.assertIn('a.py', lines[0].summary)
+            self.assertIn('b.py', lines[1].summary)
 
 
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)

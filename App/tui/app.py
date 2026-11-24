@@ -38,6 +38,10 @@ VERNA_DARK = Theme(
 )
 
 
+def queued_note(text: str) -> str:
+    return 'Queued: ' + ' '.join(str(text).split())[:80]
+
+
 def backend_label(state: dict) -> str:
     return 'Strata' if state.get('backend') == 'strata' else 'llama.cpp'
 
@@ -73,6 +77,8 @@ class VernaApp(App):
         self.runner = TurnRunner(self, session)
         self.chat = None
         self.queued = []
+        self._sending = False     # A submit is switching to the chat screen before its turn starts.
+        self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
         self.turns_finished = 0
         self.context_max = None
         self.set_reactive(VernaApp.mode, 'auto' if getattr(options, 'autonomous', False) else 'chat')
@@ -126,24 +132,47 @@ class VernaApp(App):
         await self.submit(message.text)
 
     async def submit(self, text: str) -> None:
-        """Send ``text`` as a message (after the running turn, if there is one)."""
+        """Send ``text`` as a message (after the running turn and the messages queued before it)."""
         if not str(text or '').strip():
             return
-        if self.runner.busy:
-            self.queued.append(text)
-            if self.chat is not None:
-                self.chat.transcript.status('Queued: ' + ' '.join(text.split())[:80])
+        if self.runner.busy or self.queued or self._sending:
+            self.queue(text)
             return
+        await self._send(text)
+
+    def queue(self, text: str, *, first: bool = False) -> None:
+        if first:
+            self.queued.insert(0, text)
+        else:
+            self.queued.append(text)
+        self._unnoted.append(text)  # Queued on the way to the chat screen: noted once it is up.
+        self._note_queued()
+
+    def _note_queued(self) -> None:
+        if self.chat is None or not self.chat.is_mounted or not self.chat.is_attached:
+            return
+        for text in self._unnoted:
+            self.chat.transcript.status(queued_note(text))
+        self._unnoted.clear()
+
+    async def _send(self, text: str, *, from_queue: bool = False) -> bool:
+        """Start a turn for ``text`` now; False when there was nothing to send."""
         body, attachments = commands.parse_mentions(text, str(self.session.folder))
         if not body.strip() and not attachments:
-            return
-        await self.show_chat()
-        if self.runner.busy:  # Another submit started a turn while the screen switched.
-            self.queued.append(text)
-            return
+            return False
+        self._sending = True
+        try:
+            await self.show_chat()
+        finally:
+            self._sending = False
+        if self.runner.busy:  # Another turn started while the screen switched.
+            self.queue(text, first=from_queue)
+            return True
         self.chat.begin_turn(text)
+        self._note_queued()
         deep, self.deep_next = self.deep_next, False
         self.runner.start(body, attachments=attachments, mode=self.mode, deep=deep)
+        return True
 
     async def show_chat(self) -> None:
         if self.chat is None or not self.chat.is_attached:
@@ -171,9 +200,11 @@ class VernaApp(App):
         self.turns_finished += 1
         if self.chat is not None:
             self.chat.turn_finished(message.result)
+        self.runner.finish()  # Only now may the next turn start (see TurnRunner).
         self.refresh_state()
-        if self.queued and not self.runner.busy:
-            await self.submit(self.queued.pop(0))
+        while self.queued and not self.runner.busy and not self._sending:
+            if await self._send(self.queued.pop(0), from_queue=True):
+                break
 
     # --- actions -----------------------------------------------------------
 

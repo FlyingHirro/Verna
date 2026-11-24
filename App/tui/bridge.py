@@ -4,8 +4,13 @@
 on its own daemon thread. ``post_message`` is thread-safe; events reach the app in order.
 Approvals and menus block that thread until the app calls the request's ``reply`` (or the
 turn is cancelled, which answers 'no' / None).
+
+The UI thread owns the turn boundary: the runner stays ``busy`` after its thread ends until the
+app has handled ``TurnFinished`` and called ``finish()``, so no new turn can start (and be
+closed by the old turn's ``TurnFinished``) in between.
 """
 import threading
+import time
 from typing import Callable
 
 from textual.message import Message
@@ -29,7 +34,7 @@ class TurnEvent(Message):
 
 
 class ConfirmRequest(Message):
-    """The turn waits for an approval; call ``reply('yes' | 'always' | 'no')`` once."""
+    """The turn waits for an approval; call ``reply('yes' | 'conversation' | 'no')`` once."""
 
     def __init__(self, data: dict, reply: Callable[[str], None]):
         super().__init__()
@@ -73,6 +78,9 @@ class _Pending:
         return self.value
 
 
+CANCEL_RETRY_SECONDS = 2.0  # A cancel before run_turn registered its turn is retried this long.
+
+
 class TurnRunner:
     """One turn at a time on ``session``, reported to ``app`` with the messages above."""
 
@@ -101,12 +109,29 @@ class TurnRunner:
             name='verna-tui-turn', daemon=True)
         self._thread.start()
 
+    def finish(self) -> None:
+        """UI thread, after handling ``TurnFinished``: the turn is over, a new one may start."""
+        with self._lock:
+            self._busy = False
+
     def cancel(self) -> None:
         """Interrupt the turn (a second call gives up waiting); an open approval/menu is
-        answered 'no' / None so the turn thread can wind down."""
+        answered 'no' / None so the turn thread can wind down. Blocks briefly: call it off
+        the UI thread. Pressed before ``run_turn`` registered its turn (``Session.cancel``
+        returns False), the cancel is retried for up to ``CANCEL_RETRY_SECONDS``."""
         if not self._busy:
             return
-        self.session.cancel()
+        end = time.monotonic() + CANCEL_RETRY_SECONDS
+        thread = self._thread
+        while True:
+            try:
+                if self.session.cancel() is not False:
+                    break
+            except Exception:
+                break
+            if not self._busy or thread is None or not thread.is_alive() or time.monotonic() >= end:
+                break
+            time.sleep(0.02)
         self._close_pending()
 
     def join(self, timeout=None) -> None:
@@ -128,9 +153,8 @@ class TurnRunner:
         if not isinstance(result, TurnResult):
             result = TurnResult('', 'error')
         self._close_pending()
-        with self._lock:
-            self._busy = False
-        self.app.post_message(TurnFinished(result))
+        if not self.app.post_message(TurnFinished(result)):
+            self.finish()  # The app is closing: nobody will acknowledge it.
 
     def _on_event(self, event):
         self.app.post_message(TurnEvent(event))

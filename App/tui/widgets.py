@@ -56,6 +56,15 @@ def tool_title(name) -> str:
     return words[0].upper() + words[1:]
 
 
+def tool_key(data: dict):
+    """What pairs a tool result with its start: the call id when the event has one, else the
+    name (calls of the same tool then pair oldest first)."""
+    for field in ('call_id', 'tool_call_id', 'id'):
+        if data.get(field) is not None:
+            return (field, str(data[field]))
+    return str(data.get('name') or 'tool')
+
+
 def is_plan_tool(name) -> bool:
     return str(name or '').rsplit(' ', 1)[-1] == 'update_plan'
 
@@ -386,7 +395,7 @@ class Transcript(VerticalScroll):
         super().__init__(**kwargs)
         self._answer = None
         self._thinking = None
-        self._running_tools = {}       # tool name -> its running ToolLine
+        self._running_tools = {}       # tool key -> its running ToolLines, oldest first
         self._flush_due = False
         self.last_tool = None
 
@@ -453,18 +462,23 @@ class Transcript(VerticalScroll):
 
     # --- tools / plan / status ---------------------------------------------------
 
-    def tool_start(self, name: str, summary: str = '', args=None) -> ToolLine:
+    def tool_start(self, name: str, summary: str = '', args=None, *, key=None) -> ToolLine:
         self.thinking_done()
         self._close_answer()
         line = self._add(ToolLine(name, summary, args))
-        self._running_tools[name] = line
+        self._running_tools.setdefault(name if key is None else key, []).append(line)
         self.last_tool = line
         return line
 
-    def tool_result(self, name: str, summary: str, status, duration=None, detail=None) -> ToolLine:
+    def tool_result(self, name: str, summary: str, status, duration=None, detail=None, *,
+                    key=None) -> ToolLine:
         self.thinking_done()
         self._close_answer()
-        line = self._running_tools.pop(name, None)
+        key = name if key is None else key
+        running = self._running_tools.get(key) or []
+        line = running.pop(0) if running else None
+        if not running:
+            self._running_tools.pop(key, None)
         if line is None:
             line = self._add(ToolLine(name, summary))
         line.finish(status, duration, detail)
