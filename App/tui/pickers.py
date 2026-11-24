@@ -6,6 +6,7 @@ Each is a card with a search box over a list; the current item is marked with ``
 filters (substring first, then in-order letters), ↑↓ move, Enter chooses, Esc cancels (None).
 """
 import os
+import threading
 import time
 
 from rich.text import Text
@@ -23,6 +24,7 @@ LIST_HINTS = (('↑↓', ' choose  '), ('enter', ' select  '), ('esc', ' cancel'
 SKILL_HINTS = (('↑↓', ' choose  '), ('enter', ' turn on / off  '), ('esc', ' close'))
 MAX_SHOWN = 200
 MAX_FILES = 20000
+MAX_DIRS = 5000   # Folders visited at most (a huge tree with few files must not scan forever).
 SKIP_DIRS = frozenset({'.git', 'node_modules', '.venv', '__pycache__', 'dist', 'build'})
 MARK = '● '
 _BOUNDARY = '/\\ _-.'
@@ -46,10 +48,14 @@ def match_score(query: str, text: str) -> int:
     return max(1, 500 - gaps)
 
 
-def list_files(folder: str, limit: int = MAX_FILES) -> list:
-    """Files under ``folder`` as '/'-separated relative paths, dependency and build folders skipped."""
+def list_files(folder: str, limit: int = MAX_FILES, *, max_dirs: int = MAX_DIRS, stop=None) -> list:
+    """Files under ``folder`` as '/'-separated relative paths, dependency and build folders
+    skipped; at most ``limit`` files from at most ``max_dirs`` folders. ``stop`` (an Event)
+    ends the scan early."""
     found = []
-    for root, dirs, files in os.walk(folder):
+    for visited, (root, dirs, files) in enumerate(os.walk(folder), 1):
+        if visited > max_dirs or (stop is not None and stop.is_set()):
+            break
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
         rel_root = os.path.relpath(root, folder)
         for name in sorted(files):
@@ -241,18 +247,33 @@ class FileFinderModal(ListModal):
         super().__init__('Attach a file', **kwargs)
         self.folder = folder
         self.loaded = False
+        self.stop = threading.Event()  # Set when the dialog closes: the scan ends early.
 
     def on_mount(self) -> None:
         super().on_mount()
         self.run_worker(self._scan, thread=True, group='file-finder', exit_on_error=False)
 
+    def on_unmount(self) -> None:
+        self.stop.set()
+
+    def dismiss(self, result=None):
+        self.stop.set()
+        return super().dismiss(result)
+
     def _scan(self) -> None:
         try:
-            files = list_files(self.folder)
+            files = list_files(self.folder, stop=self.stop)
         except OSError:
             files = []
-        self.app.call_from_thread(self._loaded, files)
+        if self.stop.is_set() or not self.app.is_running:
+            return
+        try:
+            self.app.call_from_thread(self._loaded, files)
+        except Exception:
+            pass
 
     def _loaded(self, files) -> None:
+        if not self.is_mounted:
+            return
         self.set_items([(path, path, '') for path in files])
         self.loaded = True

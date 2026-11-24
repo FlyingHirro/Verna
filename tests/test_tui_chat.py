@@ -39,6 +39,7 @@ class ScriptSession(FakeSession):
         self.calls = []
         self.answers = []
         self.release = threading.Event()
+        self.block_seconds = 5
 
     def run_turn(self, text, *, attachments=(), autonomous=False, permission=None,
                  on_event, on_confirm, on_menu):
@@ -57,7 +58,7 @@ class ScriptSession(FakeSession):
             elif item['kind'] == 'menu':
                 self.answers.append(on_menu(data))
         if self.block:
-            self.release.wait(5)
+            self.release.wait(self.block_seconds)
         if self.result is not None:
             return self.result
         return TurnResult(''.join(parts), 'cancelled' if self.cancels else 'completed')

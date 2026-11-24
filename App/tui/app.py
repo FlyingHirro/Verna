@@ -31,7 +31,8 @@ from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEven
 from App.tui.chat import ChatScreen
 from App.tui.modals import ConfirmModal, HelpModal, MenuModal, RequestModal
 from App.tui.palette import VernaCommands
-from App.tui.pickers import NEW_CONVERSATION, FileFinderModal, PickerModal, SessionsModal, SkillsModal
+from App.tui.pickers import (NEW_CONVERSATION, FileFinderModal, ListModal, PickerModal, SessionsModal,
+                             SkillsModal)
 from App.tui.screens import PALETTE, HomeScreen, git_branch
 from App.tui.widgets import PlanChecklist
 
@@ -166,6 +167,21 @@ def backend_label(state: dict) -> str:
     return 'Strata' if state.get('backend') == 'strata' else 'llama.cpp'
 
 
+MUTATING = frozenset({'new', 'clear', 'resume', 'sessions', 'model', 'effort', 'permissions', 'rename',
+                      'auto', 'undo'})  # Wait for the running turn (read-only commands run at once).
+
+
+class QueuedAction:
+    """A palette / key action that changes the session, queued while a turn runs."""
+
+    def __init__(self, label: str, run):
+        self.label = label
+        self.run = run
+
+    def __str__(self) -> str:
+        return self.label
+
+
 class EngineLost(Message):
     """The Session's host went away or is closing (posted from its reader thread)."""
 
@@ -225,6 +241,7 @@ class VernaApp(App):
         self._last_ctrl_c = 0.0
         self._quitting = False
         self._reconnecting = False
+        self._inflight = 0        # Counted command / picker / !shell work (see work()).
         self._hook(session)
         self.turns_finished = 0
         self.context_max = None
@@ -252,7 +269,7 @@ class VernaApp(App):
             # A worker task, not a callback: submit awaits the screen switch.
             self.run_worker(self.submit(self.options.prompt), group='initial-prompt', exit_on_error=False)
         elif self.options.resume is True and commands.current_conversation(self.session) is None:
-            self.action_sessions()  # `verna -r` without an id: pick one of this folder's chats.
+            self.action_sessions(from_queue=True)  # `verna -r` without an id: pick one of this folder's chats.
 
     def on_print(self, event: events.Print) -> None:
         """Engine diagnostics printed while the app runs go to the CLI's engine log."""
@@ -385,13 +402,22 @@ class VernaApp(App):
             prompt.move_cursor(prompt.document.end)
             prompt.focus()
 
-    async def handle_line(self, text: str) -> None:
+    def must_wait(self) -> bool:
+        """A turn runs (or is starting, or the engine is being reconnected), or earlier lines
+        still wait: changing commands queue behind them."""
+        return bool(self.runner.busy or self._sending or self._reconnecting or self.queued or self._inflight)
+
+    async def handle_line(self, text: str, *, from_queue: bool = False) -> None:
         if not str(text or '').strip():
+            return
+        name, arg = split_command(text)
+        changes = text.startswith('!') or name in MUTATING
+        if changes and not from_queue and self.must_wait():
+            self.queue(text)  # As the inline REPL: runs, in order, after the turn.
             return
         if text.startswith('!'):
             await self.run_shell_line(text[1:].strip())
             return
-        name, arg = split_command(text)
         if name is None or name in commands.PASSTHROUGH:
             await self.submit(text)  # /skill and /skills go to Verna unchanged.
             return
@@ -400,13 +426,42 @@ class VernaApp(App):
         elif name == 'deep':
             self.action_toggle_deep()
         elif name == 'resume' and not arg:
-            self.action_sessions()
+            self.action_sessions(from_queue=True)
         elif name == 'effort' and not arg:
-            self.run_worker(self._effort_picker, thread=True, group='command', exit_on_error=False)
+            self.work(self._effort_picker)
         elif name == 'permissions' and not arg:
-            self.run_worker(self._permission_picker, thread=True, group='command', exit_on_error=False)
+            self.work(self._permission_picker)
         else:
-            self.run_worker(lambda: self._command(name, text), thread=True, group='command', exit_on_error=False)
+            self.work(lambda: self._command(name, text))
+
+    # Work that changes the session (commands, pickers, !shell) is counted in ``_inflight``;
+    # queued lines wait until it is done, so they run in order.
+
+    def work(self, fn) -> None:
+        """Run ``fn`` in a thread worker, counted until it ends."""
+        self._inflight += 1
+
+        def run():
+            try:
+                fn()
+            finally:
+                self._from_worker(self._end_work)
+
+        self.run_worker(run, thread=True, group='command', exit_on_error=False)
+
+    def _from_worker(self, callback, *args, **kwargs):
+        """``call_from_thread`` that is a no-op once the app has stopped."""
+        if not self.is_running:
+            return None
+        try:
+            return self.call_from_thread(callback, *args, **kwargs)
+        except Exception:
+            return None
+
+    def _end_work(self) -> None:
+        self._inflight = max(0, self._inflight - 1)
+        if not self._inflight:
+            self.call_later(self._drain_queue)
 
     def tui_command(self, name: str, arg: str) -> None:
         if name == 'theme':
@@ -421,7 +476,7 @@ class VernaApp(App):
         elif name == 'export':
             self.action_export()
         elif name == 'sessions':
-            self.action_sessions()
+            self.action_sessions(from_queue=True)
         elif name == 'files':
             self.action_files()
         elif name == 'side':
@@ -493,7 +548,7 @@ class VernaApp(App):
     def pick(self, title: str, labels) -> int | None:
         """``ReplContext.pick`` from a worker thread: open a ``PickerModal`` and wait for it.
         Blocks the worker, never the UI thread. None when cancelled or the app closes."""
-        if self._quitting:
+        if self._quitting or not self.is_running:
             return None
         done = threading.Event()
         box = [None]
@@ -502,11 +557,21 @@ class VernaApp(App):
             box[0] = value
             done.set()
 
-        self.call_from_thread(lambda: self.push_screen(PickerModal(title, list(labels)), callback=answered))
+        def open_picker():
+            if self.list_modal_open():
+                done.set()  # Never stack pickers: this one counts as cancelled.
+                return
+            self.push_screen(PickerModal(title, list(labels)), callback=answered)
+
+        if self._from_worker(open_picker) is None and not self.is_running:
+            return None
         while not done.wait(0.1):
-            if self._quitting:
+            if self._quitting or not self.is_running:
                 return None
         return box[0]
+
+    def list_modal_open(self) -> bool:
+        return any(isinstance(screen, ListModal) for screen in self.screen_stack)
 
     async def _command_done(self, name, line, result, history=None) -> None:
         if result is None:  # Not a command after all: a message.
@@ -549,7 +614,7 @@ class VernaApp(App):
             self.notify('Usage: !<command>', severity='warning')
             return
         await self.show_chat()
-        self.run_worker(lambda: self._shell(cmd), thread=True, group='shell', exit_on_error=False)
+        self.work(lambda: self._shell(cmd))
 
     def _shell(self, cmd: str) -> None:
         try:
@@ -572,14 +637,25 @@ class VernaApp(App):
     # @ file finder
 
     def on_prompt_input_mention_requested(self, message) -> None:
-        self.open_file_finder(message.input)
+        self.open_file_finder(message.input, '@')
 
-    def open_file_finder(self, prompt) -> None:
+    def open_file_finder(self, prompt, inserted: str = '') -> None:
+        """Search the folder's files; the chosen path goes after ``inserted`` (the '@' just
+        typed), and cancelling removes ``inserted`` again."""
+        if self.list_modal_open():
+            return
+
         def chosen(path, prompt=prompt):
-            if path and prompt.is_mounted:
+            if not prompt.is_mounted:
+                return
+            if path:
                 prompt.insert(path + ' ')
-            if prompt.is_mounted:
-                prompt.focus()
+            elif inserted:
+                row, column = prompt.cursor_location
+                start = column - len(inserted)
+                if start >= 0 and prompt.document.get_line(row)[start:column] == inserted:
+                    prompt.delete((row, start), (row, column))
+            prompt.focus()
 
         self.push_screen(FileFinderModal(str(self.session.folder)), callback=chosen)
 
@@ -589,8 +665,11 @@ class VernaApp(App):
             return
         row, column = prompt.cursor_location
         line = prompt.document.get_line(row)
-        prompt.insert('@' if column == 0 or line[column - 1:column].isspace() else ' @')
-        self.open_file_finder(prompt)
+        if self.list_modal_open():
+            return
+        inserted = '@' if column == 0 or line[column - 1:column].isspace() else ' @'
+        prompt.insert(inserted)
+        self.open_file_finder(prompt, inserted)
 
     # --- turns ---------------------------------------------------------------
 
@@ -645,8 +724,19 @@ class VernaApp(App):
         return True
 
     async def _drain_queue(self) -> None:
-        while self.queued and not self.runner.busy and not self._sending:
-            if await self._send(self.queued.pop(0), from_queue=True):
+        """Run what waited: messages start a turn (and stop the draining); commands, !shell
+        and actions run one at a time (their end drains again)."""
+        while (self.queued and not self.runner.busy and not self._sending and not self._reconnecting
+               and not self._inflight and not self._quitting):
+            item = self.queued.pop(0)
+            if isinstance(item, QueuedAction):
+                item.run()
+                continue
+            name, _arg = split_command(item)
+            if item.startswith('!') or (name is not None and name not in commands.PASSTHROUGH):
+                await self.handle_line(item, from_queue=True)
+                continue
+            if await self._send(item, from_queue=True):
                 break
 
     async def show_chat(self) -> None:
@@ -765,8 +855,8 @@ class VernaApp(App):
         self.start_reconnect()
 
     def start_reconnect(self) -> None:
-        if self._reconnecting or self._quitting:
-            return
+        if self._reconnecting or self._quitting or self.runner.busy:
+            return  # Busy: the turn ends (interrupted) first and on_turn_finished reconnects.
         if self.connect is None:
             self.notify('Lost the connection to the Verna engine.', severity='error')
             return
@@ -776,17 +866,32 @@ class VernaApp(App):
 
     def _reconnect(self) -> None:
         def waiting():
-            self.call_from_thread(self.notify, WAIT_TEXT, severity='warning', timeout=10)
+            self._from_worker(self.notify, WAIT_TEXT, severity='warning', timeout=10)
 
         try:
             new = shared_reconnect.reconnect(self.session, self.options, connect=self.connect,
                                              session_factory=self.session_factory, on_wait=waiting)
         except Exception as exc:
-            self.call_from_thread(self._reconnect_failed, exc)
+            self._from_worker(self._reconnect_failed, exc)
+            return
+        if self._quitting or not self.is_running:
+            self._discard(new)  # Quit while reconnecting: nobody else will close it.
             return
         self.call_from_thread(self._reconnected, new)
 
+    @staticmethod
+    def _discard(session) -> None:
+        for close in (getattr(session, 'close', None), getattr(getattr(session, 'connection', None), 'close', None)):
+            try:
+                close and close()
+            except Exception:
+                pass
+
     async def _reconnected(self, new) -> None:
+        if self._quitting:
+            self._discard(new)
+            self._reconnecting = False
+            return
         self.created.append(new)
         self._hook(new)
         self.session = new
@@ -808,7 +913,13 @@ class VernaApp(App):
     def action_model(self) -> None:
         self.run_command_line('/model')
 
-    def action_sessions(self) -> None:
+    def action_sessions(self, from_queue: bool = False) -> None:
+        if not from_queue and self.must_wait():
+            self.queue('/sessions')
+            return
+        if self.list_modal_open():
+            return
+        self._inflight += 1  # Ends when the modal is answered (and what it started is done).
         self.run_worker(self._load_sessions, thread=True, group='sessions', exit_on_error=False)
 
     def _load_sessions(self) -> None:
@@ -816,49 +927,60 @@ class VernaApp(App):
         try:
             convs = session.client.conversations(session.folder) or []
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
+            self._from_worker(self._end_work)
             return
         except Exception as exc:
-            self.call_from_thread(self.notify, f'Could not list the conversations: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not list the conversations: {exc}', severity='error')
+            self._from_worker(self._end_work)
             return
-        self.call_from_thread(self._open_sessions, convs, commands.current_conversation(session))
+        self._from_worker(self._open_sessions, convs, commands.current_conversation(session))
 
     def _open_sessions(self, convs, current) -> None:
         def chosen(value):
             if value == NEW_CONVERSATION:
-                self.run_command_line('/new')
+                self.call_later(self.handle_line, '/new', from_queue=True)
             elif value is not None:
-                self.run_worker(lambda: self._command('resume', f'/resume {value}'), thread=True,
-                                group='command', exit_on_error=False)
+                self.work(lambda: self._command('resume', f'/resume {value}'))
+            self._end_work()
 
         self.push_screen(SessionsModal(convs, current=current), callback=chosen)
 
-    def action_skills(self) -> None:
+    def action_skills(self, from_queue: bool = False) -> None:
+        if not from_queue and self.must_wait():
+            self.queue(QueuedAction('Skills', lambda: self.action_skills(from_queue=True)))
+            return
+        if self.list_modal_open():
+            return
+        self._inflight += 1
         self.run_worker(self._load_skills, thread=True, group='skills', exit_on_error=False)
 
     def _load_skills(self) -> None:
         try:
             data = self.session.client.skills() or {}
         except HostLost:
-            self.call_from_thread(self._lost_during_command)
+            self._from_worker(self._lost_during_command)
+            self._from_worker(self._end_work)
             return
         except Exception as exc:
-            self.call_from_thread(self.notify, f'Could not list the skills: {exc}', severity='error')
+            self._from_worker(self.notify, f'Could not list the skills: {exc}', severity='error')
+            self._from_worker(self._end_work)
             return
         catalog = (data.get('catalog') or {}).get('skills') or []
         active = [str(s.get('name')) if isinstance(s, dict) else str(s) for s in data.get('active') or []]
-        self.call_from_thread(self._open_skills, catalog, active)
+        self._from_worker(self._open_skills, catalog, active)
 
     def _open_skills(self, catalog, active) -> None:
         if not catalog:
             self.notify('No skills installed.')
+            self._end_work()
             return
 
         def chosen(name):
             if name:
                 turn_on = name not in active
-                self.run_worker(lambda: self._toggle_skill(name, turn_on), thread=True, group='skills',
-                                exit_on_error=False)
+                self.work(lambda: self._toggle_skill(name, turn_on))
+            self._end_work()
 
         self.push_screen(SkillsModal(catalog, active), callback=chosen)
 
@@ -879,6 +1001,8 @@ class VernaApp(App):
         self.call_from_thread(self.refresh_state)
 
     def action_theme(self) -> None:
+        if self.list_modal_open():
+            return
         names = list(THEMES)
 
         def chosen(index):
@@ -979,6 +1103,10 @@ class VernaApp(App):
             return
         self._last_ctrl_c = now
         self.notify('Press Ctrl+C again to quit.', timeout=QUIT_PRESS_SECONDS)
+
+    async def action_quit(self) -> None:
+        """Textual's Ctrl+Q: the same as Ctrl+D (cancel, deny, close)."""
+        self.action_quit_app()
 
     def action_quit_app(self) -> None:
         """Leave. A waiting approval is answered 'no' (menus: cancelled) and a running turn is
