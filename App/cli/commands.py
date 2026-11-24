@@ -149,7 +149,7 @@ def run_shell(cmd: str, folder: str, timeout: float = SHELL_TIMEOUT) -> ShellRes
 
 @dataclass
 class ReplContext:
-    """What a command may touch: the session (and its client), the REPL's status
+    """What a command may touch: the session (and its client), the app's status
     numbers (ctx_used, ctx_max, rate, ...), an optional picker
     ``pick(title, labels) -> index | None`` for interactive choices, and an optional
     ``say(text)`` for progress shown before a slow command finishes."""

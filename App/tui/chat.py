@@ -1,7 +1,7 @@
 """The chat screen: transcript, prompt pinned at the bottom, status bar.
 
 ``turn_event`` turns host events (the wire envelope ``{'seq', 'kind', 'data'}``) into
-transcript blocks, like the inline REPL's ``on_event`` does into printed lines.
+transcript blocks.
 """
 import threading
 import time

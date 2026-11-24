@@ -1,7 +1,7 @@
 """Dialogs over the chat: approvals (``ConfirmModal``), menus (``MenuModal``) and the key list
 (``HelpModal``). Each is a centred card over a dimmed backdrop.
 
-The approval text is the inline REPL's: ``approvals.confirm_header`` for the title and
+The approval text comes from ``approvals.confirm_header`` for the title and
 ``approvals._preview`` for the preview, shown here with the theme's colours.
 """
 from rich.text import Text

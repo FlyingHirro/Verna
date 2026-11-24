@@ -1,7 +1,7 @@
-"""Full-screen terminal app for `verna` (Textual). ``verna --inline`` keeps the inline REPL."""
+"""Full-screen terminal app for `verna` (Textual): the only interactive mode."""
 import sys
 
-import textual  # noqa: F401  Missing dependency fails here, so verna_cli can fall back to --inline.
+import textual  # noqa: F401  Missing dependency fails here, so verna_cli can say to install requirements.
 
 
 def run_tui(session, options, *, stdout=None, connect=None, session_factory=None) -> int:

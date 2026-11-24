@@ -9,7 +9,7 @@ CLI's log file) receives them, so they never reach the screen.
 Slash commands typed in the prompt go through ``App.cli.commands.dispatch`` (in a worker) with
 a ``ReplContext`` whose ``pick`` opens a ``PickerModal`` and blocks that worker until it is
 answered; a few commands are the app's own (``TUI_COMMANDS``). ``!command`` runs in the folder
-and its output goes with the next message, as in the inline REPL.
+and its output goes with the next message.
 """
 import json
 import threading
@@ -40,7 +40,7 @@ from App.tui.widgets import PlanChecklist
 
 MODES = ('chat', 'auto', 'plan')
 QUIT_PRESS_SECONDS = 2.0  # Ctrl+C twice on an empty box within this long quits.
-SHELL_CONTEXT_LIMIT = 20000  # As the inline REPL: a !command's output kept for the next message.
+SHELL_CONTEXT_LIMIT = 20000  # A !command's output kept for the next message.
 WAIT_TEXT = 'The engine is shutting down; waiting to take over…'
 LOST_TEXT = 'Lost the connection to the Verna engine. Reconnecting…'
 HISTORY_PAGES = 200  # Export reads at most this many history pages.
@@ -441,7 +441,7 @@ class VernaApp(App):
         name, arg = split_command(text)
         changes = text.startswith('!') or name in MUTATING
         if changes and not from_queue and self.must_wait():
-            self.queue(text)  # As the inline REPL: runs, in order, after the turn.
+            self.queue(text)  # Runs, in order, after the turn.
             return
         if text.startswith('!'):
             await self.run_shell_line(text[1:].strip())
@@ -777,7 +777,7 @@ class VernaApp(App):
         if self.runner.busy:  # Another turn started while the screen switched.
             self.queue(text, first=from_queue)
             return True
-        if self.shell_context:  # !command outputs go with this message (as the inline REPL).
+        if self.shell_context:  # !command outputs go with this message.
             body = '\n\n'.join(self.shell_context) + ('\n\n' + body if body else '')
             self.shell_context.clear()
         self.chat.begin_turn(text)

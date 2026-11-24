@@ -32,7 +32,6 @@ faster-whisper>=1.2,<2
 # faster-whisper 1.2 uses av.open(metadata_errors=...), removed by PyAV 19.
 av>=11,<19
 pypdfium2>=5,<6
-prompt_toolkit>=3.0.48,<4
 rich>=13.9,<16
-# Full-screen terminal app (verna); verna --inline keeps the prompt_toolkit REPL.
+# Full-screen terminal app (verna), the only interactive mode.
 textual>=8.2,<9

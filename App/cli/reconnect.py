@@ -1,4 +1,4 @@
-"""Reconnect after the Verna engine went away (shared by the inline REPL and the full-screen app).
+"""Reconnect after the Verna engine went away (used by the full-screen app).
 
 The lost Session is closed, a new connection is made (waiting for a closing owner when
 ``connect`` supports ``on_wait``), and a new Session reopens the same conversation with the

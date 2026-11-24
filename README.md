@@ -43,8 +43,7 @@ fica em inglês.
 
 O `verna` interativo abre um aplicativo de tela cheia (TUI): tela inicial, chat, painel
 lateral, modos Chat/Auto/Plan (Plan = somente leitura no turno), paleta de comandos,
-`/changes` e `/undo` e temas. `verna --inline` mantém o modo de linhas anterior;
-`verna -p` não muda.
+`/changes` e `/undo` e temas. É o único modo interativo; `verna -p` não muda.
 
 | Uso | Faz |
 |---|---|
@@ -55,7 +54,6 @@ lateral, modos Chat/Auto/Plan (Plan = somente leitura no turno), paleta de coman
 | `/model`, `/effort`, `/permissions` | troca modelo (global e salvo), raciocínio, permissão da sessão |
 | `/resume`, `/new`, `/auto <tarefa>`, `/status`, `/help`, `/exit` | conversas, tarefa autônoma, estado, ajuda, sair |
 | `@arquivo`, `!comando` | anexa um arquivo; executa um comando na pasta e envia a saída junto |
-| Enter / Shift+Enter / Esc | envia / nova linha / interrompe a resposta (modo `--inline`) |
 
 Teclas da tela cheia:
 

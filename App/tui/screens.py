@@ -24,7 +24,7 @@ TIPS = (
     'Type /model to switch models and /effort to change thinking effort',
     'Press Esc to interrupt Verna while it works; press it again to give up',
     'Run verna -c to continue the latest conversation in this folder',
-    'Run verna --inline for the classic inline prompt',
+    'Run verna -p "..." to get one answer printed without opening the app',
     'Press F1 to see every key binding',
 )
 MODE_LABELS = {'chat': 'Chat', 'auto': 'Auto', 'plan': 'Plan'}

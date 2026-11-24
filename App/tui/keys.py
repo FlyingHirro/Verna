@@ -7,8 +7,7 @@ the Shift state is only in the record's ``dwControlKeyState``.
 
 ``install_shift_enter`` puts a thin proxy in place of ``win32.KERNEL32`` (looked up when the
 input thread starts) whose ``ReadConsoleInputW`` rewrites Enter records with Shift or Alt held
-to ``'\\n'``, which the parser reads as ``ctrl+j`` and the prompt inserts as a newline. This is
-the same fix ``App/cli/keys.py`` applies to prompt_toolkit's console readers.
+to ``'\\n'``, which the parser reads as ``ctrl+j`` and the prompt inserts as a newline.
 """
 
 SHIFT_PRESSED = 0x0010

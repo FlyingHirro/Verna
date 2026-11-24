@@ -73,7 +73,7 @@ def resolve_model(spec: str, models: list) -> str:
 
 
 def _conversation_arg(resume):
-    """``-r <id>`` as the host's integer id; bare ``-r`` (True) is left to the REPL picker."""
+    """``-r <id>`` as the host's integer id; bare ``-r`` (True) is left to the app's picker."""
     if resume is None or resume is True:
         return None
     text = str(resume).strip()
@@ -288,7 +288,7 @@ class Session:
         return 'give_up' if interrupted else 'ok'
 
     def cancel(self) -> bool:
-        """Interrupt the running turn; safe to call from any thread (Esc/Ctrl+C in the REPL).
+        """Interrupt the running turn; safe to call from any thread (Esc in the app).
 
         Same path as a Ctrl+C inside ``run_turn``: the first call cancels the turn once on
         the host and starts the ``CANCEL_GRACE`` deadline; a second call stops waiting at
@@ -451,7 +451,7 @@ class Session:
         self._open_prompt = data['id']
         if data['id'] in self._closed_prompts:  # Closed before we got here: it already expired.
             self._open_prompt = None
-            self._notify(self.on_expired, data['id'])  # The REPL says "That request expired."
+            self._notify(self.on_expired, data['id'])  # The app says "That request expired."
             return expired_default
         try:
             return callback(data)

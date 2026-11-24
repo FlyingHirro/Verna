@@ -72,12 +72,12 @@ class ParseTests(unittest.TestCase):
         self.assertTrue(cli_args.parse(["--install-path"]).install_path)
         self.assertTrue(cli_args.parse(["--version"]).version)
 
-    def test_inline_flag_parsed(self):
-        self.assertFalse(cli_args.parse([]).inline)
-        self.assertFalse(cli_args.Options().inline)
-        o = cli_args.parse(["--inline", "hi"])
-        self.assertTrue(o.inline)
-        self.assertEqual(o.prompt, "hi")
+    def test_inline_flag_removed(self):
+        self.assertFalse(hasattr(cli_args.Options(), "inline"))
+        err = io.StringIO()
+        with patch.object(sys, "stderr", err), self.assertRaises(SystemExit) as ctx:
+            cli_args.parse(["--inline"])
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_unknown_flag_exits_2(self):
         err = io.StringIO()
@@ -362,7 +362,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(client2.opened, ("C:/proj", 12, False))
         self.assertEqual(self.sessions[-1].permission, permissions.READ_ONLY)
         client3 = FakeClient()
-        self.session(client3, resume=True)  # Bare -r: the REPL shows a picker; nothing resumed here.
+        self.session(client3, resume=True)  # Bare -r: the app shows a picker; nothing resumed here.
         self.assertEqual(client3.opened, ("C:/proj", None, False))
         session.close()
         self.assertTrue(client.closed)
@@ -829,61 +829,48 @@ class MainTests(unittest.TestCase):
         self.assertIn("prompt", err.lower())
         connect.assert_not_called()
 
-    def test_main_version_and_missing_repl(self):
+    def test_main_version(self):
         connect = Mock(side_effect=AssertionError("must not connect"))
         code, out, _ = self.call_main(["--version"], connect)
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("verna "))
-        import App.cli
-        import App.cli.bootstrap, App.cli.session  # noqa: F401  Loaded first: only repl may be missing.
-        client = FakeClient()
-        empty = tempfile.mkdtemp(dir=self.temp.name)
-        with patch.dict(sys.modules), patch.object(App.cli, "__path__", [empty]):
-            sys.modules.pop("App.cli.repl", None)  # A real absence: no repl.py on the package path.
-            code, _, err = self.call_main(["--inline"], lambda folder: FakeConnection(client))
-        self.assertEqual(code, 1)
-        self.assertIn("Interactive mode is not available yet.", err)
-        self.assertTrue(client.closed)
 
-    def test_interactive_launches_tui_by_default_and_repl_with_inline(self):
+    def test_interactive_launches_tui(self):
         import App.tui
-        import App.cli.repl
         calls = []
 
         def fake_tui(session, options, *, stdout=None, connect=None, session_factory=None):
-            calls.append(("tui", session.folder, options.inline, options.prompt, connect))
+            calls.append(("tui", session.folder, options.prompt, connect))
             return 4
-
-        def fake_repl(session, options, *, stdout=None, **kw):
-            calls.append(("repl", session.folder, options.inline, options.prompt))
-            return 5
 
         client = FakeClient()
         connect = lambda folder: FakeConnection(client)  # noqa: E731
-        with patch.object(App.tui, "run_tui", fake_tui), patch.object(App.cli.repl, "run", fake_repl):
+        with patch.object(App.tui, "run_tui", fake_tui):
             code, out, err = self.call_main([], connect)
             self.assertEqual((code, err), (4, ""))
-            code2, _, _ = self.call_main(["--inline", "hello"], connect)
+            code2, _, _ = self.call_main(["hello"], connect)
             code3, _, _ = self.call_main(["-p", "hi"], lambda folder: FakeConnection(FakeClient(
                 lambda c, rid: c.push("finished", request_id=rid, status="completed", result="ok"))))
-        self.assertEqual(code2, 5)
-        self.assertEqual(code3, 0)  # Print mode never opens the TUI or the REPL.
-        self.assertEqual(calls, [("tui", str(self.folder), False, None, connect),
-                                 ("repl", str(self.folder), True, "hello")])
+        self.assertEqual(code2, 4)
+        self.assertEqual(code3, 0)  # Print mode never opens the TUI.
+        self.assertEqual(calls, [("tui", str(self.folder), None, connect),
+                                 ("tui", str(self.folder), "hello", connect)])
         self.assertTrue(client.closed)  # The session and connection are closed after the TUI exits.
 
-    def test_interactive_falls_back_to_inline_without_textual(self):
-        import App.cli.repl
-        calls = []
+    def test_interactive_without_textual_says_to_install_requirements(self):
         blocked = {name: None for name in list(sys.modules) if name == "textual" or name.startswith("textual.")}
         blocked["textual"] = None  # A None entry makes "import textual" raise ModuleNotFoundError.
-        with patch.dict(sys.modules, blocked),                 patch.object(App.cli.repl, "run", lambda session, options, **kw: calls.append("repl") or 0):
+        client = FakeClient()
+        with patch.dict(sys.modules, blocked):
             for name in [n for n in sys.modules if n == "App.tui" or n.startswith("App.tui.")]:
                 del sys.modules[name]
-            code, _, err = self.call_main([], lambda folder: FakeConnection(FakeClient()))
-        self.assertEqual((code, calls), (0, ["repl"]))
+            code, out, err = self.call_main([], lambda folder: FakeConnection(client))
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
         self.assertIn("textual", err)
-        self.assertIn("--inline", err)
+        self.assertIn("pip install -r requirements.txt", err)
+        self.assertNotIn("--inline", err)
+        self.assertTrue(client.closed)
 
     def test_main_exit_codes(self):
         def failing(exc):
