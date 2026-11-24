@@ -271,6 +271,17 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(info['context'], 65536)
         self.assertEqual(info['model'], 'qwen-flash')
 
+    def test_metadata_uses_the_saved_output_budget(self):
+        from tools.strata_backend import factory
+        from tools.llamacpp_backend import factory as llama
+        life = lifecycle.Lifecycle(config_reader=config('Office'))
+        with patch.object(factory, '_lifecycle', life), \
+                patch.object(llama, 'configuration', return_value={'generation': {'num_predict': 32768}}):
+            self.assertEqual(factory.metadata()['generation']['num_predict'], 32768)
+        with patch.object(factory, '_lifecycle', life), \
+                patch.object(llama, 'configuration', side_effect=OSError('broken')):
+            self.assertEqual(factory.metadata()['generation']['num_predict'], 4096)
+
 
 class CliErrorShapeTests(unittest.TestCase):
     def test_structured_error_uses_its_message(self):

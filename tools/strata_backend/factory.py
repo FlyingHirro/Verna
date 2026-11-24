@@ -130,6 +130,18 @@ def create_client(timeout, client_kwargs=None):
     return client
 
 
+def _saved_num_predict():
+    """The output budget saved in Settings (shared with llama.cpp); default if unreadable."""
+    try:
+        from tools.llamacpp_backend.factory import configuration
+        value = (configuration().get('generation') or {}).get('num_predict')
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    except Exception:  # A broken llama.cpp config must not break Strata chat.
+        pass
+    return GENERATION_DEFAULTS['num_predict']
+
+
 def metadata(model=None):
     connection = _lifecycle.current()
     runtime = (connection or {}).get('runtime') or {}
@@ -138,7 +150,7 @@ def metadata(model=None):
             'thinking_default': runtime.get('thinking_default', True if True in values else values[-1]),
             'context': runtime.get('context', _DEFAULT_CONTEXT), 'provider': 'strata', 'draft_tokens': 0,
             'model': runtime.get('server_alias', ''), 'model_path': runtime.get('model_path'),
-            'transport': 'strata', 'generation': {'num_predict': GENERATION_DEFAULTS['num_predict']}}
+            'transport': 'strata', 'generation': {'num_predict': _saved_num_predict()}}
 
 
 def runtime_loaded():

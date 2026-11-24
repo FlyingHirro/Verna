@@ -15,6 +15,16 @@ from tools.toolkit_support import DATA_DIR
 from App.voice_service import VoiceService
 
 
+def incomplete_reason(task):
+    """Why a finished turn counts as incomplete: the answer stopped early, or it arrived
+    but its work is unverified or its plan still has pending steps."""
+    if task.get('status') != 'incomplete':
+        return ''
+    if not task.get('response_delivered'):
+        return 'cut_short'
+    return 'unverified' if task.get('verification') == 'unverified' else 'plan_pending'
+
+
 class WorkspaceFeatures:
     def _init_workspace(self, voice=True):
         self._workspace_stop = threading.Event()
@@ -375,7 +385,8 @@ class WorkspaceFeatures:
         statuses = getattr(self, '_request_statuses', None)
         if channel is None or ui_request_id is None or statuses is None:
             return
-        statuses[ui_request_id] = (store.get('task', task_id) or {}).get('status')
+        task = store.get('task', task_id) or {}
+        statuses[ui_request_id] = {'status': task.get('status'), 'reason': incomplete_reason(task)}
 
     def _workspace_tool(self, conversation_id, name, value, done=False):
         core = self._cores.get(conversation_id)

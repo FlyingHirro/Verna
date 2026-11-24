@@ -232,7 +232,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(tasks['r1']['status'], 'cancelled')
         self.assertEqual(tasks['r2']['status'], 'error')
         # The host learns how each terminal request ended; desktop requests are not kept.
-        self.assertEqual(self.engine._request_statuses, {'r1': 'cancelled', 'r2': 'error'})
+        self.assertEqual(self.engine._request_statuses, {'r1': {'status': 'cancelled', 'reason': ''},
+                                                         'r2': {'status': 'error', 'reason': ''}})
 
     def test_task_records_owner_pid_and_origin(self):
         self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)), origin='cli')

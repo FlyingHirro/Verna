@@ -333,6 +333,19 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             notes = [n.plain for n in self.transcript(app).query(StatusNote)]
             self.assertIn('The request failed. host said no', notes)
 
+    async def test_incomplete_turn_names_its_reason(self):
+        from App.tui.widgets import StatusNote
+        for reason, text in (('unverified', "Finished, but the result isn't verified."),
+                             ('plan_pending', 'Finished with plan steps still pending.'),
+                             ('cut_short', 'The answer was cut short.')):
+            session = ScriptSession([], result=TurnResult('answer', 'incomplete', reason))
+            app = self.app(session)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await self.send(app, pilot, 'x')
+                notes = [n.plain for n in self.transcript(app).query(StatusNote)]
+                self.assertIn(text, notes)
+
 
 class TurnRunnerTests(unittest.TestCase):
     def test_cancel_answers_a_pending_confirm_with_no(self):

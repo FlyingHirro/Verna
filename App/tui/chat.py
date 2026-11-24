@@ -15,6 +15,13 @@ from textual.widgets import Static
 from App.cli.render import parse_args, tool_ok, tool_summary
 from App.tui.screens import show_mode
 from App.tui.side import SidePanel
+
+INCOMPLETE_TEXT = {
+    'cut_short': 'The answer was cut short.',
+    'unverified': "Finished, but the result isn't verified.",
+    'plan_pending': 'Finished with plan steps still pending.',
+    '': 'Finished, but Verna marked the task incomplete.',
+}
 from App.tui.widgets import QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, tool_key
 
 PLACEHOLDER = 'Ask a follow-up…'
@@ -105,7 +112,7 @@ class ChatScreen(Screen):
         if status in ('cancelled', 'interrupted'):
             transcript.status('Interrupted.', 'warning')
         elif status == 'incomplete':
-            transcript.status('The answer was cut short.', 'warning')
+            transcript.status(INCOMPLETE_TEXT.get(getattr(result, 'reason', ''), INCOMPLETE_TEXT['']), 'warning')
         elif status == 'error':
             transcript.status('The request failed.' + (f' {result.text}' if result.text else ''), 'error')
 

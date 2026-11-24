@@ -393,6 +393,10 @@ class LocalHostTests(unittest.TestCase):
             rid = self.message(client['client_id']).json()['request_id']
             data = stream.next('finished', where=lambda d: d['request_id'] == rid)['data']
             self.assertEqual((data['status'], data['result']), (status, text))
+        self.engine._run_desktop_task.side_effect = ends({'status': 'incomplete', 'reason': 'unverified'}, 'done?')
+        rid = self.message(client['client_id']).json()['request_id']
+        data = stream.next('finished', where=lambda d: d['request_id'] == rid)['data']
+        self.assertEqual((data['status'], data['reason']), ('incomplete', 'unverified'))
         self.assertEqual(self.engine._request_statuses, {})  # Read once, then forgotten.
 
     def test_second_message_same_client_conflict(self):
