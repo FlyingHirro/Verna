@@ -304,6 +304,10 @@ the engine/GPU and serves a loopback host (token, cli-host.json); others attach.
 `verna` attaches to the desktop if open, else runs a headless engine and hosts it;
 on loss, attached terminals fail over. Its cwd is the session folder, stored per
 conversation it creates; tools run there (or in the enclosing project's folder).
+Interactive `verna` opens the full-screen TUI (Textual): home screen, chat, side panel
+(Ctrl+B), Tab cycles modes Chat/Auto/Plan (Plan = read-only for that turn only; session
+permission unchanged), Ctrl+P palette, /changes and /undo through the local host, themes
+(/theme). `verna --inline` keeps the line REPL; `-p` is unchanged.
 Resuming never rebinds: a chat bound elsewhere runs in its own folder (the CLI
 says so), a desktop chat stays unbound. Trusted project treats the session folder
 as trusted, except a drive root, home or its ancestors, and Windows system folders
