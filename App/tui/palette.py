@@ -46,6 +46,7 @@ def entries(app) -> list:
     items = [
         Entry('Sessions', "This folder's conversations", 'ctrl+l', app.action_sessions),
         Entry('Model', 'Switch the model', 'ctrl+k', app.action_model),
+        Entry('Backend', 'Switch the inference backend: llama.cpp or Strata', '', app.action_backend),
         Entry('Files', 'Attach a file (@)', '@', app.action_files),
         Entry('Skills', 'Browse skills, turn them on or off', '', app.action_skills),
         Entry('Changes', 'Files changed in this conversation, with diffs', '', app.action_changes),

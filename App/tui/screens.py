@@ -10,7 +10,7 @@ from textual.widgets import Static
 
 from App.cli import commands
 from App.tui import logo
-from App.tui.widgets import PALETTE, PromptInput
+from App.tui.widgets import PALETTE, PromptInput, palette
 
 PLACEHOLDER = 'Ask anything… "Fix the failing tests"'
 HINTS = (('tab', ' modes'), ('   ', ''), ('ctrl+p', ' commands'))
@@ -28,6 +28,7 @@ TIPS = (
     'Press F1 to see every key binding',
 )
 MODE_LABELS = {'chat': 'Chat', 'auto': 'Auto', 'plan': 'Plan'}
+MODE_CLASSES = ('-chat', '-auto', '-plan')  # On the input panel: its bar takes the mode's colour.
 
 def git_branch(folder: str) -> str:
     """The checked-out branch of ``folder`` (short commit when detached), or '' outside a repo."""
@@ -57,6 +58,14 @@ def mode_line(app, colours: dict) -> Text:
         line.append(' · ', style=colours['verna-muted'])
         line.append(app.backend_name, style=colours['verna-muted'])
     return line
+
+
+def show_mode(screen, panel_id: str) -> None:
+    """Draw ``screen``'s mode line and give its input panel the mode's class (the bar colour)."""
+    screen.query_one('#mode-line', Static).update(mode_line(screen.app, palette(screen.app)))
+    panel = screen.query_one('#' + panel_id)
+    panel.remove_class(*MODE_CLASSES)
+    panel.add_class('-' + screen.app.mode)
 
 
 def _version() -> str:
@@ -130,7 +139,7 @@ class HomeScreen(Screen):
         self.show_footer()
 
     def show_mode_line(self) -> None:
-        self.query_one('#mode-line', Static).update(mode_line(self.app, self.colours()))
+        show_mode(self, 'input-panel')
 
     def show_tip(self) -> None:
         colours = self.colours()

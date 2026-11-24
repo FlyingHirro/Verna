@@ -48,7 +48,7 @@ class HostClient:
     another thread is reading, safely (it shuts the socket down instead of closing the
     response, which can deadlock on Windows).
 
-    Every call except the stream and model load/unload (600 s) uses a 10 s timeout. Connection failures raise
+    Every call except the stream, model load/unload and backend switches (600 s) uses a 10 s timeout. Connection failures raise
     ``HostLost``; non-2xx answers raise ``HostError`` (503, the host closing, raises
     ``HostLost``). ``tools()`` and ``conversations()`` return lists; the other calls
     return the host's JSON object.
@@ -146,6 +146,18 @@ class HostClient:
 
     def unload_model(self):
         return self._request('POST', '/v1/model', {'unload': True}, timeout=MODEL_TIMEOUT)
+
+    def backend(self):
+        """The chat backend ('llamacpp' or 'strata') and the saved Strata preset."""
+        return self._request('GET', '/v1/backend')
+
+    def backend_presets(self):
+        return self._request('GET', '/v1/backend/presets')
+
+    def set_backend(self, backend: str, preset: str | None = None):
+        """Switch the chat backend; it can stop one server and wait for the other (600 s)."""
+        return self._request('POST', '/v1/backend', {'client_id': self._client_id(), 'backend': backend,
+                                                     'preset': preset}, timeout=MODEL_TIMEOUT)
 
     def thinking(self):
         return self._request('GET', '/v1/thinking')

@@ -76,6 +76,28 @@ class RichClient(FakeClient):
             self.active.remove(name)
         return {'ok': True, 'active': self.active}
 
+    backend_data = None
+    presets_data = None
+
+    def backend(self):
+        return self.backend_data or {'backend': 'llamacpp', 'strata': {'preset': 'Qwen Flash', 'installed': True}}
+
+    def backend_presets(self):
+        if self.presets_data is not None:
+            return self.presets_data
+        return {'presets': [{'name': 'Qwen Flash', 'model': 'Qwen3.5-35B', 'context': 131072},
+                            {'name': 'Gemma Fast', 'model': 'gemma-3-12b', 'context': 32768}]}
+
+    def set_backend(self, backend, preset=None):
+        self.calls.append(('set_backend', backend, preset))
+        self.state_data = {**self.state_data, 'backend': backend, 'model': preset or self.state_data.get('model')}
+        return {'ok': True, 'backend': backend, 'preset': preset}
+
+
+def palette_entry(app, name):
+    from App.tui import palette
+    return next(e for e in palette.entries(app) if e.name == name)
+
 
 def rich_session(folder, script=(), **kw):
     session = ScriptSession(script, folder=folder, **kw)
@@ -183,6 +205,77 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: session.permission == 'read_only')
             await self.type_line(pilot, '/effort low')  # With an argument: no picker.
             await self.wait_for(pilot, lambda: session.effort == 'low')
+
+    async def test_slash_backend_picks_strata_and_a_preset(self):
+        from App.tui.pickers import PickerModal
+        session = rich_session(self.folder)
+        app = self.app(session)
+        async with app.run_test(size=(140, 36)) as pilot:
+            toasts = capture_toasts(app)
+            await pilot.pause()
+            await self.wait_for(pilot, lambda: app.backend_name == 'llama.cpp')
+            await self.type_line(pilot, '/backend')
+            await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))
+            self.assertEqual(app.screen.labels, ['llama.cpp', 'Strata'])
+            self.assertEqual(app.screen.current, 0)  # The current backend is marked.
+            await pilot.press('down', 'enter')
+            await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal) and 'preset' in app.screen.heading)
+            self.assertEqual([label.split()[0] for label in app.screen.labels], ['Qwen', 'Gemma'])
+            self.assertEqual(app.screen.current, 0)  # The saved preset.
+            await pilot.press('down', 'enter')
+            await self.wait_for(pilot, lambda: ('set_backend', 'strata', 'Gemma Fast') in session.client.calls)
+            await self.wait_for(pilot, lambda: 'Backend switched to Strata.' in toasts)
+            await self.wait_for(pilot, lambda: app.backend_name == 'Strata')
+            self.assertIn('Strata', str(app.screen.query_one('#mode-line').content))
+            self.assertEqual(session.calls, [])  # Nothing went to the model.
+            # The palette's Backend entry opens the same picker; llama.cpp needs no preset.
+            session.client.backend_data = {'backend': 'strata', 'strata': {'preset': 'Gemma Fast', 'installed': True}}
+            palette_entry(app, 'Backend').run()
+            await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))
+            self.assertEqual(app.screen.current, 1)
+            await pilot.press('up', 'enter')
+            await self.wait_for(pilot, lambda: ('set_backend', 'llamacpp', None) in session.client.calls)
+            await self.wait_for(pilot, lambda: 'Backend switched to llama.cpp.' in toasts)
+            await self.wait_for(pilot, lambda: app.backend_name == 'llama.cpp')
+
+    async def test_slash_backend_without_presets_says_so(self):
+        from App.tui.pickers import PickerModal
+        session = rich_session(self.folder)
+        session.client.presets_data = {'presets': [], 'error': 'The Strata presets could not be listed.'}
+        app = self.app(session)
+        async with app.run_test(size=(120, 36)) as pilot:
+            toasts = capture_toasts(app)
+            await pilot.pause()
+            await self.type_line(pilot, '/backend strata')  # With an argument: straight to the presets.
+            await self.wait_for(pilot, lambda: 'The Strata presets could not be listed.' in toasts)
+            self.assertNotIsInstance(app.screen, PickerModal)
+            session.client.presets_data = {'presets': []}
+            await self.type_line(pilot, '/backend')
+            await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))
+            await pilot.press('down', 'enter')
+            await self.wait_for(pilot, lambda: any('No Strata presets' in t for t in toasts))
+            self.assertFalse([c for c in session.client.calls if c[0] == 'set_backend'])
+
+    async def test_backend_waits_for_the_running_turn(self):
+        from App.tui.pickers import PickerModal
+        session = rich_session(self.folder, [delta('working')], block=True)
+        session.block_seconds = 30
+        app = self.app(session)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            await self.type_line(pilot, 'go')
+            await self.wait_for(pilot, lambda: app.runner.busy and app.chat is not None)
+            await self.type_line(pilot, '/backend llamacpp')
+            palette_entry(app, 'Backend').run()
+            await pilot.pause(0.2)
+            self.assertNotIsInstance(app.screen, PickerModal)
+            self.assertEqual([str(item) for item in app.queued], ['/backend llamacpp', 'Backend'])
+            self.assertFalse([c for c in session.client.calls if c[0] == 'set_backend'])
+            session.release.set()
+            await self.wait_for(pilot, lambda: ('set_backend', 'llamacpp', None) in session.client.calls)
+            await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))  # Then the palette's picker.
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: not app.queued and not app._inflight)
 
     async def test_sessions_modal_opens_conversation(self):
         from App.tui.pickers import SessionsModal
@@ -694,6 +787,27 @@ class FinalReviewTests(PaletteTests):
             self.assertIn('gemma-12b', getattr(mode_line, 'plain', str(mode_line)))
         self.assertTrue(taken_while_busy)
         self.assertNotIn(True, taken_while_busy)  # Never during a turn: those events are run_turn's.
+
+    async def test_idle_backend_switch_from_another_terminal(self):
+        session = rich_session(self.folder)
+        idle = []
+
+        def take_idle_events():
+            events, idle[:] = list(idle), []
+            return events
+
+        session.take_idle_events = take_idle_events
+        app = self.app(session)
+        toasts = capture_toasts(app)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            await self.wait_for(pilot, lambda: app.backend_name == 'llama.cpp')
+            session.client.state_data = dict(session.client.state_data, backend='strata', model='Gemma Fast')
+            idle.append(ev('model', path='Gemma Fast', unloaded=False, backend='strata', switched=True))
+            await self.wait_for(pilot, lambda: 'Backend switched to Strata.' in toasts)
+            await self.wait_for(pilot, lambda: app.model_name == 'Gemma Fast' and app.backend_name == 'Strata')
+            self.assertIn('Gemma Fast · Strata', str(app.screen.query_one('#mode-line').content))
+            self.assertEqual(toasts.count('Backend switched to Strata.'), 1)
 
     async def test_failed_reconnect_says_queued_items_wait(self):
         from App.tui.widgets import StatusNote

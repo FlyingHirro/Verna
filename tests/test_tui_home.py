@@ -139,6 +139,53 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(app.mode, 'auto')
 
+    async def test_home_input_bar_follows_the_mode(self):
+        from textual.color import Color
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            panel = app.screen.query_one('#input-panel')
+            variables = app.theme_variables
+            seen = []
+            for _ in range(4):
+                mode = app.mode
+                self.assertEqual([c for c in ('-chat', '-auto', '-plan') if panel.has_class(c)], ['-' + mode])
+                self.assertEqual(panel.styles.border_left[1], Color.parse(variables['mode-' + mode]))
+                line = app.screen.query_one('#mode-line').content
+                self.assertIn(variables['mode-' + mode].lower(), str(line.spans[0].style).lower())
+                seen.append(mode)
+                await pilot.press('tab')
+                await pilot.pause()
+            self.assertEqual(seen, ['chat', 'auto', 'plan', 'chat'])
+            app.theme = 'verna-light'  # A theme change keeps the bar in the mode's colour.
+            await pilot.pause()
+            self.assertEqual(panel.styles.border_left[1], Color.parse(app.theme_variables['mode-' + app.mode]))
+
+    async def test_accent_is_white_in_verna_dark(self):
+        from App.tui.app import THEMES
+        dark, light, contrast = THEMES['verna-dark'], THEMES['verna-light'], THEMES['verna-contrast']
+        white = '#f2f4f8'
+        self.assertEqual((dark.primary, dark.accent), (white, white))
+        self.assertEqual((dark.variables['verna-na'], dark.variables['mode-chat']), (white, white))
+        self.assertEqual((contrast.primary, contrast.variables['verna-na'], contrast.variables['mode-chat']),
+                         ('#ffffff', '#ffffff', '#ffffff'))
+        self.assertEqual((light.primary, light.variables['verna-na'], light.variables['mode-chat']),
+                         ('#1f2330', '#1f2330', '#1f2330'))
+        # Auto and Plan keep their colours.
+        self.assertEqual((dark.variables['mode-auto'], dark.variables['mode-plan']), ('#9ece6a', '#7aa2f7'))
+        self.assertEqual((light.variables['mode-auto'], light.variables['mode-plan']), ('#3d7a1f', '#2f5bb7'))
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            self.assertEqual(app.theme, 'verna-dark')
+            for name in ('verna-na', 'mode-chat', 'primary', 'accent'):
+                self.assertEqual(app.theme_variables[name].lower(), white, name)
+            logo = app.screen.query_one('#logo').content
+            self.assertTrue(any(white in str(span.style).lower() for span in logo.spans))
+            self.assertFalse(any('f2a65a' in str(span.style).lower() for span in logo.spans))
+            tip = app.screen.query_one('#tip').content
+            self.assertIn(white, str(tip.spans[0].style).lower())
+
     async def test_small_terminal_uses_compact_wordmark(self):
         app = self.app()
         async with app.run_test(size=(58, 20)) as pilot:

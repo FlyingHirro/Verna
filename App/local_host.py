@@ -528,6 +528,12 @@ class LocalHost:
             return 200, {**self.engine.listar_modelos(), 'backend': 'llamacpp', 'loaded': loaded}
         if method == 'POST' and path == '/v1/model':
             return self.set_model(data)
+        if method == 'GET' and path == '/v1/backend':
+            return 200, self.backend_state()
+        if method == 'GET' and path == '/v1/backend/presets':
+            return 200, self.backend_presets()
+        if method == 'POST' and path == '/v1/backend':
+            return self.set_backend(data)
         if method == 'GET' and path == '/v1/thinking':
             return 200, {'options': self.engine.obter_opcoes_nivel_thinking(), 'current': self.engine.obter_nivel_thinking()}
         if method == 'GET' and path == '/v1/tools':
@@ -830,6 +836,61 @@ class LocalHost:
         self.broadcast('model', event)
         return 200, {**result, **extra, 'backend': 'strata'}
 
+    def backend_state(self):
+        """The chat backend and the saved Strata preset (never URLs, keys or launch state)."""
+        try:
+            result = self.engine.obter_backend()
+        except Exception:
+            result = None
+        if not isinstance(result, dict) or result.get('backend') not in BACKENDS:
+            backend, preset = self._backend()
+            return {'backend': backend, 'strata': {'preset': preset, 'installed': None}}
+        strata = result.get('strata') if isinstance(result.get('strata'), dict) else {}
+        return {'backend': result['backend'],
+                'strata': {'preset': strata.get('preset'), 'installed': strata.get('installed')}}
+
+    def backend_presets(self):
+        """Saved Strata presets: names, model and context only."""
+        try:
+            result = self.engine.listar_presets_strata()
+        except Exception:
+            result = {'ok': False}
+        presets = [{'name': item['name'], 'model': item.get('model'), 'context': item.get('context')}
+                   for item in (result.get('presets') if isinstance(result, dict) else None) or []
+                   if isinstance(item, dict) and isinstance(item.get('name'), str) and item['name']]
+        listing = {'presets': presets}
+        if not isinstance(result, dict) or not result.get('ok'):
+            listing['error'] = STRATA_PRESETS_ERROR
+        return listing
+
+    def set_backend(self, data):
+        """Switch the chat backend (llama.cpp or Strata, with one of its saved presets)."""
+        client = self.client(data.get('client_id'))
+        backend, preset = data.get('backend'), data.get('preset')
+        if backend not in BACKENDS:
+            raise ValueError('backend must be llamacpp or strata.')
+        if backend == 'strata' and preset is not None:
+            if not isinstance(preset, str) or not preset.strip():
+                raise ValueError('Name one of the saved Strata presets.')
+            listing = self.backend_presets()
+            if listing.get('error'):
+                return 409, {'ok': False, 'error': listing['error']}
+            if preset not in {item['name'] for item in listing['presets']}:
+                raise ValueError('Choose one of the saved Strata presets.')
+        elif backend == 'llamacpp':
+            preset = None  # Keeps the saved Strata preset.
+        with self.condition:
+            if client.running is not None:
+                return 409, {'ok': False, 'error': 'Wait for the current answer to finish.'}
+        result = self.engine.definir_backend(backend, preset)
+        if not isinstance(result, dict) or not result.get('ok'):
+            error = result.get('error') if isinstance(result, dict) else None
+            return 409, {'ok': False, 'error': _english_error(error, 'Could not switch the backend.')}
+        saved = result.get('preset')
+        self.broadcast('model', {'path': saved if backend == 'strata' else None, 'unloaded': False,
+                                 'backend': backend, 'switched': True})
+        return 200, {'ok': True, 'backend': backend, 'preset': saved}
+
     def conversation_action(self, data):
         client = self.client(data.get('client_id'))
         action = data.get('action')
@@ -860,6 +921,8 @@ class LocalHost:
 
 
 STRATA_PICK = 'The active backend is Strata; pick one of its saved presets (type /model to list them).'
+STRATA_PRESETS_ERROR = 'The Strata presets could not be listed. Check that Strata is installed, or pick a preset in the desktop Settings.'
+BACKENDS = ('llamacpp', 'strata')
 STRATA_LIST_ERROR = 'The active backend is Strata and its presets could not be listed; pick a preset in the desktop Settings.'
 
 _ENGINE_REFUSALS = (

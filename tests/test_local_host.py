@@ -898,6 +898,82 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual((self.folder / 'a.txt').read_bytes(), b'new')
         self.release.set()
 
+    # --- inference backend --------------------------------------------------
+
+    def backend_engine(self):
+        self.engine.obter_backend.return_value = {'ok': True, 'backend': 'llamacpp', 'strata': {
+            'preset': 'Qwen Flash', 'url': 'http://127.0.0.1:8099', 'installed': True,
+            'state': {'api_key': 'secret', 'loaded': False}}}
+        self.engine.listar_presets_strata.return_value = {'ok': True, 'presets': [
+            {'name': 'Qwen Flash', 'model': 'Qwen3.5-35B', 'context': 131072, 'tuned': True, 'api_key': 'x'},
+            {'name': 'Gemma Fast', 'model': 'gemma-3-12b', 'context': 32768, 'tuned': False}]}
+        self.engine.definir_backend.return_value = {'ok': True, 'backend': 'strata', 'preset': 'Gemma Fast'}
+
+    def test_backend_routes_report_and_switch(self):
+        self.backend_engine()
+        client = self.session()['client_id']
+        stream = self.stream(client)
+        state = self.http('GET', '/v1/backend').json()
+        self.assertEqual(state['backend'], 'llamacpp')
+        self.assertEqual((state['strata']['preset'], state['strata']['installed']), ('Qwen Flash', True))
+        self.assertNotIn('secret', json.dumps(state))
+        presets = self.http('GET', '/v1/backend/presets').json()
+        self.assertEqual(presets['presets'], [{'name': 'Qwen Flash', 'model': 'Qwen3.5-35B', 'context': 131072},
+                                              {'name': 'Gemma Fast', 'model': 'gemma-3-12b', 'context': 32768}])
+        response = self.http('POST', '/v1/backend', {'client_id': client, 'backend': 'strata', 'preset': 'Gemma Fast'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['backend'], 'strata')
+        self.engine.definir_backend.assert_called_once_with('strata', 'Gemma Fast')
+        event = stream.next('model')['data']
+        self.assertEqual((event['backend'], event['path'], event['unloaded']), ('strata', 'Gemma Fast', False))
+        self.engine.definir_backend.return_value = {'ok': True, 'backend': 'llamacpp', 'preset': 'Gemma Fast'}
+        response = self.http('POST', '/v1/backend', {'client_id': client, 'backend': 'llamacpp'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.engine.definir_backend.assert_called_with('llamacpp', None)
+        self.assertEqual(stream.next('model')['data']['backend'], 'llamacpp')
+
+    def test_backend_switch_validates_input(self):
+        self.backend_engine()
+        client = self.session()['client_id']
+        for body in ({'backend': 'ollama'}, {'backend': None}, {'backend': 'strata', 'preset': 'Unknown'},
+                     {'backend': 'strata', 'preset': 7}):
+            response = self.http('POST', '/v1/backend', {'client_id': client, **body})
+            self.assertEqual(response.status_code, 400, body)
+            self.assertTrue(response.json()['error'].isascii(), response.json())
+        self.assertEqual(self.http('POST', '/v1/backend', {'backend': 'llamacpp'}).status_code, 404)  # No client.
+        self.engine.definir_backend.assert_not_called()
+        self.engine.listar_presets_strata.return_value = {'ok': False, 'error': 'Strata não encontrado', 'presets': []}
+        response = self.http('POST', '/v1/backend', {'client_id': client, 'backend': 'strata', 'preset': 'Qwen Flash'})
+        self.assertEqual(response.status_code, 409)
+        self.assertNotIn('não', response.json()['error'])
+        listing = self.http('GET', '/v1/backend/presets').json()
+        self.assertEqual(listing['presets'], [])
+        self.assertNotIn('não', listing['error'])
+        self.engine.definir_backend.assert_not_called()
+
+    def test_backend_switch_refusals_are_english(self):
+        self.backend_engine()
+        client = self.session()['client_id']
+        self.engine.definir_backend.return_value = {'ok': False, 'error': 'Aguarde a geração terminar antes de trocar o backend.'}
+        response = self.http('POST', '/v1/backend', {'client_id': client, 'backend': 'llamacpp'})
+        self.assertEqual((response.status_code, response.json()['error']), (409, 'Wait for the current answer to finish.'))
+        self.engine.definir_backend.return_value = {'ok': False, 'error': 'Falha ao salvar a configuração'}
+        response = self.http('POST', '/v1/backend', {'client_id': client, 'backend': 'llamacpp'})
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(response.json()['error'].startswith('Could not switch the backend.'))
+
+    def test_backend_switch_refused_while_running(self):
+        self.backend_engine()
+        self.release.clear()
+        client = self.session()['client_id']
+        stream = self.stream(client)
+        self.assertEqual(self.message(client).status_code, 202)
+        response = self.http('POST', '/v1/backend', {'client_id': client, 'backend': 'strata', 'preset': 'Qwen Flash'})
+        self.assertEqual((response.status_code, response.json()['error']), (409, 'Wait for the current answer to finish.'))
+        self.engine.definir_backend.assert_not_called()
+        self.release.set()
+        stream.next('finished')
+
 
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 

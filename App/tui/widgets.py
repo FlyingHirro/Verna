@@ -19,15 +19,15 @@ from App.cli.render import _one_line, _result_error, parse_args, tool_ok
 # Fallbacks for the theme variables the screens read (see VernaApp.get_theme_variable_defaults).
 PALETTE = {
     'verna-ver': '#626a7e',
-    'verna-na': '#f2a65a',
+    'verna-na': '#f2f4f8',
     'verna-muted': '#8a91a5',
     'verna-text': '#e4e7ee',
-    'mode-chat': '#f2a65a',
+    'mode-chat': '#f2f4f8',
     'mode-auto': '#9ece6a',
     'mode-plan': '#7aa2f7',
 }
 _THEME_FALLBACKS = {
-    'primary': '#f2a65a',
+    'primary': '#f2f4f8',
     'secondary': '#7aa2f7',
     'success': '#9ece6a',
     'warning': '#e0af68',

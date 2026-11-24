@@ -13,13 +13,11 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from App.cli.render import parse_args, tool_ok, tool_summary
-from App.tui.screens import mode_line
+from App.tui.screens import show_mode
 from App.tui.side import SidePanel
-from App.tui.widgets import (QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, palette,
-                             tool_key)
+from App.tui.widgets import QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, tool_key
 
 PLACEHOLDER = 'Ask a follow-up…'
-MODE_CLASSES = ('-chat', '-auto', '-plan')
 
 
 class ChatScreen(Screen):
@@ -86,10 +84,7 @@ class ChatScreen(Screen):
         self.query_one('#prompt', PromptInput).focus()
 
     def show_mode_line(self) -> None:
-        self.query_one('#mode-line', Static).update(mode_line(self.app, palette(self.app)))
-        panel = self.query_one('#chat-input')
-        panel.remove_class(*MODE_CLASSES)
-        panel.add_class('-' + self.app.mode)
+        show_mode(self, 'chat-input')
 
     # --- turn lifecycle ---------------------------------------------------------
 

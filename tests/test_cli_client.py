@@ -444,6 +444,36 @@ class CliClientTests(unittest.TestCase):
         self.assertGreaterEqual(seen[1][1], 600)
         self.assertEqual(seen[2][1], 10)
 
+    def test_backend_routes(self):
+        engine, host = self.start_host('cli')
+        engine.obter_backend.return_value = {'ok': True, 'backend': 'llamacpp',
+                                             'strata': {'preset': 'Fast', 'installed': True, 'url': 'x', 'state': {}}}
+        engine.listar_presets_strata.return_value = {'ok': True, 'presets': [{'name': 'Fast', 'model': 'm', 'context': 8}]}
+        engine.definir_backend.return_value = {'ok': True, 'backend': 'strata', 'preset': 'Fast'}
+        client = self.client_for(host)
+        client.open_session(str(self.folder))
+        reader = self.reader(client)
+        self.assertEqual(client.backend(), {'backend': 'llamacpp', 'strata': {'preset': 'Fast', 'installed': True}})
+        self.assertEqual(client.backend_presets(), {'presets': [{'name': 'Fast', 'model': 'm', 'context': 8}]})
+        seen = []
+        real = requests.Session.request
+
+        def request(session, method, url, **kw):
+            seen.append((url.rsplit('/', 1)[-1], kw.get('timeout'), kw.get('json')))
+            return real(session, method, url, **kw)
+
+        with patch.object(requests.Session, 'request', request):
+            self.assertEqual(client.set_backend('strata', 'Fast')['backend'], 'strata')
+        self.assertEqual(seen[0][0], 'backend')
+        self.assertGreaterEqual(seen[0][1], 600)  # Switching can stop and start a server.
+        self.assertEqual((seen[0][2]['backend'], seen[0][2]['preset'], seen[0][2]['client_id']),
+                         ('strata', 'Fast', client.client_id))
+        engine.definir_backend.assert_called_once_with('strata', 'Fast')
+        self.assertEqual(reader.next('model')['data']['backend'], 'strata')
+        with self.assertRaises(HostError) as caught:
+            client.set_backend('ollama')
+        self.assertEqual(caught.exception.status, 400)
+
     def test_owner_close_releases_engine_before_registration(self):
         engine, host = self.start_host('cli')
         seen = {}

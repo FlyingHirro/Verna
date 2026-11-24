@@ -32,8 +32,17 @@ HomeScreen {
     max-width: 78;
     height: auto;
     background: $surface;
-    border-left: outer $primary;
+    border-left: outer $mode-chat;
     padding: 1 2 1 2;
+}
+
+/* The bar follows the mode (Tab), as on the chat screen. */
+#input-panel.-auto {
+    border-left: outer $mode-auto;
+}
+
+#input-panel.-plan {
+    border-left: outer $mode-plan;
 }
 
 #prompt {

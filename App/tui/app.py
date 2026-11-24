@@ -49,9 +49,9 @@ clock = time.monotonic
 
 VERNA_DARK = Theme(
     name='verna-dark',
-    primary='#f2a65a',
+    primary='#f2f4f8',  # The accent is white (it was orange).
     secondary='#7aa2f7',
-    accent='#f2a65a',
+    accent='#f2f4f8',
     foreground='#e4e7ee',
     background='#0e1016',
     surface='#151821',
@@ -64,9 +64,9 @@ VERNA_DARK = Theme(
 )
 VERNA_LIGHT = Theme(
     name='verna-light',
-    primary='#b5591a',
+    primary='#1f2330',  # White would vanish on the light background: near-black instead.
     secondary='#2f5bb7',
-    accent='#b5591a',
+    accent='#1f2330',
     foreground='#1f2330',
     background='#f7f5f0',
     surface='#ebe7de',
@@ -75,14 +75,14 @@ VERNA_LIGHT = Theme(
     warning='#9a6a00',
     error='#c22d48',
     dark=False,
-    variables={'verna-ver': '#8a8f9c', 'verna-na': '#b5591a', 'verna-muted': '#5f6575',
-               'verna-text': '#1f2330', 'mode-chat': '#b5591a', 'mode-auto': '#3d7a1f', 'mode-plan': '#2f5bb7'},
+    variables={'verna-ver': '#8a8f9c', 'verna-na': '#1f2330', 'verna-muted': '#5f6575',
+               'verna-text': '#1f2330', 'mode-chat': '#1f2330', 'mode-auto': '#3d7a1f', 'mode-plan': '#2f5bb7'},
 )
 VERNA_CONTRAST = Theme(
     name='verna-contrast',
-    primary='#ffb000',
+    primary='#ffffff',
     secondary='#5fd7ff',
-    accent='#ffb000',
+    accent='#ffffff',
     foreground='#ffffff',
     background='#000000',
     surface='#0c0c0c',
@@ -91,8 +91,8 @@ VERNA_CONTRAST = Theme(
     warning='#ffd700',
     error='#ff5f5f',
     dark=True,
-    variables={'verna-ver': '#bcbcbc', 'verna-na': '#ffb000', 'verna-muted': '#d0d0d0',
-               'verna-text': '#ffffff', 'mode-chat': '#ffb000', 'mode-auto': '#5fff5f', 'mode-plan': '#5fd7ff'},
+    variables={'verna-ver': '#bcbcbc', 'verna-na': '#ffffff', 'verna-muted': '#d0d0d0',
+               'verna-text': '#ffffff', 'mode-chat': '#ffffff', 'mode-auto': '#5fff5f', 'mode-plan': '#5fd7ff'},
 )
 THEMES = {theme.name: theme for theme in (VERNA_DARK, VERNA_LIGHT, VERNA_CONTRAST)}
 THEME_LABELS = {'verna-dark': 'Verna dark', 'verna-light': 'Verna light', 'verna-contrast': 'Verna high contrast'}
@@ -101,6 +101,7 @@ THEME_ALIASES = {'dark': 'verna-dark', 'light': 'verna-light', 'contrast': 'vern
 DEFAULT_THEME = 'verna-dark'
 TUI_COMMAND_HELP = (  # The full-screen app's own slash commands: (name, arguments, what it does).
     ('theme', '[dark|light|contrast]', 'switch the colour theme'),
+    ('backend', '[llamacpp|strata]', 'switch the inference backend: llama.cpp or Strata'),
     ('copy', '', 'copy the last answer'),
     ('export', '', 'write the conversation to a Markdown file here'),
     ('sessions', '', "this folder's conversations (Ctrl+L)"),
@@ -183,8 +184,13 @@ def backend_label(state: dict) -> str:
     return 'Strata' if state.get('backend') == 'strata' else 'llama.cpp'
 
 
+BACKENDS = (('llamacpp', 'llama.cpp'), ('strata', 'Strata'))  # /backend: (host name, label).
+BACKEND_ALIASES = {'llamacpp': 'llamacpp', 'llama.cpp': 'llamacpp', 'llama': 'llamacpp', 'strata': 'strata'}
+NO_PRESETS = 'No Strata presets are saved yet. Create one in Strata, or pick one in the desktop Settings.'
+
+
 MUTATING = frozenset({'new', 'clear', 'resume', 'sessions', 'model', 'effort', 'permissions', 'rename',
-                      'auto', 'undo'})  # Wait for the running turn (read-only commands run at once).
+                      'auto', 'undo', 'backend'})  # Wait for the running turn (read-only commands run at once).
 
 
 class QueuedAction:
@@ -263,6 +269,7 @@ class VernaApp(App):
         self._quitting = False
         self._reconnecting = False
         self._inflight = 0        # Counted command / picker / !shell work (see work()).
+        self._own_switch = None   # The backend this terminal is switching to (its toast comes from /backend).
         self._hook(session)
         self.turns_finished = 0
         self.context_max = None
@@ -539,6 +546,8 @@ class VernaApp(App):
             self.action_changes()
         elif name == 'undo':
             self.action_undo(from_queue=True)  # handle_line already queued it while busy.
+        elif name == 'backend':
+            self.action_backend(arg, from_queue=True)
 
     # Command workers (threads): host calls happen here, never on the UI thread.
 
@@ -862,7 +871,12 @@ class VernaApp(App):
             if not isinstance(event, dict) or event.get('kind') != 'model':
                 continue
             data = event.get('data') if isinstance(event.get('data'), dict) else {}
-            if data.get('unloaded'):
+            if data.get('switched'):
+                label = dict(BACKENDS).get(data.get('backend'))
+                if label and label != self.backend_name and data.get('backend') != self._own_switch:
+                    self.backend_name = label
+                    self.notify(f'Backend switched to {label}.', timeout=4)
+            elif data.get('unloaded'):
                 self.model_name = 'no model'
                 self.notify('The model was unloaded.', timeout=4)
             else:
@@ -1102,6 +1116,81 @@ class VernaApp(App):
             return
         self._from_worker(self.notify, f"Skill {name} {'on' if active else 'off'}.", timeout=3)
         self._from_worker(self.refresh_state)
+
+    # --- inference backend ------------------------------------------------------------
+
+    def action_backend(self, arg: str = '', from_queue: bool = False) -> None:
+        """/backend and the palette's Backend: pick llama.cpp or Strata (then a Strata preset)
+        and switch. It waits for the running turn, like the other session-changing commands."""
+        if not from_queue and self.must_wait():
+            self.queue(QueuedAction('Backend', lambda: self.action_backend(arg, from_queue=True)))
+            return
+        wanted = None
+        if arg:
+            wanted = BACKEND_ALIASES.get(arg.strip().lower())
+            if wanted is None:
+                self.notify(f'Unknown backend {arg}. Choose: llamacpp, strata.', severity='warning')
+                return
+        elif self.list_modal_open():
+            return
+        self.work(lambda: self._switch_backend(wanted))
+
+    def _switch_backend(self, wanted: str | None) -> None:
+        """Command worker: the pickers block this thread, never the UI."""
+        from App.cli.client import HostError
+        client = self.session.client
+        try:
+            state = client.backend() or {}
+            strata = state.get('strata') if isinstance(state.get('strata'), dict) else {}
+            backend = wanted
+            if backend is None:
+                current = state.get('backend')
+                index = self.pick('Inference backend',
+                                  [('* ' if key == current else '  ') + label for key, label in BACKENDS])
+                if index is None:
+                    return
+                backend = BACKENDS[index][0]
+            preset = None
+            if backend == 'strata':
+                listing = client.backend_presets() or {}
+                names = [str(p['name']) for p in listing.get('presets') or [] if isinstance(p, dict) and p.get('name')]
+                if not names:
+                    self._from_worker(self.notify, str(listing.get('error') or NO_PRESETS), severity='error')
+                    return
+                saved = strata.get('preset')
+                details = {str(p['name']): p for p in listing['presets'] if isinstance(p, dict) and p.get('name')}
+                labels = []
+                for name in names:
+                    model = details[name].get('model')
+                    labels.append(('* ' if name == saved else '  ') + name + (f'  ({model})' if model else ''))
+                index = self.pick('Strata preset', labels)
+                if index is None:
+                    return
+                preset = names[index]
+            self._from_worker(self.notify, f'Switching to {dict(BACKENDS)[backend]}…', timeout=4)
+            self._own_switch = backend
+            try:
+                client.set_backend(backend, preset)
+            except Exception:
+                self._own_switch = None
+                raise
+        except HostLost:
+            self._from_worker(self._lost_during_command)
+            return
+        except HostError as exc:  # The host's refusals are English.
+            self._from_worker(self.notify, str(exc), severity='error')
+            return
+        except Exception as exc:
+            self._from_worker(self.notify, f'Could not switch the backend: {exc}', severity='error')
+            return
+        self._from_worker(self._backend_switched, backend)
+
+    def _backend_switched(self, backend: str) -> None:
+        self._own_switch = None
+        self.notify(f'Backend switched to {dict(BACKENDS)[backend]}.', timeout=4)
+        self.backend_name = dict(BACKENDS)[backend]
+        self.refresh_state()  # The model and context follow the backend.
+        self.refresh_side()
 
     # --- changes and undo ----------------------------------------------------------
 
