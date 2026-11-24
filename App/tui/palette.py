@@ -47,6 +47,8 @@ def entries(app) -> list:
         Entry('Model', 'Switch the model', 'ctrl+k', app.action_model),
         Entry('Files', 'Attach a file (@)', '@', app.action_files),
         Entry('Skills', 'Browse skills, turn them on or off', '', app.action_skills),
+        Entry('Changes', 'Files changed in this conversation, with diffs', '', app.action_changes),
+        Entry('Undo', 'Restore files Verna changed', '', app.action_undo),
         Entry('Theme', 'Verna dark, light or high contrast', '', app.action_theme),
         Entry('Toggle side panel', 'Show or hide the right column', 'ctrl+b', app.action_toggle_side),
         Entry('Toggle deep research', 'Deep research for the next message', '', app.action_toggle_deep),

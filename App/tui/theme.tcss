@@ -306,7 +306,7 @@ CommandOutput {
 
 /* --- pickers: models, effort, sessions, skills, files, themes ------------- */
 
-PickerModal, SessionsModal, SkillsModal, FileFinderModal {
+PickerModal, SessionsModal, SkillsModal, FileFinderModal, ChangesModal, UndoModal {
     align: center middle;
     background: $background 70%;
 }
@@ -332,5 +332,17 @@ PickerModal, SessionsModal, SkillsModal, FileFinderModal {
 }
 
 #picker-options:focus {
+    border: none;
+}
+
+.changes-options, #undo-files {
+    height: auto;
+    max-height: 18;
+    border: none;
+    background: $surface;
+    padding: 0;
+}
+
+.changes-options:focus, #undo-files:focus {
     border: none;
 }

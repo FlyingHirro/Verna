@@ -28,6 +28,7 @@ from App.cli import reconnect as shared_reconnect
 from App.cli.client import HostLost
 from App.tui import side
 from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
+from App.tui.changes import ChangesModal, UndoModal, changed_tasks, count_files
 from App.tui.chat import ChatScreen
 from App.tui.modals import ConfirmModal, HelpModal, MenuModal, RequestModal
 from App.tui.palette import VernaCommands
@@ -96,7 +97,7 @@ THEME_LABELS = {'verna-dark': 'Verna dark', 'verna-light': 'Verna light', 'verna
 THEME_ALIASES = {'dark': 'verna-dark', 'light': 'verna-light', 'contrast': 'verna-contrast',
                  'high-contrast': 'verna-contrast', 'hc': 'verna-contrast'}
 DEFAULT_THEME = 'verna-dark'
-TUI_COMMANDS = ('theme', 'copy', 'export', 'sessions', 'files', 'side', 'keys')
+TUI_COMMANDS = ('theme', 'copy', 'export', 'sessions', 'files', 'side', 'keys', 'changes', 'undo')
 
 
 def settings_path() -> Path:
@@ -224,6 +225,7 @@ class VernaApp(App):
         self.deep_next = False
         self.runner = TurnRunner(self, session)
         self.chat = None
+        self.changes_count = None  # Files changed in this conversation (None: unknown).
         self.queued = []
         self.created = []         # Sessions made by reconnecting (closed by run_tui).
         self.cmd_state = {}       # ctx_used, ctx_max, rate, skills: what /status and /context read.
@@ -360,7 +362,8 @@ class VernaApp(App):
             'engine': commands.owner_label(session.connection),
             'skills': list(self.active_skills) or ['none'],
             'plan': side.plan_lines(steps),
-            'changes': '—',
+            'changes': [f"{self.changes_count} file{'s' if self.changes_count != 1 else ''}"]
+            if self.changes_count is not None else '—',
             'folder': [folder, f'verna {VERSION}'],
         }
 
@@ -483,6 +486,10 @@ class VernaApp(App):
             self.action_toggle_side()
         elif name == 'keys':
             self.action_help()
+        elif name == 'changes':
+            self.action_changes()
+        elif name == 'undo':
+            self.action_undo()
 
     # Command workers (threads): host calls happen here, never on the UI thread.
 
@@ -839,6 +846,7 @@ class VernaApp(App):
         finally:
             self.runner.finish()  # Only now may the next turn start (see TurnRunner).
         self.refresh_state()
+        self.refresh_changes()
         if getattr(self.session, 'lost', False) and self.connect is not None:
             self.start_reconnect()
             return
@@ -999,6 +1007,51 @@ class VernaApp(App):
             return
         self.call_from_thread(self.notify, f"Skill {name} {'on' if active else 'off'}.", timeout=3)
         self.call_from_thread(self.refresh_state)
+
+    # --- changes and undo ----------------------------------------------------------
+
+    def refresh_changes(self) -> None:
+        """Recount the files changed in this conversation (side panel), off the UI thread."""
+        self.run_worker(self._count_changes, thread=True, group='changes-count', exclusive=True,
+                        exit_on_error=False)
+
+    def _count_changes(self) -> None:
+        try:
+            count = count_files(self.session.client.changes())
+        except Exception:  # Best effort: the panel keeps what it had.
+            return
+        self.call_from_thread(self._set_changes_count, count)
+
+    def _set_changes_count(self, count: int) -> None:
+        self.changes_count = count
+        self.refresh_side()
+
+    def action_changes(self) -> None:
+        self.run_worker(lambda: self._load_changes(False), thread=True, group='changes', exit_on_error=False)
+
+    def action_undo(self) -> None:
+        self.run_worker(lambda: self._load_changes(True), thread=True, group='changes', exit_on_error=False)
+
+    def _load_changes(self, undo: bool) -> None:
+        try:
+            data = self.session.client.changes() or {}
+        except HostLost:
+            self.call_from_thread(self._lost_during_command)
+            return
+        except Exception as exc:
+            self.call_from_thread(self.notify, f'Could not list the changes: {exc}', severity='error')
+            return
+        self.call_from_thread(self._open_changes, data, undo)
+
+    def _open_changes(self, data: dict, undo: bool) -> None:
+        self._set_changes_count(count_files(data))
+        if not changed_tasks(data):
+            self.notify('Nothing to undo.' if undo else 'No files changed in this conversation.', timeout=3)
+            return
+        if undo:
+            self.push_screen(UndoModal(data, self.session.client.undo), callback=lambda _r: self.refresh_changes())
+        else:
+            self.push_screen(ChangesModal(data))
 
     def action_theme(self) -> None:
         if self.list_modal_open():
