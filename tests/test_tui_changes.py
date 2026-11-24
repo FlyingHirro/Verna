@@ -39,7 +39,13 @@ class ChangesTests(unittest.IsolatedAsyncioTestCase):
 
     def session(self, script=(), undo=None):
         session = rich_session(self.folder, script)
-        session.client.changes = lambda: sample()
+        session.client.diffs_asked = []
+
+        def changes(diffs=True):
+            session.client.diffs_asked.append(diffs)
+            return sample()
+
+        session.client.changes = changes
         session.client.undo_calls = []
 
         def do_undo(task_id, paths):
@@ -195,7 +201,9 @@ class ChangesTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             panel = app.chat.query_one('#side-changes')
             await self.wait_for(pilot, lambda: '4 files' in text_of(panel))
-            session.client.changes = lambda: {'tasks': []}
+            self.assertTrue(session.client.diffs_asked)
+            self.assertNotIn(True, session.client.diffs_asked)  # The count never fetches diffs.
+            session.client.changes = lambda diffs=True: {'tasks': []}
             app.refresh_changes()
             await self.wait_for(pilot, lambda: '0 files' in text_of(panel))
 

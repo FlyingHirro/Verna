@@ -378,6 +378,7 @@ class CliClientTests(unittest.TestCase):
         self.assertEqual(changes['tasks'][0]['task_id'], task['id'])
         self.assertEqual(changes['tasks'][0]['files'][0]['path'], name)
         self.assertIn('+new', changes['tasks'][0]['files'][0]['diff'])
+        self.assertIsNone(client.changes(diffs=False)['tasks'][0]['files'][0]['diff'])
         self.assertEqual(client.undo(task['id'], [name])['results'], [{'path': name, 'ok': True, 'state': 'restored'}])
         self.assertEqual(target.read_bytes(), b'old')
         with self.assertRaises(HostError):

@@ -14,6 +14,7 @@ import os
 import secrets
 import select
 import socket
+import sqlite3
 import threading
 import time
 import uuid
@@ -573,13 +574,14 @@ class LocalHost:
                          'permission_default': permissions.get_level(),
                          'conversation_id': client.conversation_id, 'folder': client.folder}
         if method == 'GET' and path == '/v1/changes':
-            return 200, self.changes(self.client(arg('client_id')))
+            return 200, self.changes(self.client(arg('client_id')), diffs=arg('diff') != '0')
         if method == 'POST' and path == '/v1/undo':
             return self.undo(data)
         return 404, {'error': 'Unknown operation.'}
 
-    def changes(self, client):
-        """Files the conversation's tasks changed, with capped diffs. SQLite and disk work run outside the host lock."""
+    def changes(self, client, diffs=True):
+        """Files the conversation's tasks changed, with capped diffs (none when ``diffs`` is False, e.g. for a
+        count). SQLite and disk work run outside the host lock."""
         with self.condition:
             cid = client.conversation_id
         if cid is None:
@@ -588,7 +590,7 @@ class LocalHost:
         summaries, _ = file_undo.listing(cid, tasks)
         result = []
         for task in summaries:
-            files = [{'path': name, 'state': 'changed', 'diff': _file_diff(cid, task['id'], name)}
+            files = [{'path': name, 'state': 'changed', 'diff': _file_diff(cid, task['id'], name) if diffs else None}
                      for name in task['files']]
             seen = set(task['files'])
             for item in task['unavailable']:
@@ -905,7 +907,7 @@ def _file_diff(conversation_id, task_id, path):
             return None
         before = (original or b'').decode('utf-8').splitlines(keepends=True)
         after = current.decode('utf-8').splitlines(keepends=True)
-    except (OSError, UnicodeDecodeError):
+    except (OSError, UnicodeDecodeError, sqlite3.Error):  # One file's diff fails, never the whole route.
         return None
     lines = list(itertools.islice(difflib.unified_diff(before, after, 'before', 'after'), DIFF_LINES + 1))
     shown = [line.rstrip('\r\n') for line in lines[:DIFF_LINES]]

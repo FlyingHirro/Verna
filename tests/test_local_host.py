@@ -820,6 +820,24 @@ class LocalHostTests(unittest.TestCase):
         fresh = self.session()['client_id']  # No conversation yet: nothing changed.
         self.assertEqual(self.http('GET', '/v1/changes', params={'client_id': fresh}).json(), {'tasks': []})
 
+    def test_changes_without_diffs_skips_them(self):
+        cid, task_id, client = self.changed_conversation()
+        path = self.seed_change(cid, task_id, self.folder / 'a.txt', b'one\n', b'two\n')
+        with patch.object(local_host, '_file_diff') as diff:
+            data = self.http('GET', '/v1/changes', params={'client_id': client, 'diff': '0'}).json()
+        diff.assert_not_called()
+        self.assertEqual(data['tasks'][0]['files'], [{'path': path, 'state': 'changed', 'diff': None}])
+
+    def test_changes_survive_a_sqlite_error_per_file(self):
+        import sqlite3
+        from App import file_undo
+        cid, task_id, client = self.changed_conversation()
+        path = self.seed_change(cid, task_id, self.folder / 'a.txt', b'one\n', b'two\n')
+        with patch.object(file_undo, 'original_bytes', side_effect=sqlite3.OperationalError('database is locked')):
+            response = self.http('GET', '/v1/changes', params={'client_id': client})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['tasks'][0]['files'], [{'path': path, 'state': 'changed', 'diff': None}])
+
     def test_undo_restores_selected_files_and_reports_per_file(self):
         cid, task_id, client = self.changed_conversation()
         first = self.seed_change(cid, task_id, self.folder / 'a.txt', b'old a', b'new a')

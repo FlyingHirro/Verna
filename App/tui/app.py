@@ -1025,7 +1025,7 @@ class VernaApp(App):
 
     def _count_changes(self, generation: int) -> None:
         try:
-            count = count_files(self.session.client.changes())
+            count = count_files(self.session.client.changes(diffs=False))
         except HostLost:
             self.call_from_thread(self._lost_during_command)
             return
