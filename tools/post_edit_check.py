@@ -6,6 +6,8 @@ failing or slow checker never fails the edit; it reports ``unavailable`` or
 against a baseline taken before the edit, so pre-existing errors are only counted.
 """
 import collections
+import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+from tools import tool_result
 
 TIMEOUT = 15.0
 MAX_NEW = 10
@@ -96,6 +100,68 @@ def compare(checker, baseline, after):
             new.append(error)
     return {'checker': checker, 'status': 'new_errors' if new else 'clean', 'new': new[:MAX_NEW],
             'preexisting_count': preexisting}
+
+
+def _target(name, args):
+    """The checkable file a successful call would change, or None."""
+    if not isinstance(args, dict) or not isinstance(args.get('path'), str):
+        return None
+    if name == 'file_ops':
+        if args.get('action') not in {'write', 'append', 'edit'} or args.get('dry_run'):
+            return None
+    elif name != 'write_file':
+        return None
+    path = Path(args['path']).expanduser().absolute()
+    return path if checker_for(path) else None
+
+
+def _sha256(path):
+    with open(path, 'rb') as source:
+        return hashlib.file_digest(source, 'sha256').hexdigest()
+
+
+@contextlib.contextmanager
+def track(name, args, cache):
+    """Yield ``attach(result)``: adds ``diagnostics`` to a successful edit's result.
+
+    Any failure inside the check leaves the tool result exactly as returned.
+    """
+    path = baseline = None
+    try:
+        path = _target(name, args)
+        if path is not None:
+            if not path.is_file():
+                baseline = []
+            else:
+                digest = _sha256(path)
+                baseline = cache.get(path, digest)
+                if baseline is None:
+                    report = run_check(path)
+                    baseline = report['errors'] if report['status'] == 'ok' else []
+                    if report['status'] == 'ok':
+                        cache.put(path, digest, baseline)
+    except Exception:
+        path = None
+
+    def attach(result):
+        if path is None:
+            return result
+        try:
+            report = tool_result.normalize(result)
+            if report['status'] != 'ok':
+                return result
+            after = run_check(path)
+            if after['status'] == 'ok':
+                cache.put(path, _sha256(path), after['errors'])
+            diagnostics = compare(after['checker'] or checker_for(path), baseline, after)
+            data = report['data']
+            report['data'] = ({**data, 'diagnostics': diagnostics} if isinstance(data, dict)
+                              else {'output': data, 'diagnostics': diagnostics})
+            return tool_result.dumps(report)
+        except Exception:
+            return result
+
+    yield attach
 
 
 class BaselineCache:

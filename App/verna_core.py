@@ -17,7 +17,7 @@ from tools.tool_protocol import json_tool_payload, decode_json_tool_response, va
 from tools.verification import VerificationState
 from tools.run_tests import take_receipt
 from tools.model_config import MODEL as MODELO, timeout as prazo
-from tools import tool_result, execution_control as execution, operation_guard, permissions
+from tools import tool_result, execution_control as execution, operation_guard, permissions, post_edit_check
 from App.harness import build_system_prompt, merge_system_messages
 from App.prompt_context import messages_for_request
 from App.runtime_harness import RuntimeHarness
@@ -326,6 +326,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_exhausted = False
         self._active_skills = {}
         self._loaded_tools = set()
+        self._edit_check_cache = post_edit_check.BaselineCache()
         self._failed_attempts = {}
         self._failed_mutations = {}
         self._restart_pending_mutations = set()
@@ -1576,8 +1577,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return json.dumps({'name': name, 'released': self._release_skill(name),
                                'active': list(self._active_skills)}, ensure_ascii=False)
         from App import file_undo
-        with file_undo.capture(nome, args, verify):
-            resultado = dispatch(nome, args)
+        with file_undo.capture(nome, args, verify),                 post_edit_check.track(nome, args, self._edit_check_cache) as attach_diagnostics:
+            resultado = attach_diagnostics(dispatch(nome, args))
         if nome in {'execute_code', 'run_command', 'process_session'}:
             # Skill scripts run in a child process. Refresh the owning runtime,
             # including after polling a command that originally yielded.

@@ -7,13 +7,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools import post_edit_check
+from tools import file_ops, post_edit_check, tool_result
 from tools.post_edit_check import checker_for, run_check, compare
 
 PYRIGHT = shutil.which('pyright', path=str(Path(sys.executable).parent)) or shutil.which('pyright')
 
 
-class CheckerTests(unittest.TestCase):
+class _TempDir(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='edit check ç ')
         self.addCleanup(self.temp.cleanup)
@@ -24,6 +24,8 @@ class CheckerTests(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+
+class CheckerTests(_TempDir):
     def test_checker_selection(self):
         self.assertEqual([checker_for(Path(n)) for n in ('a.py', 'b.mjs', 'c.json', 'd.md')],
                          ['pyright', 'node', 'json', None])
@@ -79,6 +81,68 @@ class CheckerTests(unittest.TestCase):
         cache.put(path, 'h1', [{'line': 1, 'rule': 'r', 'message': 'm'}])
         self.assertEqual(len(cache.get(path, 'h1')), 1)
         self.assertIsNone(cache.get(path, 'h2'))
+
+
+class TrackTests(_TempDir):
+    def run_tracked(self, args, cache):
+        from tools.post_edit_check import track
+        with track('file_ops', args, cache) as attach:
+            return attach(file_ops.run(args))
+
+    @unittest.skipUnless(PYRIGHT, 'pyright not installed')
+    def test_edit_introducing_error_reports_only_it(self):
+        path = self.write('m.py', 'import os\nprint(undefined_a)\n')
+        args = {'action': 'edit', 'path': str(path), 'find': 'import os', 'replacement': 'import os\nprint(undefined_b)'}
+        out = tool_result.normalize(self.run_tracked(args, post_edit_check.BaselineCache()))
+        d = out['data']['diagnostics']
+        self.assertEqual((d['status'], [e['message'].split('"')[1] for e in d['new']], d['preexisting_count']),
+                         ('new_errors', ['undefined_b'], 1))
+
+    def test_failed_dry_run_and_unchecked_files_are_untouched(self):
+        from tools.post_edit_check import track
+        md = self.write('n.md', 'a')
+        cases = ({'action': 'edit', 'path': str(md), 'find': 'a', 'replacement': 'b'},
+                 {'action': 'edit', 'path': str(self.write('x.json', '{}')), 'find': '{}', 'replacement': '[]',
+                  'dry_run': True},
+                 {'action': 'edit', 'path': str(self.write('y.json', '{}')), 'find': 'absent', 'replacement': '[]'})
+        for args in cases:
+            with patch('tools.post_edit_check.run_check', wraps=run_check) as checker, \
+                 track('file_ops', args, post_edit_check.BaselineCache()) as attach:
+                try:
+                    raw = file_ops.run(args)
+                except Exception as exc:  # the failed edit raises inside the core's dispatch
+                    raw = tool_result.dumps(str(exc), 'error')
+                self.assertEqual(attach(raw), raw)
+            if args['path'].endswith('.md') or args.get('dry_run'):
+                checker.assert_not_called()
+
+    def test_checker_crash_or_timeout_keeps_edit_result(self):
+        from tools.post_edit_check import track
+        path = self.write('c.json', '{}')
+        args = {'action': 'write', 'path': str(path), 'text': '{"a": 1}', 'overwrite': True}
+        with patch('tools.post_edit_check.run_check', return_value={'checker': 'json', 'status': 'timeout', 'errors': []}):
+            out = tool_result.normalize(self.run_tracked(args, post_edit_check.BaselineCache()))
+        self.assertEqual((out['status'], out['data']['diagnostics']['status']), ('ok', 'timeout'))
+        with patch('tools.post_edit_check.run_check', side_effect=RuntimeError('boom')), \
+             track('file_ops', args, post_edit_check.BaselineCache()) as attach:
+            raw = file_ops.run(args)
+            self.assertEqual(attach(raw), raw)
+
+    def test_new_file_has_empty_baseline_and_cache_reuses_after_state(self):
+        path = self.dir / 'new.json'
+        cache = post_edit_check.BaselineCache()
+        args = {'action': 'write', 'path': str(path), 'text': '{"a": 1', 'overwrite': True}
+        first = tool_result.normalize(self.run_tracked(args, cache))
+        self.assertEqual(first['data']['diagnostics']['status'], 'new_errors')
+        with patch('tools.post_edit_check.run_check', wraps=run_check) as checker:
+            second = tool_result.normalize(self.run_tracked({**args, 'text': '{"a": 2}'}, cache))
+        self.assertEqual(checker.call_count, 1)   # baseline came from the cache
+        self.assertEqual((second['data']['diagnostics']['status'],
+                          second['data']['diagnostics']['preexisting_count']), ('clean', 0))
+
+    def test_core_dispatch_attaches_diagnostics(self):
+        from App import verna_core
+        self.assertIn('post_edit_check.track(', Path(verna_core.__file__).read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':
