@@ -10,9 +10,39 @@ TEST_REQUIRED_EXTENSIONS = SOURCE_EXTENSIONS - {'.md', '.txt'}
 ARTIFACT_EXTENSIONS = {'.png','.jpg','.jpeg','.webp','.pdf','.glb','.obj','.csv','.xlsx','.docx','.pptx'}
 
 
+SKIPPED_DIRS = {'__pycache__', 'node_modules', 'outputs', 'before', 'site-packages'}
+# Folders that mark themselves as environments or caches (a virtualenv's
+# pyvenv.cfg, cargo's CACHEDIR.TAG), whatever they are called.
+_SKIP_MARKERS = ('pyvenv.cfg', 'CACHEDIR.TAG')
+# Large artifacts (datasets, PDFs, models) are re-hashed only when their size,
+# modification time or file identity changes; source files are always re-read.
+_LARGE_FILE = 1024 * 1024
+_large_digests = {}
+
+
 def _sha256(path):
+    stat = os.stat(path)
+    key = None
+    if stat.st_size >= _LARGE_FILE:
+        key = (os.path.normcase(str(path)), stat.st_size, stat.st_mtime_ns, stat.st_ino)
+        if key in _large_digests:
+            return _large_digests[key]
     with open(path, 'rb') as source:
-        return hashlib.file_digest(source, 'sha256').hexdigest()
+        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+    if key is not None:
+        if len(_large_digests) > 4096:
+            _large_digests.clear()
+        _large_digests[key] = digest
+    return digest
+
+
+def _skip_dir(folder, name):
+    if name.startswith('.') or name in SKIPPED_DIRS:
+        return True
+    path = Path(folder, name)
+    if path.is_symlink():
+        return True
+    return any((path / marker).is_file() for marker in _SKIP_MARKERS)
 
 
 def _snapshot(root, cache=None):
@@ -28,9 +58,9 @@ def project_snapshot(root):
     root = Path(root).resolve()
     files = {}
     for folder, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = [d for d in dirs if not d.startswith('.') and d not in
-                   {'__pycache__', 'node_modules', 'outputs', 'before'}
-                   and not Path(folder, d).is_symlink()]
+        # Virtualenvs, package and build caches are not the user's work and
+        # made the first edit (and every run_tests) hash thousands of files.
+        dirs[:] = [d for d in dirs if not _skip_dir(folder, d)]
         for name in names:
             path = Path(folder, name)
             if path.suffix.lower() in SOURCE_EXTENSIONS | ARTIFACT_EXTENSIONS and not path.is_symlink():
@@ -68,7 +98,7 @@ class VerificationState:
         path = Path(path).resolve()
         if path.is_relative_to(self.root):
             relative_dirs = path.relative_to(self.root).parts[:-1] if not path.is_dir() else path.relative_to(self.root).parts
-            if not any(part.startswith('.') or part in {'__pycache__', 'node_modules', 'outputs', 'before'}
+            if not any(part.startswith('.') or part in SKIPPED_DIRS
                        for part in relative_dirs) and path.suffix.lower() in SOURCE_EXTENSIONS | ARTIFACT_EXTENSIONS:
                 return
         if path.is_dir():

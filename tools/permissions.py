@@ -99,10 +99,38 @@ def _touches_app_source(name, args):
     return False
 
 
+def _destructive_delete(args, workspace):
+    """Deleting a folder (or anything recursively) cannot be undone from Changes."""
+    if args.get('action') != 'delete':
+        return False
+    if args.get('recursive'):
+        return True
+    path = args.get('path')
+    if not isinstance(path, str) or not path.strip():
+        return True
+    target = _real(path, workspace)
+    return os.path.isdir(target) or target == _real(workspace)
+
+
+def _session_cwd(args, workspace):
+    """process_session write/terminate act where the session was started
+    (by run_command/execute_code), not in the workspace the call names."""
+    try:
+        from tools.process_session import origin
+        source = origin(args.get('session_id'))
+    except Exception:
+        source = None
+    if not source:
+        return None  # Unknown session: not provably inside the project.
+    return (source.get('args') or {}).get('cwd') or workspace
+
+
 def _inside_project(name, args, workspace):
     if not workspace:
         return False
     if name == 'file_ops':
+        if _destructive_delete(args, workspace):
+            return False
         paths = [args.get('path')] + ([args.get('destination')] if args.get('action') in {'move', 'rename'} else [])
         return all(isinstance(p, str) and p.strip() and not _file_write_needs_confirmation(p, workspace)
                    for p in paths)
@@ -110,8 +138,17 @@ def _inside_project(name, args, workspace):
         path = args.get('path')
         return isinstance(path, str) and path.strip() and not _file_write_needs_confirmation(path, workspace)
     if name in _EXECUTION_TOOLS:
-        cwd = args.get('cwd') or workspace
-        return isinstance(cwd, str) and _inside(_real(cwd, workspace), _real(workspace))
+        cwd = _session_cwd(args, workspace) if name == 'process_session' else (args.get('cwd') or workspace)
+        if not isinstance(cwd, str):
+            return False
+        real = _real(cwd, workspace)
+        # Commands inside Verna's own folder can rewrite its source; that asks,
+        # like file edits there do.
+        app_root = _real(APP_ROOT)
+        if _inside(real, app_root) and not any(_inside(real, os.path.join(app_root, folder))
+                                               for folder in _APP_SCRATCH_DIRS):
+            return False
+        return _inside(real, _real(workspace))
     return False
 
 

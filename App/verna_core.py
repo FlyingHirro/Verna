@@ -1140,6 +1140,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     if mutating:
                         for key in ('path', 'destination', 'cwd', 'output_path', 'blend_file', 'salvar_em'):
                             if args.get(key):
+                                if key == 'cwd' and not self._watchable_folder(args[key]):
+                                    # A command run in the home folder or a drive root would
+                                    # snapshot (hash) everything under it.
+                                    continue
                                 self._verification.watch(args[key])
                         if nome in {'run_command', 'execute_code'}:
                             for path, write in operation_guard.command_resources(args):
@@ -1171,6 +1175,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         except Exception as exc:
             print(f"[tool UI] {exc}")
         return resultado
+
+    @staticmethod
+    def _watchable_folder(folder):
+        from App import cli_sessions
+        try:
+            return cli_sessions.trusted_folder(folder) is not None
+        except (OSError, ValueError, TypeError):
+            return False
 
     def _record_tool_outcome(self, nome, args, resultado, action_id, mutating):
         if nome == 'run_tests' and self._verification is not None:
