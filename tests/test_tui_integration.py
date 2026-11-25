@@ -115,7 +115,7 @@ class TuiOnRealHostTests(unittest.IsolatedAsyncioTestCase):
             return 'Tarefa cancelada.'
 
         engine = make_engine(run)
-        engine.cancelar_modo_autonomo.side_effect = lambda cid: cancelled.set() or True
+        engine.cancelar_modo_autonomo.side_effect = lambda cid, request_id=None: cancelled.set() or True
         app = self.make_app(engine)
         with patch.object(Session, 'cancel', autospec=True, side_effect=Session.cancel) as session_cancel:
             async with app.run_test(size=(110, 32)) as pilot:

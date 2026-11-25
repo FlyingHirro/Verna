@@ -20,10 +20,35 @@ from App.mobile_features import MobileFeatures, FILE_LIMIT
 from App import tailscale_connection
 
 
+class _Tail:
+    """The last `limit` characters of a growing text, appended in O(1)."""
+
+    def __init__(self, limit):
+        self.limit, self.parts, self.size = limit, [], 0
+
+    def add(self, text):
+        if text:
+            self.parts.append(text)
+            self.size += len(text)
+            if self.size > 2 * self.limit:
+                self.parts = [self.value()]
+                self.size = len(self.parts[0])
+
+    def clear(self):
+        self.parts, self.size = [], 0
+
+    def value(self):
+        return ''.join(self.parts)[-self.limit:]
+
+
 class MobileServer:
     def __init__(self, api, config_path=None):
         self.api = api
-        self.path = Path(config_path or Path(__file__).resolve().parents[1] / '.runtime' / 'mobile.json')
+        # The bearer token lets a phone send messages that run tools: it lives in
+        # the private data folder, not in the (cloud-synced) application folder.
+        from tools.toolkit_support import DATA_DIR
+        self.path = Path(config_path or Path(DATA_DIR) / 'mobile.json')
+        self.legacy_path = None if config_path else Path(__file__).resolve().parents[1] / '.runtime' / 'mobile.json'
         self.token = ''
         self.server = None
         self.thread = None
@@ -40,14 +65,16 @@ class MobileServer:
     def publish(self, kind, data):
         with self.condition:
             if kind in ('text', 'thought'):
+                # Chunks, joined only when a phone asks: rebuilding a 240 KB string
+                # per token ran on the inference thread under this lock.
                 cid = str(data.get('conversation_id'))
-                live = self.live.setdefault(cid, {'text': '', 'thought': ''})
+                live = self.live.setdefault(cid, {'text': _Tail(240000), 'thought': _Tail(120000)})
                 if kind == 'thought':
-                    live['thought'] = (live['thought'] + str(data.get('text', '')))[-120000:]
+                    live['thought'].add(str(data.get('text', '')))
                 elif data.get('kind') == 'reset':
-                    live['text'] = ''
+                    live['text'].clear()
                 elif data.get('kind') == 'delta':
-                    live['text'] = (live['text'] + str(data.get('text', '')))[-240000:]
+                    live['text'].add(str(data.get('text', '')))
             if kind == 'task' and data.get('status') not in ('queued', 'running', 'waiting', 'resuming'):
                 self.live.pop(str(data.get('conversation_id')), None)
             if kind == 'finished':
@@ -99,6 +126,15 @@ class MobileServer:
         """
         if self.server:
             return self.status()
+        legacy = self.legacy_path
+        if not self.path.exists() and legacy is not None and legacy.is_file():
+            # Keep the phone paired: move the saved token out of the synced folder.
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(legacy.read_text(encoding='utf-8'), encoding='utf-8')
+            try:
+                legacy.unlink()
+            except OSError:
+                pass
         if self.path.exists():
             saved = json.loads(self.path.read_text(encoding='utf-8'))
             self.token = saved.get('token', '')
@@ -227,16 +263,21 @@ class MobileServer:
         return int(value)
 
     def snapshot(self):
+        # In-memory state under the lock; SQLite reads after it, so publish() (on the
+        # inference thread, once per token) never waits for a phone's /v1/state.
+        # The database parts are read afterwards and are at least as new as `cursor`.
         with self.condition:
-            return {'protocol': 1, 'instance': self.instance, 'cursor': self.sequence,
-                    'capabilities': self.features.capabilities,
-                    'conversations': chats.listar_conversas(limite=200),
-                    'pending': dict(self.pending),
-                    'requests': [{k: v for k, v in r.items() if not k.startswith('_')}
-                                 for r in self.requests.values()],
-                    'live': {cid: dict(value) for cid, value in self.live.items()},
-                    'tasks': [{k: task.get(k) for k in ('id', 'conversation_id', 'objective', 'status')}
-                              for task in store.listing('task', limit=40)]}
+            state = {'protocol': 1, 'instance': self.instance, 'cursor': self.sequence,
+                     'capabilities': self.features.capabilities,
+                     'pending': dict(self.pending),
+                     'requests': [{k: v for k, v in r.items() if not k.startswith('_')}
+                                  for r in self.requests.values()],
+                     'live': {cid: {key: (part.value() if isinstance(part, _Tail) else part)
+                                    for key, part in value.items()} for cid, value in self.live.items()}}
+        state['conversations'] = chats.listar_conversas(limite=200)
+        state['tasks'] = [{k: task.get(k) for k in ('id', 'conversation_id', 'objective', 'status')}
+                          for task in store.listing('task', limit=40)]
+        return state
 
     def route(self, method, path, query, data):
         if path.startswith('/v2/'):

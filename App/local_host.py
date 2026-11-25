@@ -108,6 +108,9 @@ class Client:
         self.conversation_id = conversation_id
         self.events = deque(maxlen=EVENT_BACKLOG)
         self.seq = 0
+        # Shares the host lock: a token for one conversation wakes only the
+        # streams of the clients that receive it, not every stream thread.
+        self.wakeup = threading.Condition(host.lock) if hasattr(host, 'lock') else threading.Condition()
         self.streams = 0
         self.last_seen = time.monotonic()
         self.running = None  # request_id of this client's task, if any.
@@ -198,7 +201,8 @@ class LocalHost:
         self.thread = None
         self.started = None
         self.closing = False
-        self.condition = threading.Condition(threading.RLock())
+        self.lock = threading.RLock()
+        self.condition = threading.Condition(self.lock)
         self.clients = {}
         self.slots = threading.BoundedSemaphore(64)
         self._unsubscribe = None
@@ -328,7 +332,13 @@ class LocalHost:
         with self.condition:
             client.seq += 1
             client.events.append({'seq': client.seq, 'kind': kind, 'data': data})
-            self.condition.notify_all()
+            client.wakeup.notify_all()
+
+    @staticmethod
+    def _events_after(client, after):
+        """Events with seq > after; seqs are contiguous, so slice instead of scanning."""
+        first = client.seq - len(client.events) + 1
+        return list(itertools.islice(client.events, max(0, after + 1 - first), None))
 
     def broadcast(self, kind, data):
         with self.condition:
@@ -369,10 +379,10 @@ class LocalHost:
             last_write = time.monotonic()
             while True:
                 with self.condition:
-                    pending = [e for e in client.events if e['seq'] > after]
+                    pending = self._events_after(client, after)
                     if not pending and not self.closing:
-                        self.condition.wait(0.5)
-                        pending = [e for e in client.events if e['seq'] > after]
+                        client.wakeup.wait(0.5)
+                        pending = self._events_after(client, after)
                     closing = self.closing
                 for event in pending:
                     write(event)

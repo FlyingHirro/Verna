@@ -351,6 +351,7 @@ class TriggerManager:
         manager = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = 15  # A stalled sender cannot hold a server thread forever.
             def log_message(self, *_):
                 pass  # never log secrets or payloads
 
@@ -377,7 +378,12 @@ class TriggerManager:
                     return self.reply(403, {'error': 'browser requests are not accepted'})
                 if not routine.get('enabled'):
                     return self.reply(409, {'error': 'routine paused'})
-                length = int(self.headers.get('Content-Length') or 0)
+                try:
+                    length = int(self.headers.get('Content-Length') or 0)
+                except ValueError:
+                    return self.reply(400, {'error': 'invalid Content-Length'})
+                if length < 0:  # rfile.read(-n) would read until the client closes.
+                    return self.reply(400, {'error': 'invalid Content-Length'})
                 if length > WEBHOOK_MAX_BODY:
                     return self.reply(413, {'error': 'body too large'})
                 raw = self.rfile.read(length) if length else b''
