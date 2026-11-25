@@ -121,10 +121,12 @@ Never commit them.
 | `DATA_DIR\attachments\`, `screenshots\`, `browser\`, `piper-voices\` | Imported files, screen captures, browser captures, downloaded Piper voices |
 | `DATA_DIR\cli-host.json`, `cli-logs\`, `cli-tui.json` | Local host registration, logs of terminal-owned engines, TUI settings (theme) |
 | `DATA_DIR\spotify_pkce_token.json` | Spotify token |
+| `DATA_DIR\conversations.db`, `reminders.db` | Conversations, messages (FTS index), branches, task checkpoints; reminders. Copied once from the old `tools\` location on first run (the old file stays as a backup) |
+| `DATA_DIR\mobile.json` | Verna Remote pairing secret (moved once from `.runtime\`) |
+| `DATA_DIR\prompt-snapshots\`, `file-digests.json`, `strata-runtime.json` | llama.cpp KV snapshots per conversation and agent; remembered SHA-256 of large model/runtime files (re-hashed when size or time changes); the last Strata preset's context and thinking options |
 | `%USERPROFILE%\.verna\credentials.json`, `gmail_token.json` | Gmail OAuth client and token. This is a fixed path that ignores `VERNA_DATA_DIR` (a fallback client name is `gmail_credentials.json`) |
-| `tools\conversations.db` | Conversations, messages (FTS index), branches, task checkpoints |
-| `tools\reminders.db`, `tools\page_cache.db`, `verna_notes.db` | Reminders, fetched page cache, legacy notes |
-| `.runtime\` | Discord history, mobile pairing secret (`mobile.json`), runtime scratch |
+| `tools\page_cache.db`, `verna_notes.db` | Fetched page cache, legacy notes |
+| `.runtime\` | Discord history, runtime scratch |
 | `config\llamacpp.json`, `config\inference.json`, `config\mcp.json` | llama.cpp settings, backend choice, MCP servers (all git-ignored) |
 | `%LOCALAPPDATA%\Verna\runtime`, `models` | Usual home of llama.cpp builds and models |
 
@@ -700,7 +702,7 @@ How it behaves:
   and the key.
 - Use only a trusted network or a private VPN. Never forward the port on the
   router. Allow TCP 8765 only on the private interface if the firewall blocks it.
-- The secret is stored in `.runtime/mobile.json` on the PC and in the Android
+- The secret is stored in `DATA_DIR\mobile.json` on the PC and in the Android
   Keystore on the phone. Access lasts for the session only. Revoking the key
   invalidates all clients.
 - Features: chat with streaming, thinking and autonomous mode; interrupt;
@@ -825,6 +827,9 @@ from `requirements-dev.txt`.
 
 ### Real-model evaluations
 
+`experiments/prompt_reuse_bench.py` replays a scripted multi-turn session with no
+model and reports how much of each request llama.cpp would have to re-read
+(lower is better; `tests/test_prompt_reuse.py` keeps it append-only).
 `experiments/harness_power_smoke.py` runs a smoke task, and
 `experiments/harness_task_eval.py` (`--list`, `--repeats N`) runs graded tasks.
 Both use the configured local model and write reports to the git-ignored

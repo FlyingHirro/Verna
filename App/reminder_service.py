@@ -76,11 +76,25 @@ class ReminderScheduler:
                 delivery = self.deliver(item)
                 if not delivery.get("channels"):
                     raise RuntimeError(delivery.get("error", "No notification channel available."))
-                reminders.finish_delivery(item, delivery=json.dumps(delivery, ensure_ascii=False))
-                action_log.finish(action_id, delivery)
             except Exception as exc:
                 reminders.finish_delivery(item, error=str(exc))
                 action_log.finish(action_id, {"error": str(exc)}, status="error")
+                continue
+            # Delivered. Recording it is retried on its own: treating a locked
+            # database here as a failed delivery re-sent the reminder a minute later.
+            for attempt in range(3):
+                try:
+                    reminders.finish_delivery(item, delivery=json.dumps(delivery, ensure_ascii=False))
+                    break
+                except Exception as exc:
+                    if attempt == 2:
+                        print(f"[reminders] Delivered #{item['id']} but could not record it: {type(exc).__name__}: {exc}")
+                    elif self.stop_event.wait(0.5):
+                        break
+            try:
+                action_log.finish(action_id, delivery)
+            except Exception as exc:
+                print(f"[action log] Cannot record result: {exc}")
 
     def _run(self):
         while not self.stop_event.is_set():
