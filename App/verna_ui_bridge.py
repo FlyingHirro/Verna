@@ -48,6 +48,72 @@ CLI_OWNER_NOTICE = 'Um terminal da Verna está usando o modelo. Feche-o ou conti
 HOST_RETRY_SECONDS = 3.0
 
 
+class UiPump:
+    """Batches streamed UI events into one script call every few frames.
+
+    One evaluate_js per token blocked the inference thread on a WebView2
+    round trip (token speed tied to how busy the page is) and pywebview kept a
+    callback entry per call for the life of the process. Events keep their
+    order; consecutive text/thought deltas of the same request are merged.
+    """
+    INTERVAL = .04
+
+    def __init__(self, window_getter):
+        self._window = window_getter
+        self._lock = threading.Lock()       # pending list
+        self._send_lock = threading.Lock()  # one sender at a time keeps order
+        self._pending = []
+        self._wake = threading.Event()
+        self._thread = None
+
+    @staticmethod
+    def _merge(last, method, payload):
+        if last[0] != method:
+            return False
+        field = {'onTexto': 'text', 'onPensamento': 'texto'}.get(method)
+        if field is None or (method == 'onTexto' and (last[1].get('kind') != 'delta' or payload.get('kind') != 'delta')):
+            return False
+        same = ({k: v for k, v in last[1].items() if k != field}
+                == {k: v for k, v in payload.items() if k != field})
+        if same:
+            last[1][field] = str(last[1].get(field, '')) + str(payload.get(field, ''))
+        return same
+
+    def push(self, method, payload):
+        with self._lock:
+            if not (self._pending and self._merge(self._pending[-1], method, payload)):
+                self._pending.append([method, dict(payload)])
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name='verna-ui-pump', daemon=True)
+                self._thread.start()
+        self._wake.set()
+
+    def flush(self):
+        """Send everything pending now (before a direct, order-sensitive call)."""
+        with self._send_lock:
+            with self._lock:
+                items, self._pending = self._pending, []
+            if not items:
+                return
+            window = self._window()
+            if window is None:
+                return
+            script = ';'.join('try{window.vernaUI.%s(%s)}catch(e){console.error(e)}' % (m, json.dumps(p))
+                              for m, p in items)
+            try:
+                runner = getattr(window, 'run_js', None)
+                (runner or window.evaluate_js)(script)
+            except Exception as exc:
+                print(f'[ui] stream push failed: {type(exc).__name__}: {exc}')
+
+    def _run(self):
+        while True:
+            self._wake.wait()
+            time.sleep(self.INTERVAL)  # coalesce the burst
+            self._wake.clear()
+            self.flush()
+
+
 class Api(VernaEngine):
     def __init__(self):
         super().__init__()
@@ -528,22 +594,36 @@ class Api(VernaEngine):
 
         return self._run_desktop_task(conversation_id, texto, anexos, pesquisa_profunda, True, ui_request_id=request_id)
 
-    def _on_progresso_autonomo(self, texto):
-        if not self._window:
-            return
-        payload = json.dumps({"texto": texto})
-        self._window.evaluate_js(f"window.vernaUI.onProgressoAutonomo({payload})")
+    def _stream_pump(self):
+        pump = self.__dict__.get('_ui_pump')
+        if pump is None:
+            pump = self.__dict__.setdefault('_ui_pump', UiPump(lambda: getattr(self, '_window', None)))
+        return pump
 
-    def _on_pensamento(self, texto):
+    def _stream_identity(self, conversation_id):
+        """Which request a thought/progress event belongs to, so the page can drop
+        events of another client's turn in the conversation it shows."""
+        core = self._cores.get(conversation_id) if conversation_id is not None else None
+        identity = {'conversation_id': conversation_id}
+        request = getattr(core, '_ui_request_id', None)
+        if request is not None:
+            identity['ui_request_id'] = request
+        return identity
+
+    def _on_progresso_autonomo(self, texto, conversation_id=None):
         if not self._window:
             return
-        payload = json.dumps({"texto": texto})
-        self._window.evaluate_js(f"window.vernaUI.onPensamento({payload})")
+        self._stream_pump().push('onProgressoAutonomo', {"texto": texto, **self._stream_identity(conversation_id)})
+
+    def _on_pensamento(self, texto, conversation_id=None):
+        if not self._window:
+            return
+        self._stream_pump().push('onPensamento', {"texto": texto, **self._stream_identity(conversation_id)})
 
     def _thought_for_conversation(self, conversation_id, text):
         super()._thought_for_conversation(conversation_id, text)
         if conversation_id == self.conversation_id_ativa:
-            self._on_pensamento(text)
+            self._on_pensamento(text, conversation_id)
 
     def _on_texto(self, event):
         super()._on_texto(event)
@@ -553,7 +633,7 @@ class Api(VernaEngine):
             elif event.get('kind') == 'reset':
                 self._speaker.reset_stream()
         if self._window and event['conversation_id'] == self.conversation_id_ativa:
-            self._window.evaluate_js('window.vernaUI.onTexto(' + json.dumps(event) + ')')
+            self._stream_pump().push('onTexto', event)
 
     # --- called from JS: attachments -----------------------------------------
 
@@ -595,7 +675,7 @@ class Api(VernaEngine):
     def _bound_progress(self, conversation_id, text):
         super()._bound_progress(conversation_id, text)
         if conversation_id == self.conversation_id_ativa:
-            self._on_progresso_autonomo(text)
+            self._on_progresso_autonomo(text, conversation_id)
 
     # --- called from VernaCore (worker thread) -> pushed into JS ----------
 
@@ -610,6 +690,7 @@ class Api(VernaEngine):
             safe_args = safe_args[:12000] + '\n[Prévia limitada; consulte o histórico de ações.]'
         payload = json.dumps({"nome": nome, "args": safe_args, "call_id": call['call_id'],
                               "conversation_id": self.conversation_id_ativa})
+        self._stream_pump().flush()  # Streamed text before this call reaches the page first.
         self._window.evaluate_js(f"window.vernaUI.onToolStart({payload})")
 
     def _on_tool_result(self, nome, resultado):
@@ -637,6 +718,7 @@ class Api(VernaEngine):
                               "call_id": call['call_id'] if call else None,
                               "duration": time.monotonic() - call['started'] if call else None,
                               "conversation_id": self.conversation_id_ativa})
+        self._stream_pump().flush()
         self._window.evaluate_js(f"window.vernaUI.onToolResult({payload})")
 
     def _interact(self, args, task_id=None, conversation_id=None):
