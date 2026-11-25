@@ -17,13 +17,14 @@ from tools.tool_result import dumps
 
 MAX_SESSIONS = 8
 MAX_RETAINED_CHARS = 1_000_000  # per stream; older output is explicitly reported
-RETENTION_SECONDS = 300
+RETENTION_SECONDS = 300  # how long a finished, read session's output stays replayable
 _lock = threading.RLock()
 _sessions = {}
 
 SCHEMA = schema('process_session',
     'Read, send stdin to, or terminate a command session returned by run_command/execute_code. '
-    'Sessions belong to the current turn and stop when it ends. Output is paginated; '
+    'Sessions belong to the current turn and stop when it ends or their timeout passes; '
+    'they need no keep-alive polling. Output is paginated; '
     'poll until running=false and check exit_code before reporting completion.', {
         'session_id': prop(),
         'action': prop(enum=['poll', 'write', 'resize', 'terminate']),
@@ -89,7 +90,6 @@ class CommandSession:
         self.cols = number(args, 'cols', 120, 10, 500, integer=True)
         self.env = env
         self.timeout = timeout
-        self.synchronous = args.get('yield_time_ms') is None
         self.expected_exit_codes = list(args.get('expected_exit_codes', [0]))
         self.cleanup = cleanup
         self.origin = {'tool': origin_tool, 'args': copy.deepcopy(args)}
@@ -157,12 +157,10 @@ class CommandSession:
                         break
                     if self.control is not None:
                         self.control.check()
+                    # No idle kill: the model may drive a yielded server through
+                    # other tools for long stretches. The turn and timeout bound it.
                     if time.monotonic() - self.started >= self.timeout:
                         self.status = 'timeout'
-                        break
-                    if not self.synchronous and time.monotonic() - self.last_access >= RETENTION_SECONDS:
-                        self.status = 'cancelled'
-                        self.error = 'Command session expired after five minutes without polling.'
                         break
             self.exit_code = proc.returncode
         except execution.OperationStopped as exc:

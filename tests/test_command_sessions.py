@@ -98,6 +98,17 @@ class CommandSessionTests(unittest.TestCase):
         self.assertTrue(value['timed_out'], value)
         self.assertEqual(tool_result.normalize(value)['status'], 'timeout')
 
+    def test_yielded_session_survives_without_polling_until_its_own_timeout(self):
+        # A server the model drives through other tools must not die because
+        # process_session went unpolled; the turn and timeout bound its life.
+        with patch.object(process_session, 'RETENTION_SECONDS', .1):
+            value = self.command("import time;time.sleep(30)", yield_time_ms=0)
+            session = process_session._sessions[value['session_id']]
+            self.assertFalse(session.finished.wait(.5))
+            alive = self.poll(value['session_id'], yield_time_ms=0)
+        self.assertTrue(alive['running'], alive)
+        self.assertNotIn('error', alive)
+
     def test_explicit_termination_is_successful_action_with_actual_exit_code(self):
         value = self.command("import time;time.sleep(30)", yield_time_ms=0)
         stopped = tool_result.normalize(process_session.run({'session_id': value['session_id'],
