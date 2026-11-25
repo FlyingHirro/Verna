@@ -13,7 +13,7 @@ from tools.registry import TOOLS, dispatch, requer_confirmacao
 from tools import conversation_store, action_log
 
 from tools.inference_support import inference_client, INFERENCE_ERRORS, backend_thinking_options
-from tools.tool_protocol import json_tool_payload, decode_json_tool_response, validate_arguments, partial_json_response
+from tools.tool_protocol import json_tool_payload, decode_json_tool_response, validate_arguments, PartialResponseDecoder
 from tools.tool_call_recovery import recover_tool_calls
 from tools.verification import VerificationState
 from tools.run_tests import take_receipt
@@ -826,6 +826,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         from tools.thought_stream import ThoughtStream
         thought_stream = ThoughtStream()
         native_thought_stream = ThoughtStream(reasoning_only=True)
+        json_preview = PartialResponseDecoder()
+        json_visible = ThoughtStream()
         for chunk in stream:
             execution.check()
             if self._cancelar_autonomo.is_set():
@@ -868,15 +870,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     self._emit_text('delta', str(conteudo))
                     self._stream_text = mensagem['content']
                 else:
-                    preview = partial_json_response(mensagem['content'])
-                    visible = self._visible_content({'content': preview}, trim=False)
-                    if visible.startswith(self._stream_text):
-                        delta_text = visible[len(self._stream_text):]
-                        if delta_text:self._emit_text('delta', delta_text)
-                    else:
-                        self._emit_text('reset')
-                        self._emit_text('delta', visible)
-                    self._stream_text = visible
+                    # Incremental: only the newly arrived part of the envelope is
+                    # scanned and decoded (re-decoding everything per chunk was
+                    # quadratic in the answer length).
+                    decoded = json_preview.feed(mensagem['content'])
+                    visible_delta, _ = json_visible.feed(decoded)
+                    if visible_delta:
+                        self._stream_text += visible_delta
+                        self._emit_text('delta', visible_delta)
 
             tool_calls = delta.get("tool_calls")
             if not isinstance(tool_calls, list):

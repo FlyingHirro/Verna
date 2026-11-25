@@ -10,29 +10,88 @@ from referencing import Registry
 import re
 
 
+_RESPONSE_START = re.compile(r'^\s*\{\s*"response"\s*:\s*"')
+_STRING_STOP = re.compile(r'["\\]')
+
+
+def _scan_string(text, end):
+    """Advance over complete JSON string characters; stop at the closing quote
+    or before an escape that has not fully arrived. Returns (end, closed)."""
+    while True:
+        stop = _STRING_STOP.search(text, end)
+        if stop is None:
+            return len(text), False
+        end = stop.start()
+        if text[end] == '"':
+            return end, True
+        if end + 1 >= len(text):
+            return end, False
+        length = 6 if text[end + 1] == 'u' else 2
+        if end + length > len(text):
+            return end, False
+        if length == 6 and 0xD800 <= _hex(text[end + 2:end + 6]) <= 0xDBFF:
+            # Keep a surrogate pair together so it decodes to one character.
+            if end + 12 > len(text):
+                return end, False
+            length = 12 if text[end + 6:end + 8] == '\\u' else 6
+        end += length
+
+
+def _hex(digits):
+    try:
+        return int(digits, 16)
+    except ValueError:
+        return -1
+
+
 def partial_json_response(text):
     """Decode only a leading response string, withholding incomplete escapes."""
-    match = re.match(r'^\s*\{\s*"response"\s*:\s*"', text)
+    match = _RESPONSE_START.match(text)
     if not match:
         return ''
-    start, end = match.end(), match.end()
-    while end < len(text):
-        char = text[end]
-        if char == '"':
-            break
-        if char == '\\':
-            if end + 1 >= len(text):
-                break
-            length = 6 if text[end + 1] == 'u' else 2
-            if end + length > len(text):
-                break
-            end += length
-        else:
-            end += 1
+    start = match.end()
+    end, _ = _scan_string(text, start)
     try:
         return json.loads('"' + text[start:end] + '"')
     except ValueError:
         return ''
+
+
+class PartialResponseDecoder:
+    """partial_json_response for a growing stream, in linear total time.
+
+    feed() takes the whole accumulated text each time (as the stream holds it)
+    but only scans and decodes the part that arrived since the last call, and
+    returns just the newly decoded characters.
+    """
+
+    def __init__(self):
+        self._start = None
+        self._end = None
+        self._closed = False
+        self._failed = False
+        self.text = ''
+
+    def feed(self, text):
+        if self._failed or self._closed:
+            return ''
+        if self._start is None:
+            match = _RESPONSE_START.match(text)
+            if not match:
+                return ''
+            self._start = self._end = match.end()
+        end, self._closed = _scan_string(text, self._end)
+        if end <= self._end:
+            return ''
+        try:
+            delta = json.loads('"' + text[self._end:end] + '"')
+        except ValueError:
+            # Same outcome as decoding the whole prefix: an invalid string shows nothing.
+            self._failed, self.text = True, ''
+            return ''
+        self._end = end
+        self.text += delta
+        return delta
 
 
 def grammar_schema(schema):
