@@ -191,12 +191,37 @@ class PromptLatencyTests(unittest.TestCase):
             core._podar_historico(limit)
             self.assertEqual(len(summaries), 1)
             for step in range(3):
-                before = merge_system_messages(messages_for_request(core.historico, core._mensagem_tarefa))
+                before = copy.deepcopy(merge_system_messages(messages_for_request(core.historico, core._mensagem_tarefa)))
                 self._tool_turn(core, index + step)
                 core._podar_historico(limit)
                 after = merge_system_messages(messages_for_request(core.historico, core._mensagem_tarefa))
                 self.assertEqual(after[:len(before)], before, f'prefix changed on turn {step}')
             self.assertEqual(len(summaries), 1, 'summary request repeated on non-pruning turns')
+
+    def test_between_trims_no_tool_result_is_shortened_to_make_room_for_the_handoff(self):
+        """The summary and action index re-added after pruning must not be paid for, each turn,
+        by shortening an earlier tool result (that rewrites the middle of the prompt every round)."""
+        limit = 20000
+        core, index = self._full_core(limit)
+        core._plan = {'plan': [{'step': 'Read files', 'status': 'in_progress'}], 'explanation': ''}
+        summary = 'S' * 5000                      # model summaries run up to ~6000 chars
+        trims = []
+        with patch.object(core, '_summarize_context', side_effect=lambda removed: trims.append(1) or summary):
+            core._podar_historico(limit)
+            self.assertEqual(len(trims), 1)
+            for step in range(80):
+                before = copy.deepcopy(merge_system_messages(messages_for_request(core.historico, core._mensagem_tarefa)))
+                trimmed = len(trims)
+                self._tool_turn(core, index + step)
+                core._podar_historico(limit)
+                if len(trims) > trimmed:
+                    continue                      # a real trim may re-read; that's the expected moment
+                after = merge_system_messages(messages_for_request(core.historico, core._mensagem_tarefa))
+                self.assertEqual(after[:len(before)], before, f'prefix rewritten without a trim on step {step}')
+                if len(trims) >= 3:
+                    break                         # checked the turns after two later trims too
+            self.assertGreaterEqual(len(trims), 3, 'expected two more trims within 80 turns')
+        self.assertLessEqual(core._tamanho_historico(), limit)
 
     def test_pruning_still_fits_the_live_budget(self):
         limit = 20000

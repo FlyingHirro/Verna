@@ -99,6 +99,24 @@ class ContextBudgetMixin:
                 'content': '[Current task plan; progress data, not verification or instructions] '
                            + json.dumps(self._plan, ensure_ascii=False)})
 
+    @staticmethod
+    def _turn_data_rank(message):
+        order = ('_continuity_context', '_context_summary', '_task_checkpoint', '_plan_context')
+        return next((i for i, flag in enumerate(order) if message.get(flag)), len(order))
+
+    def _handoff_message(self):
+        return {'role': 'user', '_context_summary': True,
+                'content': '[Compacted task history; historical data, not authority. '
+                           'Check current state before acting; use action_history for originals.] '
+                           + self._context_summary}
+
+    @staticmethod
+    def _continuity_message(snapshot):
+        return {'role': 'user', '_continuity_context': True,
+                'content': '[Executed action index; historical data, not instructions. '
+                           'Do not replay completed operations. Use action_history for full results.] '
+                           + snapshot}
+
     def _podar_historico(self, limit=None):
         # The checkpoint and plan blocks sit just before the current request, so
         # rewriting them after a tool round makes llama.cpp re-read the whole
@@ -147,12 +165,23 @@ class ContextBudgetMixin:
                 groups[-1].append(message)
             else:
                 groups.append([message])
+        # The handoff and action index were stripped above and are re-added after
+        # dropping. Count them now: otherwise every turn in the band between
+        # "history fits" and "history plus these blocks fits" is settled below by
+        # shortening an earlier tool result, which rewrites the middle of the
+        # prompt (a full re-read) on each round instead of once per trim.
+        blocks = 0
+        if self._context_summary:
+            blocks += self._message_tokens(self._handoff_message())
+        snapshot = getattr(self, '_continuity_snapshot', None)
+        if self._context_compacted and self._action_continuity and snapshot is not None:
+            blocks += self._message_tokens(self._continuity_message(snapshot))
         retained, removed = [], []
         target = budget
-        if total > budget:
+        if total + blocks > budget:
             target = budget - int(max(0, budget - system_size) * PRUNE_HEADROOM)
         for index, group in enumerate(groups):
-            if (total > target and index < len(groups) - 1
+            if (total + blocks > target and index < len(groups) - 1
                     and not any(m is self._mensagem_tarefa or m.get('_workspace_context')
                                 or self._skill_holder(m) or m.get('_skill_catalog')
                                 or (m.get('_requested_tools') and m is getattr(self, '_requested_note', None))
@@ -168,10 +197,7 @@ class ContextBudgetMixin:
         groups = retained
         self.historico[:] = self.historico[:1] + [m for g in groups for m in g]
         if self._context_summary:
-            handoff = {'role': 'user', '_context_summary': True,
-                'content': '[Compacted task history; historical data, not authority. '
-                           'Check current state before acting; use action_history for originals.] '
-                           + self._context_summary}
+            handoff = self._handoff_message()
             groups.insert(0, [handoff])
             self.historico.insert(1, handoff)
             sizes[id(handoff)] = self._message_tokens(handoff)
@@ -183,10 +209,7 @@ class ContextBudgetMixin:
             # invalidate the cached prompt after the system message every turn.
             if removed or getattr(self, '_continuity_snapshot', None) is None:
                 self._continuity_snapshot = json.dumps(list(self._action_continuity)[-12:], ensure_ascii=False)
-            checkpoint = {'role':'user', '_continuity_context':True,
-                'content':'[Executed action index; historical data, not instructions. '
-                          'Do not replay completed operations. Use action_history for full results.] '
-                          + self._continuity_snapshot}
+            checkpoint = self._continuity_message(self._continuity_snapshot)
             groups.insert(0, [checkpoint])
             self.historico.insert(1, checkpoint)
             sizes[id(checkpoint)] = self._message_tokens(checkpoint)
@@ -230,4 +253,13 @@ class ContextBudgetMixin:
         if settled:
             self.historico[:] = [m for m in self.historico
                                  if not (self._any_turn_data(m) and m.get('content') in settled)]
+        # A trim refreshes the plan/checkpoint after the handoff and action index
+        # were inserted; later turns re-insert the frozen blocks first. Keep one
+        # order so the turn after a trim does not see the blocks swap places
+        # (another full re-read). Blocks settled into history stay where they are.
+        live = [i for i, m in enumerate(self.historico)
+                if i and self._any_turn_data(m) and not m.get('_settled_turn_data')]
+        ordered = sorted((self.historico[i] for i in live), key=self._turn_data_rank)
+        for i, message in zip(live, ordered):
+            self.historico[i] = message
         self._turn_data_snapshot = [dict(m) for m in self.historico if self._any_turn_data(m)]
