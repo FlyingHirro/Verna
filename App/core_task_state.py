@@ -38,6 +38,7 @@ class TaskStateMixin:
         self._available_checkpoint = saved if saved and saved['status'] in {'active', 'paused'} and not resume else None
         self._plan = None
         self._context_summary = ''
+        self._continuity_snapshot = None
         self.historico[:] = [m for m in self.historico if not m.get('_task_checkpoint')
                             and not m.get('_plan_context') and not m.get('_context_summary')]
         if resume:

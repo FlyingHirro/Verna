@@ -17,6 +17,13 @@ CHARS_POR_TOKEN = 4
 
 MAX_HISTORICO_TOKENS = 62816
 
+# Share of the history budget freed whenever old groups must be dropped. Dropping
+# changes the prompt right after the system message, so the server re-reads the
+# whole conversation (and the summary request evicts its prompt cache). Freeing
+# room once lets the next several turns append to a cached prefix instead of
+# re-trimming, and re-prefilling, on every tool call.
+PRUNE_HEADROOM = 0.25
+
 
 class ContextBudgetMixin:
     def _message_tokens(self, message):
@@ -115,8 +122,11 @@ class ContextBudgetMixin:
             else:
                 groups.append([message])
         retained, removed = [], []
+        target = budget
+        if total > budget:
+            target = budget - int(max(0, budget - system_size) * PRUNE_HEADROOM)
         for index, group in enumerate(groups):
-            if (total > budget and index < len(groups) - 1
+            if (total > target and index < len(groups) - 1
                     and not any(m is self._mensagem_tarefa or m.get('_workspace_context')
                                 or self._skill_holder(m) or m.get('_skill_catalog') or m.get('_requested_tools')
                                 or m.get('_plan_context') or m.get('_execution_context') or m.get('_task_checkpoint') for m in group)):
@@ -141,10 +151,15 @@ class ContextBudgetMixin:
             references[id(handoff)] = 1
             total += sizes[id(handoff)]
         if self._context_compacted and self._action_continuity:
+            # Refresh the index only when history was dropped: actions since then are
+            # still in the retained messages, and a per-turn rewrite here would
+            # invalidate the cached prompt after the system message every turn.
+            if removed or getattr(self, '_continuity_snapshot', None) is None:
+                self._continuity_snapshot = json.dumps(list(self._action_continuity)[-12:], ensure_ascii=False)
             checkpoint = {'role':'user', '_continuity_context':True,
                 'content':'[Executed action index; historical data, not instructions. '
                           'Do not replay completed operations. Use action_history for full results.] '
-                          + json.dumps(list(self._action_continuity)[-12:],ensure_ascii=False)}
+                          + self._continuity_snapshot}
             groups.insert(0, [checkpoint])
             self.historico.insert(1, checkpoint)
             sizes[id(checkpoint)] = self._message_tokens(checkpoint)

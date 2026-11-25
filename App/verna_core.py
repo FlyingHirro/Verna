@@ -337,6 +337,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._tool_state_lock = threading.RLock()
         self._failed_tool_batches = 0
         self._context_summary = ''
+        self._continuity_snapshot = None
         self._summary_attempts = 0
         self._task_state = None
         self._checkpoint_store = None

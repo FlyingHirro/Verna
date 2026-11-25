@@ -164,6 +164,49 @@ class PromptLatencyTests(unittest.TestCase):
         self.assertNotIn('prompt_cached_tokens', timing_metadata({'timings': {'cache_n': -1}}))
         self.assertEqual(timing_metadata({'usage': {'prompt_tokens_details': {'cached_tokens': 0}}}), {'prompt_cached_tokens': 0})
 
+    def _tool_turn(self, core, index, size=2400):
+        call = {'role': 'assistant', 'content': '', 'tool_calls': [{'id': f'c{index}', 'function': {
+            'name': 'file_ops', 'arguments': {'action': 'read', 'path': f'f{index}.txt'}}}]}
+        result = {'role': 'tool', 'tool_name': 'file_ops', 'tool_call_id': f'c{index}',
+                  'content': tool_result.dumps(f'bytes {index} ' + 'x' * size)}
+        core.historico.extend([call, result])
+        core._action_continuity.append({'id': index, 'tool': 'file_ops', 'status': 'ok'})
+
+    def _full_core(self, limit):
+        core = VernaCore(None, persistir=False)
+        core.historico = [{'role': 'system', 'content': 'Stable system prompt.'}]
+        core._mensagem_tarefa = {'role': 'user', 'content': 'Read every file.'}
+        core.historico.append(core._mensagem_tarefa)
+        index = 0
+        while core._tamanho_historico() < limit:
+            self._tool_turn(core, index); index += 1
+        return core, index
+
+    def test_pruning_leaves_headroom_so_following_turns_reuse_the_prompt_prefix(self):
+        """A full context must not be re-trimmed (and re-prefilled) on every tool turn."""
+        limit = 20000
+        core, index = self._full_core(limit)
+        summaries = []
+        with patch.object(core, '_summarize_context', side_effect=lambda removed: summaries.append(removed) or 'summary'):
+            core._podar_historico(limit)
+            self.assertEqual(len(summaries), 1)
+            for step in range(3):
+                before = merge_system_messages(messages_for_request(core.historico, core._mensagem_tarefa))
+                self._tool_turn(core, index + step)
+                core._podar_historico(limit)
+                after = merge_system_messages(messages_for_request(core.historico, core._mensagem_tarefa))
+                self.assertEqual(after[:len(before)], before, f'prefix changed on turn {step}')
+            self.assertEqual(len(summaries), 1, 'summary request repeated on non-pruning turns')
+
+    def test_pruning_still_fits_the_live_budget(self):
+        limit = 20000
+        core, _ = self._full_core(limit)
+        with patch.object(core, '_summarize_context', return_value='summary'):
+            core._podar_historico(limit)
+        self.assertLessEqual(core._tamanho_historico(), limit)
+        self.assertIs(core.historico[1 if not core.historico[1].get('_continuity_context') else 2]['role'], 'user')
+        self.assertIn(core._mensagem_tarefa, core.historico)
+
     def test_native_provider_requests_prompt_reuse_with_full_schema_validation_intact(self):
         descriptor = {'aliases': ['fixture'], 'server_alias': 'fixture', 'context': 8192,
                       'draft_tokens': 0, 'thinking_default': False}
