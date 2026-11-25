@@ -47,7 +47,15 @@ def read_text_page(path, args):
         more = bool(source.read(1))
         size = path.stat().st_size
     execution_control.check()
-    return {'path': str(path), 'text': text, 'offset': skipped,
+    page = {'path': str(path), 'text': text, 'offset': skipped,
             'next_offset': skipped + len(text) if more else None,
             'truncated': more, 'size_bytes': size,
             'continuation': 'Call this tool with the same path and offset=next_offset.' if more else None}
+    if '\ufffd' in text and 'encoding' not in args:
+        # Bytes that are not UTF-8 were replaced; without this the model edits
+        # with text copied from a lossy read and the exact match fails.
+        page['decoding_errors'] = True
+        page['encoding_hint'] = ("Some bytes are not valid UTF-8 (shown as \ufffd). If the file uses a legacy "
+                                 "encoding, read it again with encoding='cp1252' (or 'latin-1') and pass the "
+                                 "same encoding when editing it.")
+    return page

@@ -233,13 +233,14 @@ class RepositoryFileToolsTests(unittest.TestCase):
             offset = page['next_offset']
         self.assertEqual(lines, [1, 2, 3, 4])
 
-    def test_search_reports_binary_and_undecodable_files(self):
+    def test_search_skips_binary_but_still_searches_undecodable_text(self):
         self.path.write_bytes(b'\x00needle')
-        (self.root / 'bad.txt').write_bytes(b'\xffneedle')
+        (self.root / 'bad.txt').write_bytes(b'caf\xe9 needle')  # cp1252 text, not UTF-8
         page = self.call('grep', self.root, regex='needle')
-        self.assertEqual(page['entries'], [])
-        self.assertEqual(page['skipped'], 2)
-        self.assertEqual(len(page['errors']), 2)
+        self.assertEqual([Path(e['path']).name for e in page['entries']], ['bad.txt'])
+        self.assertIn('�', page['entries'][0]['text'])
+        self.assertEqual(page['skipped'], 1)
+        self.assertEqual(page['errors'][0]['reason'], 'binary file')
 
     def test_search_checks_cancellation_while_walking(self):
         self.path.write_text('needle\n' * 1000, encoding='utf-8')

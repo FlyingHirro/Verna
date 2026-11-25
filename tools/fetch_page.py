@@ -90,6 +90,23 @@ def _extrair_texto_principal(soup):
     return texto_final
 
 
+def _falha(url, error):
+    """Say why: the model must tell a wrong URL (404) from a block or a rate limit."""
+    status = getattr(getattr(error, 'response', None), 'status_code', None)
+    detail = f'HTTP {status}' if status else type(error).__name__
+    reason = str(error).strip()
+    if reason and (not status or str(status) not in reason):
+        detail += f': {reason[:300]}'
+    elif reason:
+        detail = reason[:300]
+    hint = ''
+    if status in (401, 403, 429, 503):
+        hint = ' The site refused automated access; try fetch_page_js or another source.'
+    elif status == 404:
+        hint = ' The page does not exist; check the URL or search again.'
+    return f"Não foi possível acessar '{url}': {detail}.{hint}"
+
+
 def run(args: dict) -> str:
     url = (args or {}).get("url", "")
     url = url.strip() if isinstance(url, str) else ""
@@ -105,7 +122,7 @@ def run(args: dict) -> str:
     try:
         resp = safe_get(url, headers=HEADERS, timeout=TIMEOUT, stream=True)
     except requests.RequestException as e:
-        return f"Não foi possível acessar '{url}': {type(e).__name__}."
+        return _falha(url, e)
 
     try:
         resp.raise_for_status()
@@ -125,7 +142,10 @@ def run(args: dict) -> str:
             return f"[URL: {final_url}]\n\n{text[:limite]}" + ('\n[truncated]' if len(text) > limite else '')
         if "text/html" not in content_type and "application/xhtml+xml" not in content_type:
             if content_type.startswith("text/") or any(t in content_type for t in ("json", "xml")):
-                text = body.decode(resp.encoding or 'utf-8', 'replace')
+                # requests assumes ISO-8859-1 for text/* without a charset, which
+                # garbled UTF-8 Markdown/CSV/plain text.
+                declared = 'charset=' in content_type.lower()
+                text = body.decode((resp.encoding if declared else None) or 'utf-8', 'replace')
                 return f"[URL: {final_url}]\n\n{text[:limite]}" + ('\n[truncated]' if len(text) > limite else '')
             return f"Error: binary content ({content_type}); use download_file."
 
@@ -134,7 +154,7 @@ def run(args: dict) -> str:
         except Exception as e:
             return f"Erro ao interpretar o HTML de '{url}': {type(e).__name__}."
     except requests.RequestException as e:
-        return f"Não foi possível acessar '{url}': {type(e).__name__}."
+        return _falha(url, e)
     finally:
         resp.close()
 

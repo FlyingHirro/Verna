@@ -142,6 +142,11 @@ def run(args: dict) -> str:
                         route.continue_()
 
                 context.route("**/*", proteger_requisicao)
+                if hasattr(context, "route_web_socket"):
+                    # context.route never sees WebSockets: a page could otherwise
+                    # reach ws://127.0.0.1 services the URL guard protects.
+                    from tools.browser import BrowserWorker
+                    context.route_web_socket("**/*", lambda socket: BrowserWorker._route_web_socket(socket))
                 page.goto(url, timeout=TIMEOUT_MS, wait_until="domcontentloaded")
 
                 if espera_seletor:

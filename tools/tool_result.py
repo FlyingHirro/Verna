@@ -37,8 +37,14 @@ def normalize(value, status=None):
                 status = 'error'
         elif isinstance(value, str):
             text = value.strip().lower()
-            if text.startswith(('blocked:', 'url bloqueada:', 'pasta inválida: fora do escopo')) or 'is not available to you' in text:
+            if text.startswith(('blocked:', 'url bloqueada:', 'pasta inválida: fora do escopo',
+                                'caminho inválido:', 'caminho de referência inválido:')) or 'is not available to you' in text:
                 status = 'blocked'
+            elif 'já existe. passe overwrite=true' in text:
+                # write_file refused to replace an existing file: nothing was written.
+                status = 'conflict'
+            elif ' retornou pouco ou nenhum texto extraível' in text:
+                status = 'incomplete'
             elif text.startswith('the user did not confirm this action'):
                 status = 'declined'
             elif text.startswith(('cancelled', 'task cancelled')):
@@ -50,7 +56,10 @@ def normalize(value, status=None):
                                   'nenhum nome de arquivo foi fornecido', 'nenhum texto foi fornecido',
                                   'nenhum campo foi fornecido', 'nenhuma pasta foi fornecida',
                                   'tipo de gráfico inválido:', 'ação inválida.', 'arquivo recusado:',
-                                  'download interrompido:')) or 'não está instalado. rode:' in text:
+                                  'download interrompido:', 'nenhum caminho de arquivo foi fornecido',
+                                  'nenhum conteúdo foi fornecido', "forneça 'dados' ou 'conteudo'",
+                                  "'reference_path' só pode", 'arquivo de referência não encontrado',
+                                  'conteúdo grande demais')) or 'não está instalado. rode:' in text                     or ' não retornou nenhum conteúdo' in text:
                 status = 'error'
     if status not in STATUSES:
         raise ValueError('Unknown tool result status')

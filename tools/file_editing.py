@@ -139,7 +139,17 @@ def _commit(path, updated, original, *, create=False):
         if create:
             # Unlike exists()+replace(), linking cannot overwrite a file that
             # another process creates between the check and the commit.
-            os.link(temporary, path)
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                raise
+            except OSError:
+                # FAT32/exFAT drives and some network shares have no hard links:
+                # reserve the name exclusively, then move the staged bytes over it.
+                descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(descriptor)
+                os.replace(temporary, path)
+                temporary = None
         else:
             _replace_staged(temporary, path, original)
             temporary = None
@@ -178,7 +188,11 @@ def edit_text(path, args):
     _check_revision(path, raw, args.get('expected_revision'))
     encoding = args.get('encoding', 'utf-8-sig')
     output_encoding = 'utf-8' if encoding == 'utf-8-sig' and not raw.startswith(b'\xef\xbb\xbf') else encoding
-    before = text = raw.decode(encoding)
+    try:
+        before = text = raw.decode(encoding)
+    except UnicodeDecodeError as exc:
+        raise ValueError(f'File is not valid {encoding} (byte {exc.start}); file unchanged. If it uses a legacy '
+                         "encoding, read and edit it with encoding='cp1252' (or 'latin-1').") from None
     # Text reads use universal newlines. Accept those exact visible snippets
     # while retaining the original convention of consistently CRLF files.
     crlf = '\r\n' in text and '\n' not in text.replace('\r\n', '')

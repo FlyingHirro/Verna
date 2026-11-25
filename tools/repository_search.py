@@ -12,7 +12,22 @@ import regex
 from tools import execution_control
 
 IGNORED_DIRECTORIES = frozenset({'.git', '.hg', '.svn', '.venv', 'venv', 'node_modules',
-                                '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'})
+                                '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache',
+                                # Build output and tool caches: large, generated, and they
+                                # used up the 20,000-file / 15 s budget before the source.
+                                '.tox', '.nox', '.next', '.nuxt', '.svelte-kit', '.parcel-cache',
+                                '.gradle', '.vs', '.idea', '.cache', 'site-packages', 'dist', 'build',
+                                'target', 'obj', 'coverage', 'htmlcov'})
+# A folder that marks itself as an environment or cache is skipped whatever its name.
+_IGNORE_MARKERS = ('pyvenv.cfg', 'CACHEDIR.TAG')
+
+
+def _ignored(base, name, args):
+    if args.get('include_ignored'):
+        return False
+    if name in IGNORED_DIRECTORIES:
+        return True
+    return any(os.path.isfile(os.path.join(base, name, marker)) for marker in _IGNORE_MARKERS)
 MAX_FILE_BYTES = 5_000_000
 MAX_SCAN_FILES = 20_000
 MAX_OUTPUT_CHARS = 32_000
@@ -67,7 +82,7 @@ def _paths(root, args, errors, state):
         execution_control.check()
         if _time_limit(state):
             return
-        dirs[:] = sorted((d for d in dirs if (args.get('include_ignored') or d not in IGNORED_DIRECTORIES)
+        dirs[:] = sorted((d for d in dirs if not _ignored(base, d, args)
                            and not os.path.islink(os.path.join(base, d))
                            and not getattr(os.path, 'isjunction', lambda _: False)(os.path.join(base, d))),
                           key=lambda name: (name.casefold(), name))
@@ -87,8 +102,13 @@ def _grep(path, matcher, args, state):
         raise ValueError('file exceeds 5 MB search limit')
     context = _integer(args, 'context_lines', 0, 0, 3)
     previous, pending = deque(maxlen=context), []
+    with path.open('rb') as probe:
+        if b'\x00' in probe.read(8192):
+            raise ValueError('binary file')
     # Stream lines; even a single enormous line is bounded by the file-size cap.
-    with path.open(encoding=args.get('encoding', 'utf-8-sig')) as source:
+    # Undecodable bytes (a cp1252 source file) no longer drop the whole file
+    # from the search: they read as U+FFFD and the rest still matches.
+    with path.open(encoding=args.get('encoding', 'utf-8-sig'), errors='replace') as source:
         for number, line in enumerate(source, 1):
             execution_control.check()
             if _time_limit(state):

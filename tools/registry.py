@@ -173,6 +173,9 @@ def recarregar_tool_gerada(caminho: str):
     _GENERATED_SOURCES[os.path.abspath(caminho)] = (digest, nome)
 
 
+_FAILED_GENERATED = {}  # path -> digest of a version that failed to load
+
+
 def refresh_generated_tools():
     """Pick up skill-script changes in this process without restarting Verna."""
     changes = {'loaded': [], 'removed': [], 'errors': []}
@@ -186,19 +189,29 @@ def refresh_generated_tools():
             _DISPATCH.pop(name, None)
             _TOOLS_REQUEREM_CONFIRMACAO.discard(name)
             changes['removed'].append(name)
+        for path in set(_FAILED_GENERATED) - paths:
+            _FAILED_GENERATED.pop(path, None)
         for path in sorted(paths):
+            digest = None
             try:
                 with open(path, 'rb') as source:
                     digest = hashlib.sha256(source.read()).hexdigest()
                 previous = _GENERATED_SOURCES.get(path)
                 if previous and previous[0] == digest:
                     continue
+                if _FAILED_GENERATED.get(path) == digest:
+                    # Already reported; re-executing a broken module's top level
+                    # after every command only repeats its side effects and error.
+                    continue
                 if previous:
                     recarregar_tool_gerada(path)
                 else:
                     carregar_tool_gerada(path)
+                _FAILED_GENERATED.pop(path, None)
                 changes['loaded'].append(_GENERATED_SOURCES[path][1])
             except Exception as exc:
+                if digest is not None:
+                    _FAILED_GENERATED[path] = digest
                 changes['errors'].append({'path': path, 'error': str(exc)})
     return changes
 
