@@ -30,11 +30,22 @@ window.vernaUI = {
     if (!textPreviewFrame) textPreviewFrame = requestAnimationFrame(() => {
       textPreviewFrame = null;
       if (textPreview && textPreviewValue) {
-              const bubble = textPreview.firstChild;
-              if (!bubble.firstChild) bubble.append(document.createTextNode(''));
-              bubble.firstChild.appendData(textPreviewValue);
-              textPreviewValue = '';
-            }
+        // Blocks of ~4 KB split at line breaks: each frame lays out only the
+        // last block instead of re-breaking the whole answer (quadratic over a
+        // long reply). textContent stays exactly the streamed text.
+        const bubble = textPreview.firstChild;
+        let block = bubble.lastChild;
+        if (!block) { block = document.createElement('div'); block.append(document.createTextNode('')); bubble.append(block); }
+        const node = block.firstChild;
+        const cut = node.length > 4000 ? textPreviewValue.lastIndexOf('\n') : -1;
+        if (cut >= 0) {
+          node.appendData(textPreviewValue.slice(0, cut + 1));
+          const next = document.createElement('div');
+          next.append(document.createTextNode(textPreviewValue.slice(cut + 1)));
+          bubble.append(next);
+        } else node.appendData(textPreviewValue);
+        textPreviewValue = '';
+      }
       scrollToBottom('auto');
     });
   },
@@ -156,6 +167,9 @@ const conversationThoughts = new Map();
 const contextUsage = new Map();
 let textPreview = null, textPreviewRequest = null, textPreviewFrame = null, textPreviewValue = '';
 let textGeneration = 0, activeTextGeneration = null;
+// Requests whose answer this page already rendered from the send call itself;
+// the workspace refresh must not rebuild the whole transcript for them.
+const ownRenderedRequests = new Set();
 function clearTextPreview() {
   if (textPreviewFrame) cancelAnimationFrame(textPreviewFrame);
   textPreviewFrame = null;
@@ -1375,7 +1389,11 @@ composer.addEventListener("submit", async (event) => {
 
     // resposta final (não a narração de progresso) também recebe o puff
     clearTextPreview();
-    if (sendingConversationId === conversaAtivaId) addMessage("assistant", resposta);
+    if (sendingConversationId === conversaAtivaId) {
+      addMessage("assistant", resposta);
+      ownRenderedRequests.add(activeTextGeneration);
+      if (ownRenderedRequests.size > 200) ownRenderedRequests.delete(ownRenderedRequests.values().next().value);
+    }
     await window.vernaMessages?.sync();
     window.vernaExperience?.generationEnd('Resposta recebida');
     window.vernaWorkspace?.refresh();

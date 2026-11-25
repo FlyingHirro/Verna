@@ -721,6 +721,22 @@ class Api(VernaEngine):
         self._stream_pump().flush()
         self._window.evaluate_js(f"window.vernaUI.onToolResult({payload})")
 
+    def _settle_tool_ui_call(self, nome, resultado):
+        """Finish a card whose result arrives after its conversation left the screen."""
+        with self._state_lock:
+            key = (threading.get_ident(), nome)
+            queue = self._tool_ui_calls.get(key, [])
+            call = queue.pop(0) if queue else None
+            if not queue:
+                self._tool_ui_calls.pop(key, None)
+        if call is None or not self._window:
+            return
+        payload = json.dumps({"nome": nome, "resultado": action_log._text(resultado or '')[:2000],
+                              "status": action_log.outcome(resultado), "call_id": call['call_id'],
+                              "duration": time.monotonic() - call['started']})
+        self._stream_pump().flush()
+        self._window.evaluate_js(f"window.vernaExperience && window.vernaExperience.toolResult({payload})")
+
     def _interact(self, args, task_id=None, conversation_id=None):
         import uuid
         from tools.interaction import validate

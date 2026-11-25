@@ -450,6 +450,10 @@
           const task = state?.tasks.find(t => t.id === payload.task_id);
           if (task && ['completed', 'incomplete', 'error', 'cancelled'].includes(task.status)) {
             window.dispatchEvent(new Event('verna:request-finished'));
+            // This page's own turn was rendered from the send call; reloading would
+            // re-run Markdown, highlighting and math for the whole visible history.
+            if (task.origin !== 'cli' && typeof ownRenderedRequests !== 'undefined'
+                && ownRenderedRequests.has(task.ui_request_id)) return;
             const result = await call('conversation_messages');
             if (result?.conversation_id === conversaAtivaId) carregarMensagens(result.messages, null, result);
           }

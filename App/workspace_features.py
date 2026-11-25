@@ -444,6 +444,12 @@ class WorkspaceFeatures:
                 self._on_tool_result(name, value)
             else:
                 self._on_tool_start(name, value)
+        elif done:
+            # The user switched conversations mid-call: settle the card that was
+            # started (it stayed "running" forever) and free its pending entry.
+            settle = getattr(self, '_settle_tool_ui_call', None)
+            if settle is not None:
+                settle(name, value)
 
     def _confirm_task(self, task_id, conversation_id, name, args):
         with self._dialog_lock:
