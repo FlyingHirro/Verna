@@ -1,10 +1,15 @@
-"""Tests never follow the user's own backend choice (config/inference.json or VERNA_INFERENCE_CONFIG).
+"""Tests never follow the user's own machine state.
 
 Works under ``python -m unittest discover -s tests`` (and pytest): ``isolate_module(globals())``
 at the end of a test module wraps the setUp of every TestCase defined there, so each test
-points VERNA_INFERENCE_CONFIG at a file that does not exist, in its own temp folder. The
-dispatcher then uses its defaults (llama.cpp). A test that needs Strata sets the variable
-itself after setUp.
+points these at files that do not exist, in its own temp folder:
+
+- VERNA_INFERENCE_CONFIG (config/inference.json): the dispatcher uses its defaults (llama.cpp).
+  A test that needs Strata sets the variable itself after setUp.
+- VERNA_LLAMACPP_CONFIG (config/llamacpp.json), with the factory's cached copy cleared, so the
+  user's model, context and generation settings never shape a test's budgets.
+- local_host.REGISTRATION (~/.verna/cli-host.json): a Verna terminal running on this PC would
+  otherwise make the desktop bridge refuse model changes and route turns to that terminal.
 """
 import os
 import tempfile
@@ -13,11 +18,18 @@ from unittest.mock import patch
 
 
 def isolate_inference_config(case):
+    from App import local_host
+    from tools.llamacpp_backend import factory
     folder = tempfile.TemporaryDirectory(prefix='verna-tests-')
     case.addCleanup(folder.cleanup)
-    patcher = patch.dict(os.environ, {'VERNA_INFERENCE_CONFIG': os.path.join(folder.name, 'inference.json')})
-    patcher.start()
-    case.addCleanup(patcher.stop)  # Runs before folder.cleanup (cleanups are LIFO).
+    # Cleanups run LIFO, so every patcher stops before the folder is removed.
+    for patcher in (
+            patch.dict(os.environ, {'VERNA_INFERENCE_CONFIG': os.path.join(folder.name, 'inference.json'),
+                                    'VERNA_LLAMACPP_CONFIG': os.path.join(folder.name, 'llamacpp.json')}),
+            patch.object(factory, '_config', None),
+            patch.object(local_host, 'REGISTRATION', local_host.Path(folder.name) / 'cli-host.json')):
+        patcher.start()
+        case.addCleanup(patcher.stop)
 
 
 def isolated(cls):

@@ -157,7 +157,10 @@ class ContextContinuityTests(unittest.TestCase):
                                   {'role': 'assistant', 'content': 'Older content ' * 20000}]
                 core._mensagem_tarefa = {'role': 'user', 'content': 'Current request'}
                 core.historico.append(core._mensagem_tarefa)
-                with patch.object(core, '_opcoes_thinking', return_value=(False, context)):
+                # Pin the output budget: the default llama.cpp backend otherwise reads the
+                # user's own config/llamacpp.json (num_predict) and shrinks the history budget.
+                with patch.object(core, '_opcoes_thinking', return_value=(False, context)), \
+                     patch.object(core, '_generation_options', return_value={'num_predict': 4096}):
                     payload = core._model_payload(4096)
                 self.assertIs(payload['messages'][-1], core._mensagem_tarefa)
                 self.assertTrue(payload['tools'])
