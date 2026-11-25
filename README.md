@@ -755,13 +755,11 @@ How playback works:
 - On the desktop client, single tracks play through their album with an offset.
   This works around a client bug where a plain URI list stops playback.
 
-### Web search and SearXNG
+### Web search
 
-`web_search` tries DuckDuckGo (`ddgs`), then a local SearXNG at
-`http://localhost:8080`, then Wikipedia. `image_search` uses DuckDuckGo, then
-Bing. To run SearXNG (for example in Docker), copy
-`searxng/settings.example.yml` to the git-ignored `searxng/settings.yml` and set
-your own `secret_key`.
+`web_search` asks `ddgs` in `auto` mode, which spreads the query over several
+engines (Bing, Google, Yahoo, DuckDuckGo), then falls back to Wikipedia. Neither
+needs a key or a local server. `image_search` uses DuckDuckGo, then Bing.
 
 ### FFmpeg and browser
 

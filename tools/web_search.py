@@ -2,11 +2,9 @@
 Tool: web_search
 
 Busca na web com fallback em cascata:
-  1. DuckDuckGo via ddgs, sem chave de API.
-  2. SearXNG local (Docker, http://localhost:8080) — cobertura ampla, motores
-     de busca de verdade (Google, Bing, Brave, DuckDuckGo, etc.)
-  3. Wikipedia JSON API — fallback keyless, sem CAPTCHA, útil pra fatos
-     enciclopédicos quando o SearXNG não está no ar ou não retorna nada.
+  1. ddgs em modo "auto" (Bing, Google, Yahoo, DuckDuckGo...), sem chave de API.
+  2. Wikipedia JSON API — fallback keyless, sem CAPTCHA, útil pra fatos
+     enciclopédicos quando o ddgs falha ou não retorna nada.
 
 Segue o padrão single-tool (SCHEMA / run()) usado pelos outros tools da Verna.
 """
@@ -15,10 +13,8 @@ import re
 
 import requests
 
-SEARXNG_URL = "http://localhost:8080/search"
 WIKIPEDIA_URL = "https://en.wikipedia.org/w/api.php"
 
-SEARXNG_TIMEOUT = 4      # segundos — falha rápido se o container não estiver de pé
 WIKIPEDIA_TIMEOUT = 6
 
 MAX_RESULTS = 5
@@ -44,38 +40,6 @@ SCHEMA = {
         },
     },
 }
-
-
-def _buscar_searxng(query):
-    """Tenta buscar via SearXNG local. Retorna lista de dicts ou None se falhar."""
-    try:
-        resp = requests.get(
-            SEARXNG_URL,
-            params={
-                "q": query,
-                "format": "json",
-                "language": "en",
-            },
-            timeout=SEARXNG_TIMEOUT,
-        )
-        resp.raise_for_status()
-        dados = resp.json()
-    except (requests.RequestException, ValueError):
-        return None
-
-    resultados = dados.get("results", [])
-    if not resultados:
-        return None
-
-    saida = []
-    for item in resultados[:MAX_RESULTS]:
-        saida.append({
-            "titulo": item.get("title", "").strip(),
-            "trecho": (item.get("content") or "").strip(),
-            "url": item.get("url", ""),
-        })
-
-    return saida or None
 
 
 def _buscar_wikipedia(query):
@@ -127,7 +91,9 @@ def _formatar_resultados(fonte, resultados):
 def _buscar_duckduckgo(query):
     try:
         from ddgs import DDGS
-        hits = DDGS(timeout=12).text(query, max_results=MAX_RESULTS, backend="duckduckgo")
+        # "auto" spreads the query over several engines (Bing, Google, Yahoo, DuckDuckGo...),
+        # so one engine refusing or returning nothing doesn't leave the search empty.
+        hits = DDGS(timeout=12).text(query, max_results=MAX_RESULTS, backend="auto")
         return [{"titulo": x.get("title", ""), "trecho": x.get("body", ""), "url": x.get("href", "")} for x in hits]
     except Exception:
         return None
@@ -152,14 +118,10 @@ def run(args: dict) -> str:
 
     resultados = _buscar_duckduckgo(query)
     if resultados:
-        return _formatar_resultados("DuckDuckGo", resultados)
-
-    resultados = _buscar_searxng(query)
-    if resultados:
-        return _formatar_resultados("SearXNG", resultados)
+        return _formatar_resultados("Web (ddgs)", resultados)
 
     resultados = _buscar_wikipedia(query)
     if resultados:
         return _formatar_resultados("Wikipedia", resultados)
 
-    return f"Nenhum resultado encontrado para '{query}' (DuckDuckGo/SearXNG indisponíveis ou sem resultados; Wikipedia sem correspondência)."
+    return f"Nenhum resultado encontrado para '{query}' (busca web indisponível ou sem resultados; Wikipedia sem correspondência)."

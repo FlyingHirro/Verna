@@ -1,11 +1,10 @@
 ---
-description: Use when Hiro asks about or sets up Verna's integrations: Discord bot, Android remote app, Gmail, Spotify, FFmpeg or web search (SearXNG).
-when: discord, android, celular, verna remote, gmail, spotify, searxng, ffmpeg
+description: Use when Hiro asks about or sets up Verna's integrations: Discord bot, Android remote app, Gmail, Spotify, FFmpeg or web search.
+when: discord, android, celular, verna remote, gmail, spotify, ffmpeg
 ---
 # Verna integrations
 
-Search: DuckDuckGo/SearXNG/Wikipedia fallback. SearXNG uses settings.example.yml
-copied to ignored settings.yml with private key. Gmail uses OAuth Desktop files in
+Search: ddgs auto (several engines), then Wikipedia; no key or local server. Gmail uses OAuth Desktop files in
 the data directory or explicit paths, authorizing in browser. Spotify uses PKCE,
 SPOTIPY_CLIENT_ID and exact SPOTIPY_REDIRECT_URI (normally
 http://127.0.0.1:8888/callback), no client secret; spotify_pkce_token.json stays

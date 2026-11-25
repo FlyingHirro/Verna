@@ -34,7 +34,6 @@ client_secret*.json
 .codex/
 .playwright-cli/
 .agents/
-searxng/settings.yml
 
 # Local scratch and agent attachments
 .codex-attachments/
