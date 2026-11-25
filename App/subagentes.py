@@ -48,6 +48,7 @@ from App.verna_core import (
 )
 from tools.registry import TOOLS, dispatch
 from tools import action_log, tool_result, execution_control as execution
+from tools.tool_call_recovery import recover_tool_calls
 from App.runtime_harness import task_turn
 
 def inherit_folders(child, parent):
@@ -529,6 +530,7 @@ class SubAgente(VernaCore):
                 num_predict = min(max(num_predict * 2, 4096), 16384)
                 continue
 
+            recover_tool_calls(mensagem, self._tools_envio)
             tool_calls = mensagem.get("tool_calls")
             if tool_calls:
                 self.historico.append(mensagem)

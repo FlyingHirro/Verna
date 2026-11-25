@@ -14,6 +14,7 @@ from tools import conversation_store, action_log
 
 from tools.inference_support import inference_client, INFERENCE_ERRORS, backend_thinking_options
 from tools.tool_protocol import json_tool_payload, decode_json_tool_response, validate_arguments, partial_json_response
+from tools.tool_call_recovery import recover_tool_calls
 from tools.verification import VerificationState
 from tools.run_tests import take_receipt
 from tools.model_config import MODEL as MODELO, timeout as prazo
@@ -81,7 +82,12 @@ def opcoes_nivel_thinking():
 # Estimativa de tokens: 4 caracteres por token. Valor apenas inicial — depois
 # da primeira resposta a taxa vem do prompt_eval_count real do runtime
 # (ver _observar_tokens_reais / _taxa_tokens).
+# Rounds a chat turn may use freely. Past it the turn continues only while it
+# keeps making progress (a successful call it had not already made this turn),
+# up to the hard ceiling, so long coding tasks are not cut off mid-work.
 MAX_TOOL_ROUNDS = 40
+MAX_TOOL_ROUNDS_TETO = 100
+MAX_RODADAS_SEM_PROGRESSO = 3
 MAX_FAILED_TOOL_BATCHES = 5
 # Profundidade padrão de delegar_tarefa(tipo="pesquisa"): "profunda" = pesquisa em
 # seções (lenta, detalhada); "normal" = uma passada só (rápida, rasa).
@@ -779,6 +785,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                       f"done_reason={body.get('done_reason')} request_id={self._stream_id}")
                 return {**body, "message": {"role": "assistant", "content": ""},
                         "tool_protocol": "json", "tool_protocol_error": str(exc)}
+        recover_tool_calls(body.get('message'), payload.get('tools'))
         return body
 
     def _emit_text(self, kind, text='', **details):
@@ -1305,6 +1312,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     message['tool_call_id'] = identities[position]
                 self.historico.append(message)
             index = end
+        self._ultimos_resultados = outcomes
         if outcomes:
             self._failed_tool_batches = (self._failed_tool_batches + 1
                                          if all(not item['ok'] for item in outcomes) else 0)
@@ -1734,8 +1742,15 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             else NUM_PREDICT_PADRAO
         )
         buscas_consecutivas = 0
+        feitas = set()
+        progrediu, sem_progresso = True, 0
 
-        for _ in range(MAX_TOOL_ROUNDS):
+        for rodada in range(MAX_TOOL_ROUNDS_TETO):
+            sem_progresso = 0 if progrediu else sem_progresso + 1
+            progrediu = False
+            if rodada >= MAX_TOOL_ROUNDS and sem_progresso >= MAX_RODADAS_SEM_PROGRESSO:
+                self._task_exhausted = True
+                return self._finalizar(self._mensagem_limite_rodadas(rodada, parado=True))
             execution.check()
             if self._cancelar_autonomo.is_set():
                 return self._finalizar_interrupcao('cancelled')
@@ -1778,6 +1793,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if stalled:
                     self._task_exhausted = True
                     return self._finalizar('Tarefa incompleta: ' + stalled)
+                progrediu = self._rodada_progrediu(chamadas, feitas)
                 continue
 
             resposta = self._visible_content(mensagem)
@@ -1801,6 +1817,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if stalled:
                     self._task_exhausted = True
                     return self._finalizar('Tarefa incompleta: ' + stalled)
+                progrediu = self._rodada_progrediu([(nome, args)], feitas)
                 continue
 
             if corpo.get("tool_protocol") != "json" and _PADRAO_TOOL_CALL_QUEBRADO.search(resposta):
@@ -1820,7 +1837,26 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return self._finalizar(resposta)
 
         self._task_exhausted = True
-        return self._finalizar("Sorry, I got stuck trying to use a tool for that.")
+        return self._finalizar(self._mensagem_limite_rodadas(MAX_TOOL_ROUNDS_TETO, parado=False))
+
+    def _rodada_progrediu(self, chamadas, feitas):
+        """True when the last batch succeeded at a call not already made this turn."""
+        novo = False
+        for (nome, args), resultado in zip(chamadas, getattr(self, '_ultimos_resultados', [])):
+            if resultado.get('ok'):
+                chave = self._call_fingerprint(nome, args)
+                novo = novo or chave not in feitas
+                feitas.add(chave)
+        return novo
+
+    def _mensagem_limite_rodadas(self, rodadas, parado):
+        motivo = (f"I stopped after {rodadas} tool steps: the last {MAX_RODADAS_SEM_PROGRESSO} "
+                  f"made no new progress." if parado
+                  else f"I reached the {rodadas}-step limit for one turn before finishing.")
+        passos = (self._plan or {}).get('plan') or []
+        plano = (f" {sum(p.get('status') == 'completed' for p in passos)} of {len(passos)} plan steps done."
+                 if passos else '')
+        return f"{motivo}{plano} Progress is saved; say \"keep going\" to continue."
 
     # -- modo autônomo -----------------------------------------------------
 
