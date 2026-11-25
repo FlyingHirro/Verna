@@ -434,10 +434,18 @@ class SubAgente(VernaCore):
 
         return self._limitar(texto)
 
+    def _summarize_context(self, messages):
+        """Sub-agents compact locally: a model summary of fetched pages is a full
+        extra prefill plus 1,200 output tokens, repeated up to three times per
+        agent, and the agent's own history is re-read right after anyway."""
+        from App.context_compaction import source, extractive
+        return extractive(source(messages, self._context_summary))
+
     # -- escrita: reference_path injetado pelo código -----------------------
 
     def _executar_chamadas(self, chamadas):
         ajustadas = []
+        invalidas = []
         for nome, args in chamadas:
             if isinstance(args, str):
                 try:
@@ -445,10 +453,7 @@ class SubAgente(VernaCore):
                 except (json.JSONDecodeError, TypeError):
                     args = None
             if not isinstance(args, dict):
-                self.historico.append({
-                    "role": "tool",
-                    "content": f"Error: invalid JSON arguments for tool '{nome}'. Retry with a JSON object.",
-                })
+                invalidas.append(nome)
                 continue
             if (
                 nome in ("fetch_page", "fetch_page_js")
@@ -465,7 +470,21 @@ class SubAgente(VernaCore):
             ):
                 args = {**args, "reference_path": self.arquivo_referencia}
             ajustadas.append((nome, args))
-        super()._executar_chamadas(ajustadas)
+        pedido = self.historico[-1] if self.historico else {}
+        ids = [c.get("id") for c in pedido.get("tool_calls", [])] if pedido.get("role") == "assistant" else []
+        antes = len(self.historico)
+        resultado = super()._executar_chamadas(ajustadas) if ajustadas else None
+        # Error results go after the batch (the base class maps identities from the
+        # assistant call at historico[-1]) and take the identities left unanswered.
+        usados = {m.get("tool_call_id") for m in self.historico[antes:]}
+        livres = [i for i in ids if i and i not in usados]
+        for nome in invalidas:
+            mensagem = {"role": "tool", "tool_name": nome,
+                        "content": f"Error: invalid JSON arguments for tool '{nome}'. Retry with a JSON object."}
+            if livres:
+                mensagem["tool_call_id"] = livres.pop(0)
+            self.historico.append(mensagem)
+        return resultado
 
     # -- loop --------------------------------------------------------------
 
@@ -479,6 +498,7 @@ class SubAgente(VernaCore):
         num_predict = NUM_PREDICT_SUBAGENTE
         ja_tentou_aumentar_predict = False
         empty_retry_used = False
+        avisou_chamada_quebrada = False
 
         for _ in range(MAX_RODADAS[self.tipo]):
             execution.check()
@@ -533,18 +553,18 @@ class SubAgente(VernaCore):
             recover_tool_calls(mensagem, self._tools_envio)
             tool_calls = mensagem.get("tool_calls")
             if tool_calls:
-                self.historico.append(mensagem)
-                chamadas = []
-                for chamada in tool_calls:
-                    funcao = chamada.get("function") if isinstance(chamada, dict) else None
-                    if not isinstance(funcao, dict) or not funcao.get("name"):
-                        self.historico.append({
-                            "role": "tool",
-                            "content": "Error: malformed tool call returned by the model.",
-                        })
-                        continue
-                    chamadas.append((funcao["name"], funcao.get("arguments", {})))
-                self._executar_chamadas(chamadas)
+                # Malformed entries cannot appear in the history: a tool result
+                # without a matching call breaks the chat protocol on the next request.
+                validas = [c for c in tool_calls if isinstance(c, dict) and isinstance(c.get("function"), dict)
+                           and c["function"].get("name")]
+                if validas:
+                    self._append_tool_request({**mensagem, "tool_calls": validas})
+                    self._executar_chamadas([(c["function"]["name"], c["function"].get("arguments", {}))
+                                             for c in validas])
+                if len(validas) < len(tool_calls):
+                    self.historico.append({"role": "user", "content": (
+                        "[Runtime note] A tool call in your last output was malformed (no function name) "
+                        "and was not run. Call tools with a name and JSON object arguments.")})
                 continue
 
             resposta = (mensagem.get("content") or "")
@@ -555,11 +575,14 @@ class SubAgente(VernaCore):
             manual = self._extrair_tool_call_manual(resposta)
             if manual:
                 nome, args = manual
-                self.historico.append({"role": "assistant", "content": resposta})
+                # Recorded as a real call so its result has a matching identity.
+                self._append_tool_request({"role": "assistant", "content": "", "tool_calls": [
+                    {"type": "function", "function": {"name": nome, "arguments": args}}]})
                 self._executar_chamadas([(nome, args)])
                 continue
 
-            if _PADRAO_TOOL_CALL_QUEBRADO.search(resposta):
+            if not avisou_chamada_quebrada and _PADRAO_TOOL_CALL_QUEBRADO.search(resposta):
+                avisou_chamada_quebrada = True
                 self.historico.append({
                     "role": "user",
                     "content": (

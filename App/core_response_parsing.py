@@ -67,7 +67,8 @@ class ResponseParsingMixin:
             nomes.intersection_update(self._tool_allowlist)
         texto = texto.strip()
         texto = re.sub(r"^```(?:json)?\s*|\s*```$", "", texto).strip()
-        for blob in _candidatos_json(texto):
+        candidatos = _candidatos_json(texto)
+        for blob in candidatos:
             try:
                 data = json.loads(blob)
             except ValueError:
@@ -76,6 +77,16 @@ class ResponseParsingMixin:
                 continue
             nome = data.get("name")
             if not isinstance(nome, str) or nome not in nomes:
+                continue
+            # A call written as text names its arguments and is (nearly) the whole
+            # reply. An answer that merely shows JSON whose "name" happens to be a
+            # tool (a package.json with "name": "calculate", a schema example)
+            # must be delivered, not executed.
+            if 'parameters' not in data and 'arguments' not in data:
+                continue
+            restante = texto.replace(blob, '', 1)
+            restante = re.sub(r"```(?:json)?", "", restante).strip()
+            if len(restante) > 200 or any(outro is not blob and outro not in blob for outro in candidatos):
                 continue
             args = data.get('parameters', data.get('arguments', {}))
             if not isinstance(args, dict):

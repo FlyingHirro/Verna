@@ -187,8 +187,8 @@ _PADRAO_TOOL_CALL_QUEBRADO = re.compile(
 )
 _PADRAO_PEDIDO_CRIAR_TOOL = re.compile(
     r"\b(?:crie|criar|faça|fazer|construa|construir|adicione|adicionar|"
-    r"create|build|make|add|update|modify|fix|repair|atualize|atualizar|corrija|corrigir|modifique|modificar)\b.{0,120}\b(?:tools?|ferramentas?|gmail)\b"
-    r"|\b(?:tools?|ferramentas?|gmail)\b.{0,120}\b"
+    r"create|build|make|add|update|modify|fix|repair|atualize|atualizar|corrija|corrigir|modifique|modificar)\b.{0,120}\b(?:tools?|ferramentas?|gmail[_ ]?(?:manager|tool))\b"
+    r"|\b(?:tools?|ferramentas?|gmail[_ ]?(?:manager|tool))\b.{0,120}\b"
     r"(?:crie|criar|faça|fazer|construa|construir|adicione|adicionar|create|build|make|add|update|modify|fix|repair|atualize|atualizar|corrija|corrigir|modifique|modificar)\b",
     re.IGNORECASE | re.DOTALL,
 )
@@ -1756,6 +1756,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         buscas_consecutivas = 0
         feitas = set()
         progrediu, sem_progresso = True, 0
+        avisou_chamada_quebrada = False
 
         for rodada in range(MAX_TOOL_ROUNDS_TETO):
             sem_progresso = 0 if progrediu else sem_progresso + 1
@@ -1832,7 +1833,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 progrediu = self._rodada_progrediu([(nome, args)], feitas)
                 continue
 
-            if corpo.get("tool_protocol") != "json" and _PADRAO_TOOL_CALL_QUEBRADO.search(resposta):
+            if (corpo.get("tool_protocol") != "json" and not avisou_chamada_quebrada
+                    and _PADRAO_TOOL_CALL_QUEBRADO.search(resposta)):
+                # Once per turn: an answer that explains a function schema matches
+                # this pattern too, and repeating the nudge regenerated it ~40 times.
+                avisou_chamada_quebrada = True
                 self.historico.append({
                     "role": "user",
                     "content": (

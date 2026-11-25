@@ -25,7 +25,29 @@ class DeliveryChecksMixin:
                 return ''
             return match[0]
         text = re.sub(r'[`"]([^`"\n]+)[`"]', add_quoted, text)
-        return list(dict.fromkeys(quoted + path_term.findall(text)))
+        # Unquoted bare names must look like files: "Node.js", "Vue.js",
+        # "example.com" or "e.g." are not deliverables (they made every such
+        # turn "unverified" and blocked autonomous completion). Quoted names
+        # and anything with a folder or drive stay explicit.
+        bare = [term for term in path_term.findall(text) if DeliveryChecksMixin._looks_like_file(term)]
+        return list(dict.fromkeys(quoted + bare))
+
+    _DOMAIN_SUFFIXES = frozenset({'com', 'org', 'net', 'io', 'br', 'gov', 'edu', 'dev', 'ai', 'co', 'me',
+                                  'info', 'xyz', 'us', 'uk', 'pt', 'eu', 'tv', 'gg'})
+    _LIBRARY_NAMES = frozenset({'node', 'vue', 'next', 'nuxt', 'three', 'd3', 'express', 'react', 'angular',
+                                'ember', 'chart', 'p5', 'backbone', 'alpine', 'solid', 'socket', 'deno',
+                                'nest', 'meteor', 'knockout', 'anime', 'paper', 'matter', 'tone', 'pixi',
+                                'babylon', 'phaser', 'moment', 'day', 'leaflet', 'cannon', 'ammo', 'brain'})
+
+    @staticmethod
+    def _looks_like_file(term):
+        if re.search(r'[\\/]', term):
+            return True
+        stem, _, extension = term.rpartition('.')
+        extension = extension.lower()
+        if term.lower() in {'e.g', 'i.e'} or extension in DeliveryChecksMixin._DOMAIN_SUFFIXES:
+            return False
+        return not (extension == 'js' and stem.lower() in DeliveryChecksMixin._LIBRARY_NAMES)
 
     def _delivery_requirements(self):
         request = (self._task_state or {}).get('original_request', getattr(self, '_current_turn_text', ''))
@@ -184,13 +206,15 @@ class DeliveryChecksMixin:
         """Procura, nas mensagens do usuário (da mais recente pra trás), um
         caminho absoluto de arquivo do Windows. Existe pra não depender do
         modelo lembrar de passar salvar_em quando o Hiro já deu o caminho."""
-        for m in reversed(self.historico):
-            if m.get("role") != "user":
-                continue
-            achados = self._RE_CAMINHO_PEDIDO.findall(m.get("content") or "")
-            if achados:
-                return achados[-1]
-        return None
+        # Only the current request counts: an old "leia C:\docs\contrato.pdf",
+        # a retrieved excerpt or an attachment block must never become the
+        # file a new research report is written over. Only text-like targets.
+        pedido = getattr(self, '_mensagem_tarefa', None) or {}
+        achados = [c for c in self._RE_CAMINHO_PEDIDO.findall(pedido.get("content") or "")
+                   if os.path.splitext(c)[1].lower() in self._TEXT_REPORT_EXTENSIONS]
+        return achados[-1] if achados else None
+
+    _TEXT_REPORT_EXTENSIONS = frozenset({'.md', '.txt', '.markdown', '.rst', '.html', '.htm', '.csv', '.json'})
 
     def _parece_relatorio(self, conteudo):
         """True se 'conteudo' é, em essência, o relatório pendente redigitado
@@ -199,6 +223,12 @@ class DeliveryChecksMixin:
             return False
         palavras = set(re.findall(r"\w{5,}", conteudo.lower()))
         if len(palavras) < 15:
+            return False
+        # The swap restores a report the model retyped or shortened on its own.
+        # When the user asked for a summary/excerpt, the shorter text is the point.
+        pedido = (getattr(self, '_mensagem_tarefa', None) or {}).get('content') or ''
+        if (len(conteudo) < 0.8 * len(self._relatorio_pendente)
+                and re.search(r'\b(?:resum\w*|sum[aá]ri\w*|summar\w*|short|brief|tl;?dr|curt[oa]s?|breve)\b', pedido, re.I)):
             return False
         ref = set(re.findall(r"\w{5,}", self._relatorio_pendente.lower()))
         return len(palavras & ref) / len(palavras) >= 0.6
