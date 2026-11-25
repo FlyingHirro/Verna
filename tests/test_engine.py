@@ -235,6 +235,35 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine._request_statuses, {'r1': {'status': 'cancelled', 'reason': ''},
                                                          'r2': {'status': 'error', 'reason': ''}})
 
+    def test_queued_task_cancelled_leaves_the_queue_without_waiting(self):
+        self.engine._task_queue[:] = ['running-task']  # Another request holds the engine.
+        result = {}
+        worker = threading.Thread(target=lambda: result.update(answer=self.engine._run_desktop_task(
+            self.cid, 'queued', channel=Mock(), ui_request_id='q1')))
+        worker.start()
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not any(t.get('ui_request_id') == 'q1' for t in store.listing('task')):
+                time.sleep(.02)
+            task = next(t for t in store.listing('task') if t.get('ui_request_id') == 'q1')
+            store.update('task', task['id'], {'status': 'cancelled'})
+            worker.join(3)
+            self.assertFalse(worker.is_alive(), 'cancelled task kept waiting behind the running one')
+            self.assertEqual(result['answer'], 'The task was cancelled before it started.')
+            self.assertEqual(self.engine._task_queue, ['running-task'])
+        finally:
+            self.engine._task_queue.clear()
+            worker.join(5)
+
+    def test_cancel_by_request_leaves_other_turns_in_the_conversation(self):
+        mine = store.save('task', {'conversation_id': self.cid, 'status': 'queued', 'ui_request_id': 'mine'})
+        other = store.save('task', {'conversation_id': self.cid, 'status': 'running', 'ui_request_id': 'desktop'})
+        with patch.object(self.engine, '_workspace_action') as action:
+            self.assertTrue(self.engine.cancelar_modo_autonomo(self.cid, request_id='mine'))
+            self.assertFalse(self.engine.cancelar_modo_autonomo(self.cid, request_id='gone'))
+        action.assert_called_once_with('task_cancel', {'id': mine['id']})
+        self.assertNotEqual(mine['id'], other['id'])
+
     def test_task_records_owner_pid_and_origin(self):
         self.engine._run_desktop_task(self.cid, 'x', channel=Mock(confirm=Mock(return_value=True)), origin='cli')
         self.engine._run_desktop_task(self.cid, 'y')

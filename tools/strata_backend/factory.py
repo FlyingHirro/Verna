@@ -65,6 +65,7 @@ class StrataManagedClient:
     def _call(self, kwargs):
         for attempt in (1, 2):
             connection = self.lifecycle.connection(self.check)
+            _remember_runtime(self.lifecycle, connection['runtime'])
             client = StrataClient(connection['url'], connection['runtime'], api_key=connection['api_key'],
                                   timeout=self.timeout, **self.client_kwargs)
             started = False
@@ -92,7 +93,10 @@ class StrataManagedClient:
                 self.lifecycle.invalidate()
             except httpx.TransportError:
                 # The server went away (stopped from the Strata app?): find or start it again next time.
-                self.lifecycle.invalidate()
+                # A cancelled reply closes our own connection mid-read; the server is still
+                # there, and rediscovering it cost two CLI launches on the next message.
+                if not self.cancelled.is_set():
+                    self.lifecycle.invalidate()
                 raise
             finally:
                 with self.active_lock:
@@ -142,9 +146,63 @@ def _saved_num_predict():
     return GENERATION_DEFAULTS['num_predict']
 
 
+_REMEMBERED_FIELDS = ('context', 'thinking_values', 'thinking_default', 'server_alias')
+_remembered = {}
+
+
+def _remembered_path():
+    from tools.toolkit_support import DATA_DIR
+    return DATA_DIR / 'strata-runtime.json'
+
+
+def _preset_of(lifecycle):
+    try:
+        return lifecycle._settings().get('preset')
+    except Exception:
+        return None
+
+
+def _remember_runtime(lifecycle, runtime):
+    """Keep the last connected preset's context and thinking options.
+
+    Before the first connection of a session metadata() had only a 32k guess,
+    and the first turn pruned (permanently compacted) long conversations to
+    it; the next request then differed, so the prompt cache missed too.
+    """
+    entry = {key: runtime.get(key) for key in _REMEMBERED_FIELDS if key in runtime}
+    if not isinstance(entry.get('context'), int):
+        return
+    entry['preset'] = _preset_of(lifecycle)
+    if _remembered.get('entry') == entry:
+        return
+    _remembered['entry'] = entry
+    try:
+        import json
+        path = _remembered_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(entry), encoding='utf-8')
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _last_runtime():
+    entry = _remembered.get('entry')
+    if entry is None:
+        try:
+            import json
+            entry = json.loads(_remembered_path().read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            entry = {}
+        _remembered['entry'] = entry if isinstance(entry, dict) else {}
+        entry = _remembered['entry']
+    if not isinstance(entry.get('context'), int) or entry.get('preset') != _preset_of(_lifecycle):
+        return {}
+    return entry
+
+
 def metadata(model=None):
     connection = _lifecycle.current()
-    runtime = (connection or {}).get('runtime') or {}
+    runtime = (connection or {}).get('runtime') or _last_runtime()
     values = runtime.get('thinking_values', [False, True])
     return {'thinking_values': values,
             'thinking_default': runtime.get('thinking_default', True if True in values else values[-1]),

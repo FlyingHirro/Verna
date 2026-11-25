@@ -353,16 +353,24 @@ class VernaEngine(WorkspaceFeatures):
 
     # --- modo autônomo / cancel -----------------------------------------------------
 
-    def cancelar_modo_autonomo(self, conversation_id=None):
+    def cancelar_modo_autonomo(self, conversation_id=None, request_id=None):
         """Chamado pelo botão 'Cancelar' enquanto enviar_mensagem_autonoma
         está bloqueando a outra worker thread — só seta uma flag que o loop
-        confere entre ciclos."""
+        confere entre ciclos.
+
+        With request_id only that request's task is cancelled: a terminal that
+        cancels (or disconnects) must not stop the desktop's or another
+        client's turn in the same conversation."""
         if conversation_id is not None:
             from tools import workspace_store
+            found = False
             for task in workspace_store.listing('task'):
-                if task['conversation_id'] == conversation_id and task.get('status') in {'queued', 'running', 'waiting'}:
+                if (task['conversation_id'] == conversation_id
+                        and task.get('status') in {'queued', 'running', 'waiting'}
+                        and (request_id is None or task.get('ui_request_id') == request_id)):
                     self._workspace_action('task_cancel', {'id': task['id']})
-            return True
+                    found = True
+            return found if request_id is not None else True
         core = self._core_autonomo or self._core_ativo
         if core:
             core.cancelar_modo_autonomo()

@@ -143,7 +143,7 @@ class SessionOnRealHostTests(unittest.TestCase):
             return 'Tarefa cancelada.'
 
         engine = make_engine(run)
-        engine.cancelar_modo_autonomo.side_effect = lambda cid: cancelled.set() or True
+        engine.cancelar_modo_autonomo.side_effect = lambda cid, request_id=None: cancelled.set() or True
         session = self.session(engine)
         worker, out, texts = self.turn(session, 'go')
         self.assertTrue(started.wait(10), 'the turn did not start')

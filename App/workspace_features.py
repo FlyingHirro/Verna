@@ -50,14 +50,29 @@ class WorkspaceFeatures:
 
     @contextmanager
     def _desktop_turn(self, task_id):
+        """Wait for this task's turn; yields False when it was cancelled while queued.
+
+        A queued task that is cancelled leaves the queue at once instead of
+        waiting behind the running task (terminal clients kept getting 409s for
+        minutes because their cancelled request never finished).
+        """
+        def withdrawn():
+            return self._workspace_stop.is_set() or (store.get('task', task_id) or {}).get('status') == 'cancelled'
+        acquired = False
         with self._queue_condition:
             self._task_queue.append(task_id)
-            while self._task_queue[0] != task_id:
+            while self._task_queue[0] != task_id and not withdrawn():
                 self._queue_condition.wait(timeout=.5)
+            first = self._task_queue[0] == task_id
         try:
-            with self._envio_lock:
-                yield
+            while first and not acquired:
+                acquired = self._envio_lock.acquire(timeout=.5)
+                if not acquired and withdrawn():
+                    break
+            yield acquired
         finally:
+            if acquired:
+                self._envio_lock.release()
             with self._queue_condition:
                 self._task_queue.remove(task_id)
                 self._queue_condition.notify_all()
@@ -174,6 +189,17 @@ class WorkspaceFeatures:
         if not previous:
             return
         def work():
+            # Background lesson: wait until the turn it came from (and anything
+            # queued) is done, so it never takes the model between tool rounds.
+            from tools import inference_queue
+            deadline = time.monotonic() + 600
+            lock, stop = getattr(self, '_envio_lock', None), getattr(self, '_workspace_stop', None)
+            while time.monotonic() < deadline and ((lock is not None and lock.locked()) or inference_queue.QUEUE.active
+                                                   or inference_queue.QUEUE.waiting or getattr(self, '_task_queue', None)):
+                if stop is not None and stop.wait(2):
+                    return
+                if stop is None:
+                    time.sleep(2)
             try:
                 lesson = learning.extract(previous, text)
                 item = learning.suggest(lesson, text) if lesson else None
@@ -266,15 +292,16 @@ class WorkspaceFeatures:
             'owner_pid': os.getpid(), 'origin': origin, 'ui_request_id': ui_request_id})
         task_id = task['id']
         self._workspace_push(task_id)
-        with self._desktop_turn(task_id):
+        with self._desktop_turn(task_id) as started:
             with self._state_lock:
                 current = store.get('task', task_id)
-                if self._workspace_stop.is_set() or current.get('status') == 'cancelled':
+                if not started or self._workspace_stop.is_set() or current.get('status') == 'cancelled':
                     store.update('task', task_id, {'status': 'cancelled'})
                     if resumed:
                         store.update('task', resume_id, {'status': resumed.get('resume_from_status', 'interrupted')},
                                      expected={'status': 'resuming'})
                     self._remember_request(ui_request_id, task_id, channel)
+                    self._workspace_push(task_id)
                     # A terminal client (channel) gets English; the desktop text stays as it was.
                     return ('The task was cancelled before it started.' if channel is not None
                             else 'Tarefa cancelada antes de iniciar.')

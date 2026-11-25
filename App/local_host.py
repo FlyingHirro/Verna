@@ -706,8 +706,8 @@ class LocalHost:
             client.channel.decline_all()
             if client.running is None or (request_id is not None and client.running != request_id)                     or client.conversation_id is None:
                 return False
-            conversation_id = client.conversation_id
-        return bool(self.engine.cancelar_modo_autonomo(conversation_id))
+            conversation_id, running = client.conversation_id, client.running
+        return bool(self.engine.cancelar_modo_autonomo(conversation_id, request_id=running))
 
     def _watch_request(self, client, request_id):
         """A turn whose client went away is cancelled so it never holds the shared queue."""

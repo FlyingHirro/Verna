@@ -19,7 +19,8 @@ from unittest.mock import patch
 
 def isolate_inference_config(case):
     from App import local_host
-    from tools.llamacpp_backend import factory
+    from tools.llamacpp_backend import factory, settings
+    from tools.strata_backend import factory as strata_factory
     folder = tempfile.TemporaryDirectory(prefix='verna-tests-')
     case.addCleanup(folder.cleanup)
     # Cleanups run LIFO, so every patcher stops before the folder is removed.
@@ -27,7 +28,12 @@ def isolate_inference_config(case):
             patch.dict(os.environ, {'VERNA_INFERENCE_CONFIG': os.path.join(folder.name, 'inference.json'),
                                     'VERNA_LLAMACPP_CONFIG': os.path.join(folder.name, 'llamacpp.json')}),
             patch.object(factory, '_config', None),
-            patch.object(local_host, 'REGISTRATION', local_host.Path(folder.name) / 'cli-host.json')):
+            patch.object(local_host, 'REGISTRATION', local_host.Path(folder.name) / 'cli-host.json'),
+            # Remembered runtime facts and file digests live in the data folder.
+            patch.object(strata_factory, '_remembered', {}),
+            patch.object(strata_factory, '_remembered_path', lambda: local_host.Path(folder.name) / 'strata-runtime.json'),
+            patch.object(settings, '_DIGESTS', {}),
+            patch.object(settings, '_digest_file', lambda: local_host.Path(folder.name) / 'file-digests.json')):
         patcher.start()
         case.addCleanup(patcher.stop)
 

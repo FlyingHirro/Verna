@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import requests
 
@@ -470,7 +470,7 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIs(self.answers.get(timeout=5), False)
         stream.next('confirm_closed', where=lambda d: d['id'] == confirm['id'])
-        self.engine.cancelar_modo_autonomo.assert_called_with(self.calls[0]['cid'])
+        self.engine.cancelar_modo_autonomo.assert_called_with(self.calls[0]['cid'], request_id=ANY)
 
     def test_disconnected_client_declines_pending_confirm(self):
         with patch.object(local_host, 'DISCONNECT_GRACE', 0.2):
@@ -494,7 +494,7 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual((response.status_code, response.json()['ok']), (200, False))
         self.engine.cancelar_modo_autonomo.assert_not_called()
         self.assertTrue(self.http('POST', '/v1/cancel', {'client_id': a['client_id']}).json()['ok'])
-        self.engine.cancelar_modo_autonomo.assert_called_once_with(cid)
+        self.engine.cancelar_modo_autonomo.assert_called_once_with(cid, request_id=ANY)
 
     def test_conversation_is_created_outside_the_host_lock(self):
         held = []
@@ -621,7 +621,7 @@ class LocalHostTests(unittest.TestCase):
             end = time.monotonic() + 5
             while not self.engine.cancelar_modo_autonomo.called and time.monotonic() < end:
                 time.sleep(0.05)
-            self.engine.cancelar_modo_autonomo.assert_called_with(self.calls[0]['cid'])
+            self.engine.cancelar_modo_autonomo.assert_called_with(self.calls[0]['cid'], request_id=ANY)
 
     def test_attachment_only_message_uses_english_prompt(self):
         attachment = self.folder / 'notes.txt'
