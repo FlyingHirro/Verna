@@ -11,8 +11,16 @@ class ToolMentionTests(unittest.TestCase):
         self.assertIn(next(t for t in TOOLS if t['function']['name']=='spotify'),schemas)
         notes=[m for m in core.historico if m.get('_requested_tools')]
         self.assertEqual(len(notes),1);self.assertIn('spotify',notes[0]['content'])
+        # Runtime data, never folded into the (cached) system prompt.
+        self.assertEqual(notes[0]['role'],'user')
+        from App.harness import merge_system_messages
+        system=merge_system_messages(core.historico)[0]['content']
+        self.assertNotIn('explicitly selected',system)
         core._preparar_toolkit('An unrelated next request')
-        self.assertFalse(any(m.get('_requested_tools') for m in core.historico))
+        # The earlier note stays where it was (append-only prompt); no new note is added.
+        self.assertEqual([m for m in core.historico if m.get('_requested_tools')],notes)
+        self.assertIsNone(core._requested_note)
+        self.assertEqual(merge_system_messages(core.historico)[0]['content'],system)
 
     def test_emails_code_unknown_and_restricted_tools_are_ignored(self):
         core=VernaCore(None,persistir=False)

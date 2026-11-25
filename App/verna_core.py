@@ -352,6 +352,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._checkpoint_source = None
         self._task_started_explicitly = False
         self._autonomous_mode = False
+        self._requested_note = None
+        self._turn_data_snapshot = None
 
     # -- helpers -------------------------------------------------------
 
@@ -527,7 +529,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         skill_reply = self._prepare_skills(texto)
         if skill_reply is not None:
             return skill_reply
-        self.historico[:] = [m for m in self.historico if not m.get('_requested_tools')]
+        # Earlier selection notes stay where they are: removing (or, worse, a
+        # system-role note folded into the first message) would force llama.cpp
+        # to re-read everything after it. Only the latest note is pinned in pruning.
+        self._requested_note = None
         mention_text = re.sub(r'```[\s\S]*?```|`[^`\n]*`', '', texto)
         available = {t['function']['name'] for t in TOOLS
                      if (not self._restrito or t['function']['name'] in self._nomes_de_tools)
@@ -536,16 +541,22 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         referenced = sorted(name for name in available if '_' in name and re.search(
             r'(?<![\w@./:-])' + re.escape(name) + r'(?![\w./])', mention_text))
         self._loaded_tools.update(referenced)
+        # User-role runtime data placed right before the request it describes, so
+        # the system prompt (and the cached prompt prefix) never changes per turn.
         if requested:
             self._loaded_tools.update(requested)
-            self.historico.append({'role':'system', '_requested_tools':True,
-                'content':'The user explicitly selected these tools with @mentions: ' + ', '.join(requested)
-                    + '. Their schemas are loaded. Use them for this request when applicable; ask for missing required information, and honor all confirmation and capability checks.'})
+            self._requested_note = {'role': 'user', '_requested_tools': True,
+                'content': '[Runtime note for the request that follows] The user explicitly selected these tools '
+                    'with @mentions: ' + ', '.join(requested)
+                    + '. Their schemas are loaded. Use them for this request when applicable; ask for missing '
+                      'required information, and honor all confirmation and capability checks.'}
         elif referenced:
-            self.historico.append({'role': 'system', '_requested_tools': True,
-                'content': 'Tool definitions named in the current request are already loaded: '
-                    + ', '.join(referenced) + '. This does not execute them. Follow their schemas '
-                    'directly and do not repeatedly load the same definitions.'})
+            self._requested_note = {'role': 'user', '_requested_tools': True,
+                'content': '[Runtime note for the request that follows] Tool definitions named in it are already '
+                    'loaded: ' + ', '.join(referenced) + '. This does not execute them. Follow their schemas '
+                    'directly and do not repeatedly load the same definitions.'}
+        if self._requested_note is not None:
+            self.historico.append(self._requested_note)
         # Refresh between parent turns only. Agents keep their inherited snapshot
         # and role-specific instructions; never replace a specialized system prompt.
         if self._agent_id == 'parent' and self.historico and self.historico[0].get('role') == 'system':
@@ -1643,8 +1654,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         profundidade = str(args.get("profundidade") or PROFUNDIDADE_PADRAO).strip().lower()
         if tipo == "pesquisa" and profundidade != "normal":
             orq = PesquisaProfunda(
-                on_tool_start=lambda n, a: self._on_tool_start(f"â†³ {n}", a),
-                on_tool_result=lambda n, r: self._on_tool_result(f"â†³ {n}", r),
+                on_tool_start=lambda n, a: self._on_tool_start(f"↳ {n}", a),
+                on_tool_result=lambda n, r: self._on_tool_result(f"↳ {n}", r),
                 confirm=self._confirm,
                 salvar_em=salvar_em,
                 sobrescrever=self._como_bool(args.get("sobrescrever", False)),
@@ -1671,8 +1682,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             # prefixo "↳" só pra UI distinguir o popup do sub-agente do do
             # core principal; start e result usam o mesmo nome, então o
             # pareamento por nome no app.js continua funcionando.
-            on_tool_start=lambda n, a: self._on_tool_start(f"â†³ {n}", a),
-            on_tool_result=lambda n, r: self._on_tool_result(f"â†³ {n}", r),
+            on_tool_start=lambda n, a: self._on_tool_start(f"↳ {n}", a),
+            on_tool_result=lambda n, r: self._on_tool_result(f"↳ {n}", r),
             confirm=self._confirm,
             salvar_em=salvar_em,
             sobrescrever=self._como_bool(args.get("sobrescrever", False)),

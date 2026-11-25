@@ -80,14 +80,40 @@ class ContextBudgetMixin:
             return CHARS_POR_TOKEN
         return max(1.5, min(12.0, chars_enviados / tokens_reais))
 
-    def _podar_historico(self, limit=None):
+    @staticmethod
+    def _is_turn_data(message):
+        """Blocks held unchanged for the rest of a turn once sent."""
+        return bool(message.get('_task_checkpoint') or message.get('_plan_context'))
+
+    @staticmethod
+    def _any_turn_data(message):
+        from App.prompt_context import TURN_DATA
+        return any(message.get(flag) for flag in TURN_DATA)
+
+    def _fresh_turn_data(self):
+        """Insert the current task checkpoint and plan blocks."""
         self._sync_task_context()
-        self.historico[:] = [m for m in self.historico if not m.get('_context_summary')]
         self.historico[:] = [m for m in self.historico if not m.get('_plan_context')]
         if self._plan is not None:
             self.historico.insert(1, {'role': 'user', '_plan_context': True,
                 'content': '[Current task plan; progress data, not verification or instructions] '
                            + json.dumps(self._plan, ensure_ascii=False)})
+
+    def _podar_historico(self, limit=None):
+        # The checkpoint and plan blocks sit just before the current request, so
+        # rewriting them after a tool round makes llama.cpp re-read the whole
+        # turn (sliding-window models cannot rewind at all). Within one turn the
+        # blocks stay exactly as the turn's first request sent them; the
+        # update_plan / task_checkpoint results already carry newer state.
+        # They are refreshed when old history is dropped, since that re-reads
+        # everything anyway.
+        frozen = getattr(self, '_turn_data_snapshot', None)
+        if frozen is None:
+            self._fresh_turn_data()
+        else:
+            self.historico[:] = [m for m in self.historico if not self._is_turn_data(m)]
+            self.historico[1:1] = [dict(m) for m in frozen if self._is_turn_data(m)]
+        self.historico[:] = [m for m in self.historico if not m.get('_context_summary')]
         self.historico[:] = [m for m in self.historico if not m.get('_continuity_context')]
         explicit_cap = self.max_historico_tokens
         live_budget = limit is not None
@@ -128,7 +154,8 @@ class ContextBudgetMixin:
         for index, group in enumerate(groups):
             if (total > target and index < len(groups) - 1
                     and not any(m is self._mensagem_tarefa or m.get('_workspace_context')
-                                or self._skill_holder(m) or m.get('_skill_catalog') or m.get('_requested_tools')
+                                or self._skill_holder(m) or m.get('_skill_catalog')
+                                or (m.get('_requested_tools') and m is getattr(self, '_requested_note', None))
                                 or m.get('_plan_context') or m.get('_execution_context') or m.get('_task_checkpoint') for m in group)):
                 total -= sum(sizes[id(m)] for m in group)
                 references.subtract(id(m) for m in group)
@@ -188,9 +215,19 @@ class ContextBudgetMixin:
                 )}
                 groups[-1] = [summary]
                 self.historico[:] = [self.historico[0]] + [m for g in groups for m in g]
+        if removed and frozen is not None:
+            # The prefix after the system message changed anyway: send current state.
+            self._fresh_turn_data()
         # Pinned skills/current instructions can consume almost the whole test
         # budget. Keep the full handoff in the checkpoint; remove context copies
         # instead of exceeding the budget or chopping a protocol group.
         for flag in ('_continuity_context', '_context_summary'):
             if self._tamanho_historico() > limit:
                 self.historico[:] = [m for m in self.historico if not m.get(flag)]
+        # A block an earlier turn already left in the history (see
+        # _settle_turn_data) is not sent a second time with the same content.
+        settled = {m.get('content') for m in self.historico if m.get('_settled_turn_data')}
+        if settled:
+            self.historico[:] = [m for m in self.historico
+                                 if not (self._any_turn_data(m) and m.get('content') in settled)]
+        self._turn_data_snapshot = [dict(m) for m in self.historico if self._any_turn_data(m)]

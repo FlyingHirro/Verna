@@ -38,9 +38,9 @@ class TaskStateMixin:
         self._available_checkpoint = saved if saved and saved['status'] in {'active', 'paused'} and not resume else None
         self._plan = None
         self._context_summary = ''
-        self._continuity_snapshot = None
-        self.historico[:] = [m for m in self.historico if not m.get('_task_checkpoint')
-                            and not m.get('_plan_context') and not m.get('_context_summary')]
+        # The continuity index is refreshed only when history is dropped (see
+        # _podar_historico); keeping it across turns keeps the prompt prefix.
+        self._settle_turn_data()
         if resume:
             assert saved is not None  # resume implies a resumable saved checkpoint
             self._task_state = saved
@@ -106,6 +106,12 @@ class TaskStateMixin:
                       'action=resume with its exact task_id before working. Otherwise handle the new request independently.'})
         if not state or not self._checkpoint_dirty:
             return
+        if self._checkpoint_is_trivial(state):
+            # A fresh task's checkpoint only repeats the request that follows it.
+            # Leaving it out saves those tokens and, because nothing sits before
+            # the request, the next turn appends to the cached prompt instead of
+            # re-reading this whole turn.
+            return
         data = {key: state[key] for key in ('task_id', 'status')}
         data['conversation_id'] = self.conversation_id
         data.update(original_request=state['original_request'][:5000],
@@ -118,6 +124,36 @@ class TaskStateMixin:
                        'Preserve the original goal and corrections. Reinspect current files; '
                        'do not replay completed or uncertain actions. task_checkpoint read returns full state.] '
                        + json.dumps(data, ensure_ascii=False)})
+
+    def _settle_turn_data(self):
+        """Freeze the previous turn's data blocks where that turn's requests had them.
+
+        messages_for_request renders checkpoint, plan, continuity and summary
+        blocks just before the current request. Moving them on to the next
+        request would change the prompt in the middle and make llama.cpp
+        re-read the whole previous turn (all of it, on sliding-window models).
+        Instead the copies the previous turn actually sent become ordinary
+        historical messages at the position they were rendered, and the new
+        turn sends a block again only if its content changed.
+        """
+        from App.prompt_context import TURN_DATA
+        sent = getattr(self, '_turn_data_snapshot', None) or []
+        previous_request = getattr(self, '_mensagem_tarefa', None)
+        self.historico[:] = [m for m in self.historico if not any(m.get(flag) for flag in TURN_DATA)]
+        self._turn_data_snapshot = None
+        anchor = next((i for i, m in enumerate(self.historico) if m is previous_request), None)
+        if sent and anchor is not None:
+            self.historico[anchor:anchor] = [{'role': m['role'], 'content': m['content'], '_settled_turn_data': True}
+                                             for m in sent if m.get('role') == 'user']
+
+    def _checkpoint_is_trivial(self, state):
+        from App.task_checkpoint import bound_request
+        if state.get('status') != 'active' or state.get('user_updates'):
+            return False
+        if any(state.get(key) for key in ('constraints', 'decisions', 'pending', 'artifacts')):
+            return False
+        text = getattr(self, '_current_turn_text', None)
+        return isinstance(text, str) and state.get('original_request') == (bound_request(text, 16000) or '[Empty request]')
 
     def _save_task_checkpoint(self, status=None, snapshot=False):
         if not self._task_state or not self._checkpoint_store or not self._checkpoint_dirty:
