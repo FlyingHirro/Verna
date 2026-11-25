@@ -4,14 +4,19 @@ import threading
 import time
 import uuid
 import json
+from contextlib import contextmanager
 
 from tools import execution_control as execution, inference_telemetry, inference_queue
 
 INFERENCE_ERRORS = (httpx.HTTPError, ConnectionError, ValueError)
 
 
-def inference_client(timeout=120, connect_timeout=10, queue_priority=0, **kwargs):
-    """Create a scoped client; callers close it with a with statement."""
+def inference_client(timeout=120, connect_timeout=10, queue_priority=None, **kwargs):
+    """Create a scoped client; callers close it with a with statement.
+
+    queue_priority None lets inference_queue rank the request: the owning
+    conversation's turn first, agents and helpers after (aging into parity).
+    """
     control = execution.ExecutionControl(timeout=timeout, parent=execution.current())
     remaining = control.remaining(timeout)
     request_timeout = httpx.Timeout(remaining, connect=min(connect_timeout, remaining))
@@ -20,8 +25,13 @@ def inference_client(timeout=120, connect_timeout=10, queue_priority=0, **kwargs
     return MeasuredClient(client, control, queue_priority=queue_priority)
 
 
+@contextmanager
+def _no_queue():
+    yield 0
+
+
 class MeasuredClient:
-    def __init__(self, client, control, queue_priority=0):
+    def __init__(self, client, control, queue_priority=None):
         self.client, self.control = client, control
         self.queue_priority = queue_priority
         self.stop = threading.Event()
@@ -123,8 +133,11 @@ class MeasuredClient:
                         finally:
                             finish()
                 return iterate()
+            # Embeddings run on their own CPU runtime; waiting behind a long chat
+            # generation in the GPU queue only made memory search time out.
+            gate = _no_queue() if name == 'embed' else inference_queue.slot(priority=self.queue_priority)
             try:
-                with execution.scope(self.control), inference_queue.slot(priority=self.queue_priority) as queue_ms:
+                with execution.scope(self.control), gate as queue_ms:
                     entry['queue_ms'] = queue_ms
                     response = observe(target(*args, **kwargs))
                     self.control.check()

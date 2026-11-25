@@ -25,6 +25,7 @@ SNAPSHOT_DIR = DATA_DIR / 'prompt-snapshots'
 DEFAULT_MAX_FILES = 4
 MAX_TOTAL_BYTES = 6 * 1024 ** 3
 _SAFE = re.compile(r'[^A-Za-z0-9_-]')
+AGENT_SEPARATOR = '~'  # never produced by _SAFE, so keys cannot collide
 
 
 def fingerprint(config, descriptor):
@@ -42,8 +43,11 @@ class PromptCache:
     """Tracks which conversation owns the slot and swaps snapshots on change.
 
     Called inside the supervisor lease, so requests are already serialized.
-    Only parent conversations are snapshotted; agents and helpers borrow the
-    slot and the parent's snapshot is restored when it returns.
+    Parent conversations and their agents are snapshotted (agents under
+    "<conversation>~<agent>", so parallel agents sharing the one slot swap
+    their KV in ~1 s instead of re-reading their whole copied history on
+    every round). Helpers (agent_id "helper:...") borrow the slot and the
+    owner's snapshot is restored when it returns.
     """
 
     def __init__(self, directory=None, max_files=DEFAULT_MAX_FILES, max_bytes=MAX_TOTAL_BYTES):
@@ -58,9 +62,22 @@ class PromptCache:
     def key_for(info):
         info = info or {}
         conversation = info.get('conversation_id')
-        if conversation in (None, '') or info.get('agent_id', 'parent') != 'parent':
+        agent = str(info.get('agent_id', 'parent'))
+        if conversation in (None, '') or agent.startswith('helper:'):
             return None
-        return _SAFE.sub('_', str(conversation))[:80]
+        key = _SAFE.sub('_', str(conversation))[:80]
+        return key if agent == 'parent' else key + AGENT_SEPARATOR + _SAFE.sub('_', agent)[-40:]
+
+    def save_holder(self, url, fp, runner, log=print):
+        """Write the slot's current owner to disk before its server process stops."""
+        with self.lock:
+            if self.max_files <= 0 or runner != self.runner or self.holder is None or not self.dirty:
+                return False
+            saved = self._call(url, 'save', self.filename(fp, self.holder), log)
+            if saved:
+                self.dirty = False
+                self._prune()
+            return saved
 
     def filename(self, fp, key):
         return f'{fp}-{key}.bin'
@@ -88,10 +105,11 @@ class PromptCache:
         key = self.key_for({'conversation_id': conversation_id})
         if key is None or not self.directory.is_dir():
             return
-        for path in self.directory.glob(f'*-{key}.bin'):
-            path.unlink(missing_ok=True)
+        for pattern in (f'*-{key}.bin', f'*-{key}{AGENT_SEPARATOR}*.bin'):
+            for path in self.directory.glob(pattern):
+                path.unlink(missing_ok=True)
         with self.lock:
-            if self.holder == key:
+            if self.holder is not None and (self.holder == key or self.holder.startswith(key + AGENT_SEPARATOR)):
                 self.holder, self.dirty = None, False
 
     def _call(self, url, action, filename, log):
@@ -110,15 +128,21 @@ class PromptCache:
             files = sorted(self.directory.glob('*.bin'), key=lambda p: p.stat().st_mtime, reverse=True)
         except OSError:
             return
+        # Conversations are counted and kept first; agent snapshots (short-lived)
+        # get their own count and only the space conversations leave.
+        conversations = [p for p in files if AGENT_SEPARATOR not in p.stem]
+        agents = [p for p in files if AGENT_SEPARATOR in p.stem]
         total = 0
-        for index, path in enumerate(files):
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            total += size
-            if index >= self.max_files or total > self.max_bytes:
-                path.unlink(missing_ok=True)
+        for group in (conversations, agents):
+            for index, path in enumerate(group):
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    continue
+                total += size
+                if index >= self.max_files or total > self.max_bytes:
+                    path.unlink(missing_ok=True)
+                    total -= size
 
 
 _shared = None

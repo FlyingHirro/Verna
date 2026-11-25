@@ -57,14 +57,14 @@ def describe_result(images, question, *, timeout=180):
         "options": {"temperature": .2, "num_predict": 1200},
     }
     if inference_backend.name() != "strata":
-        with inference_client(timeout=timeout) as client:
+        with execution.helper_scope('vision'), inference_client(timeout=timeout) as client:
             response = client.chat(**request, stream=False)
         return VisionDescription((response.message.content or "").strip())
 
     parts = []
     incomplete_reason = ""
     try:
-        with inference_client(timeout=timeout) as client:
+        with execution.helper_scope('vision'), inference_client(timeout=timeout) as client:
             stream = client.chat(**request, stream=True)
             try:
                 for chunk in stream:

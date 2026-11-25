@@ -694,7 +694,7 @@ class PesquisaProfunda:
 
         for _ in range(2):
             try:
-                with inference_client(timeout=TIMEOUT_SUBAGENTE) as client:
+                with execution.helper_scope('research-planner'), inference_client(timeout=TIMEOUT_SUBAGENTE) as client:
                     response = client.chat(**{
                         "model": MODELO,
                         "messages": [

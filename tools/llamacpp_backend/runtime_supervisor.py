@@ -53,7 +53,7 @@ class RuntimeSupervisor:
             if self.current is not None and not self.driver.alive(self.current):
                 self.driver.stop(self.current);self.current=None;self.key=None
             if self.current is not None and self.key!=key:
-                self.driver.stop(self.current);self.current=None;self.key=None
+                self._save_before_stop();self.driver.stop(self.current);self.current=None;self.key=None
             if self.current is None:
                 if self.guard is None:self.guard=self.driver.acquire_guard(check)
                 try:
@@ -66,10 +66,16 @@ class RuntimeSupervisor:
                     raise
             yield self.driver.descriptor(self.current)
         finally:self.lock.release()
+    def _save_before_stop(self):
+        # The conversation in the slot keeps its KV across restarts/unloads/exit.
+        hook=getattr(self.driver,'before_stop',None)
+        if hook is not None and self.current is not None:
+            try:hook(self.current)
+            except Exception as exc:print(f'[prompt cache] save before stop failed: {type(exc).__name__}: {exc}')
     def close(self):
         with self.lock:
             try:
-                if self.current is not None:self.driver.stop(self.current)
+                if self.current is not None:self._save_before_stop();self.driver.stop(self.current)
             finally:
                 self.current=None;self.key=None;self.fault=None
                 if self.guard is not None:self.driver.release_guard(self.guard);self.guard=None
@@ -194,6 +200,12 @@ class WindowsRuntimeDriver:
                 'vision_verified':bool(self.config.get('projector')),'family':p.get('architecture','unknown'),
                 'system':self.config.get('system',''),
                 'runner_pid':runtime['process'].pid,'run_folder':str(runtime['folder'])}
+    def before_stop(self,runtime):
+        if not self.config.get('profiles') or not self.alive(runtime):return
+        from .prompt_cache import shared,fingerprint
+        descriptor=self.descriptor(runtime)
+        if 'runner_pid' in descriptor:
+            shared(self.config).save_holder(descriptor['url'],fingerprint(self.config,descriptor),descriptor['runner_pid'])
     def stop(self,runtime):
         process=runtime['process']
         try:

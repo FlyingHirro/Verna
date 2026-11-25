@@ -50,6 +50,40 @@ class RuntimeReuseTests(unittest.TestCase):
             self.assertNotEqual(settings.file_hash(path), first)
 
 
+class HelperIdentityTests(unittest.TestCase):
+    def test_helper_scope_keeps_cancellation_but_is_not_the_conversation(self):
+        from tools import execution_control as execution
+        from tools.llamacpp_backend.prompt_cache import PromptCache
+        parent = execution.ExecutionControl()
+        parent.info = {'conversation_id': 7, 'agent_id': 'parent'}
+        with execution.scope(parent):
+            self.assertEqual(PromptCache.key_for(execution.current().info), '7')
+            with execution.helper_scope('vision') as helper:
+                self.assertIsNone(PromptCache.key_for(helper.info))
+                self.assertEqual(helper.info['conversation_id'], 7)
+                parent.event.set()
+                with self.assertRaises(execution.OperationStopped):
+                    helper.check()
+
+    def test_inference_requests_rank_the_conversation_turn_first_by_default(self):
+        import inspect
+        from tools import inference_queue, inference_support, execution_control as execution
+        self.assertIsNone(inspect.signature(inference_support.inference_client).parameters['queue_priority'].default)
+        seen = []
+        with patch.object(inference_queue.QUEUE, 'slot', side_effect=lambda p: seen.append(p) or _null()):
+            for agent in ('parent', 'abc123', 'helper:vision'):
+                control = execution.ExecutionControl()
+                control.info = {'conversation_id': 1, 'agent_id': agent}
+                with execution.scope(control), inference_queue.slot(None):
+                    pass
+        self.assertEqual(seen, [0, 1, 1])
+
+
+@contextmanager
+def _null():
+    yield 0
+
+
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 
 isolate_module(globals())

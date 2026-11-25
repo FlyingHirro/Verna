@@ -68,6 +68,26 @@ def scope(control):
         _current.reset(token)
 
 
+@contextmanager
+def helper_scope(label):
+    """Model requests made on a conversation's behalf that are not its prompt.
+
+    Vision descriptions, context summaries and research planning inherit the
+    turn's control (cancellation, deadline) but must not count as the owning
+    conversation for llama.cpp's slot snapshots (prompt_cache.py): otherwise
+    their KV replaces the conversation's without a save, and a later save
+    stores the helper's tokens under the conversation's name.
+    """
+    parent = current()
+    control = ExecutionControl(parent=parent)
+    control.info = {**(getattr(parent, 'info', None) or {}), 'agent_id': 'helper:' + str(label)}
+    for name in ('request_id', 'protocol'):
+        if hasattr(parent, name):
+            setattr(control, name, getattr(parent, name))
+    with scope(control):
+        yield control
+
+
 def wait(event, timeout):
     return current().wait(event, timeout) if current() else event.wait(timeout)
 

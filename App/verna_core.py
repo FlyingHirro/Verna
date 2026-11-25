@@ -1010,8 +1010,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 return fallback
             payload['options']['num_predict'] = min(1200, remaining)
             text, complete = '', False
-            with self._runtime_harness.stream(inference_client, payload, 45,
-                    self._cancelar_autonomo, 'context-compaction', 'summary') as stream:
+            with execution.helper_scope('context-summary'), self._runtime_harness.stream(
+                    inference_client, payload, 45, self._cancelar_autonomo, 'context-compaction', 'summary') as stream:
                 for item in stream:
                     chunk = item.model_dump(exclude_none=True) if hasattr(item, 'model_dump') else item
                     if (chunk.get('message') or {}).get('tool_calls'):

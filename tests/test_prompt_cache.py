@@ -64,12 +64,48 @@ class PromptCacheTests(unittest.TestCase):
         self.request(3)
         self.assertNotIn(('save', 'fp-2.bin'), self.server.calls[1:])
 
-    def test_agents_borrow_slot_and_parent_is_restored(self):
+    def test_helpers_borrow_slot_and_parent_is_restored(self):
         self.request(1)
-        self.request(1, agent='agent-1')
-        self.request(1, agent='agent-1')
+        self.request(1, agent='helper:vision')
+        self.request(1, agent='helper:vision')
         self.request(1)
         self.assertEqual(self.server.calls, [('save', 'fp-1.bin'), ('restore', 'fp-1.bin')])
+
+    def test_parallel_agents_keep_their_own_snapshots(self):
+        self.request(1)
+        self.request(1, agent='a1')
+        self.request(1, agent='a2')
+        self.request(1, agent='a1')
+        self.request(1)
+        self.assertEqual(self.server.calls, [
+            ('save', 'fp-1.bin'), ('save', 'fp-1~a1.bin'), ('save', 'fp-1~a2.bin'),
+            ('restore', 'fp-1~a1.bin'), ('save', 'fp-1~a1.bin'), ('restore', 'fp-1.bin')])
+
+    def test_save_holder_writes_the_slot_owner_before_a_stop(self):
+        self.request(1)
+        self.assertFalse(self.cache.save_holder('http://127.0.0.1:1', 'fp', runner=2, log=lambda *_: None))
+        self.assertTrue(self.cache.save_holder('http://127.0.0.1:1', 'fp', runner=1, log=lambda *_: None))
+        self.assertFalse(self.cache.save_holder('http://127.0.0.1:1', 'fp', runner=1, log=lambda *_: None))
+        self.assertEqual(self.server.calls, [('save', 'fp-1.bin')])
+
+    def test_agent_snapshots_never_evict_conversations(self):
+        self.cache.max_files = 2
+        for conversation in (1, 2):
+            self.request(conversation)
+        for agent in ('a1', 'a2', 'a3'):
+            self.request(2, agent=agent)
+        self.request(3)
+        names = sorted(p.name for p in Path(self.tmp.name).glob('*.bin'))
+        self.assertIn('fp-1.bin', names)
+        self.assertIn('fp-2.bin', names)
+        self.assertEqual(sum('~' in n for n in names), 2)
+
+    def test_forget_also_removes_agent_snapshots(self):
+        self.request(1)
+        self.request(1, agent='a1')
+        self.request(2)
+        self.cache.forget(1)
+        self.assertEqual(sorted(p.name for p in Path(self.tmp.name).glob('*.bin')), [])
 
     def test_helper_without_conversation_does_not_snapshot(self):
         self.request(None)
