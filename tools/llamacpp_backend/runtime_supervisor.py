@@ -116,10 +116,10 @@ class WindowsRuntimeDriver:
     def verify(self,path,expected,check):
         path=Path(path);stat=path.stat();stamp=(str(path),stat.st_size,stat.st_mtime_ns)
         if self.verified.get(stamp)==expected:return
-        digest=hashlib.sha256()
-        with path.open('rb') as stream:
-            while chunk:=stream.read(8*1024*1024):check();digest.update(chunk)
-        if digest.hexdigest()!=expected:raise ValueError('Runtime source hash mismatch: '+str(path))
+        # Shared, stamp-keyed digest cache (settings.file_hash): a new driver no
+        # longer re-hashes a multi-GB GGUF that has not changed.
+        from .settings import file_hash
+        if file_hash(path,check)!=expected:raise ValueError('Runtime source hash mismatch: '+str(path))
         self.verified[stamp]=expected
     def start(self,key,check):
         context,draft=key;c=self.config;p=chat_profile(c)

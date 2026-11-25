@@ -28,6 +28,11 @@ class ManagedClient:
         # Internal helpers with smaller budgets share the configured allocation.
         # Reallocating here unloads/reloads the GGUF on every helper invocation.
         context=context_window(self.config) if 'default_context' in self.config else context
+        # Same for speculation: the draft count is part of the server's launch
+        # key, so a per-request "draft off" (safe-mode retries, summaries, tool
+        # creation) restarted llama-server, and again on the next normal request.
+        # Speculative decoding does not change what is sampled; keep the drafter.
+        if 'default_context' in self.config:draft=effective_draft(self.config)
         kwargs={**kwargs,'options':{**options,'num_ctx':context,'draft_num_predict':draft}}
         kwargs['model']=chat_profile(self.config)['alias'] if self.config.get('profiles') else kwargs['model']
         with self.supervisor.lease(context,draft,self.check) as descriptor:

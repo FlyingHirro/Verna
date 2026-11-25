@@ -131,5 +131,6 @@ def profile(config,path,digest=True):
     if item is None:raise ValueError('Escolha um GGUF de chat válido da pasta de modelos.')
     sha=None
     if digest:
-        with resolved.open('rb') as f:sha=hashlib.file_digest(f,'sha256').hexdigest()
+        from .settings import file_hash
+        sha=file_hash(resolved)
     return {k:v for k,v in {**item,'model':str(resolved),'model_sha256':sha,'alias':resolved.stem}.items() if k not in ('selected','path')}

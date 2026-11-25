@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import threading
 from pathlib import Path
 
 RUNTIME_DEFAULTS = {'gpu_layers': 'auto', 'threads': 0, 'batch_size': 1024,
@@ -86,9 +87,68 @@ def migrate(config):
     return result
 
 
-def file_hash(path):
-    with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+_DIGEST_LOCK = threading.Lock()
+_DIGESTS = None
+# Only large files (GGUF weights, GPU DLLs) are worth remembering on disk; a
+# 15 GB model took 8-15 s to hash on every supervisor start, app start and model pick.
+_PERSIST_DIGEST_BYTES = 64 * 1024 * 1024
+
+
+def _digest_file():
+    from tools.toolkit_support import DATA_DIR
+    return Path(DATA_DIR) / 'file-digests.json'
+
+
+def _digests():
+    global _DIGESTS
+    if _DIGESTS is None:
+        try:
+            loaded = json.loads(_digest_file().read_text(encoding='utf-8'))
+            _DIGESTS = {k: tuple(v) for k, v in loaded.items()
+                        if isinstance(v, list) and len(v) == 3} if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            _DIGESTS = {}
+    return _DIGESTS
+
+
+def file_hash(path, check=None):
+    """SHA-256 of a file, reused while its size and modification time are unchanged.
+
+    The same (size, mtime_ns) stamp already gated re-verification inside one
+    runtime driver; this keeps it across drivers and restarts for large files.
+    """
+    path = Path(path)
+    stat = path.stat()
+    key = os.path.normcase(str(path.resolve()))
+    stamp = (stat.st_size, stat.st_mtime_ns)
+    with _DIGEST_LOCK:
+        known = _digests().get(key)
+    if known and tuple(known[:2]) == stamp:
+        return known[2]
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        while chunk := stream.read(8 * 1024 * 1024):
+            if check is not None:
+                check()
+            digest.update(chunk)
+    value = digest.hexdigest()
+    after = path.stat()
+    if (after.st_size, after.st_mtime_ns) != stamp:
+        return value  # Changed while hashing; do not remember.
+    with _DIGEST_LOCK:
+        table = _digests()
+        table[key] = (*stamp, value)
+        if stat.st_size >= _PERSIST_DIGEST_BYTES:
+            try:
+                target = _digest_file()
+                target.parent.mkdir(parents=True, exist_ok=True)
+                large = {k: list(v) for k, v in table.items() if v[0] >= _PERSIST_DIGEST_BYTES}
+                temporary = target.with_suffix('.tmp')
+                temporary.write_text(json.dumps(large), encoding='utf-8')
+                os.replace(temporary, target)
+            except OSError:
+                pass  # Remembering is an optimization only.
+    return value
 
 
 def draft_mode(config, tokens=None):
