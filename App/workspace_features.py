@@ -558,7 +558,7 @@ class WorkspaceFeatures:
                     self._register_artifact(Path(artifact['path']),child,artifact.get('task_id'))
             return result
         if action == 'state':
-            tasks = store.listing('task')[:100]
+            tasks = store.listing('task', limit=100)
             for task in tasks:
                 task['events_total'] = len(task.get('events', []))
                 task['events'] = [{**e, 'result': str(e.get('result') or '')[:1200],
@@ -681,7 +681,7 @@ class WorkspaceFeatures:
                 objective = bound_request(task['objective'], 16000)
                 if (legacy and legacy['original_request'] == objective
                         and task.get('started', 0) <= legacy['updated_at'] <= (task.get('finished') or time.time())):
-                    matches = [item for item in store.listing('task')
+                    matches = [item for item in store.listing('task', conversation_id=task['conversation_id'])
                                if item['conversation_id'] == task['conversation_id']
                                and bound_request(item['objective'], 16000) == objective]
                     if len(matches) == 1:

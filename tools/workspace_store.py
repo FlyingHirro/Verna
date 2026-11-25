@@ -13,6 +13,34 @@ from tools.action_log import redact
 DB_PATH = DATA_DIR / 'workspace.sqlite3'
 KINDS = {'project', 'task', 'routine', 'summary', 'setting', 'artifact', 'session'}
 _MIGRATION_LOCK = threading.Lock()
+SCHEMA_VERSION = 2
+_WAL_PATHS = set()
+# Fields listing() can filter on in SQL. Each has an expression index (schema
+# v2), so task lookups by conversation/status no longer parse every record.
+FILTER_FIELDS = ('conversation_id', 'status', 'origin', 'ui_request_id')
+
+
+def _migrate(conn, path, version):
+    if version < 1:
+        if path.stat().st_size:
+            backup = sqlite3.connect(str(path) + '.pre-v1.bak')
+            try:
+                conn.backup(backup)
+            finally:
+                backup.close()
+        conn.execute('CREATE TABLE IF NOT EXISTS records(kind TEXT,id TEXT,data TEXT,updated REAL,PRIMARY KEY(kind,id))')
+        conn.execute('CREATE TABLE IF NOT EXISTS project_chats(conversation_id INTEGER PRIMARY KEY,project_id TEXT)')
+    if version < 2:
+        conn.execute('CREATE INDEX IF NOT EXISTS records_kind_updated ON records(kind, updated)')
+        for field in FILTER_FIELDS:
+            conn.execute(f'CREATE INDEX IF NOT EXISTS records_{field} ON records(kind, {_field_sql(field)}, updated)')
+    conn.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
+    conn.commit()
+
+
+def _field_sql(field):
+    # Must match the indexed expression exactly for SQLite to use the index.
+    return f"json_extract(data,'$.{field}')"
 
 
 @contextmanager
@@ -22,20 +50,18 @@ def connect():
     conn = sqlite3.connect(path, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
-        with _MIGRATION_LOCK:
-            version = conn.execute('PRAGMA user_version').fetchone()[0]
-            if version < 1:
-                if path.stat().st_size:
-                    backup = sqlite3.connect(str(path) + '.pre-v1.bak')
-                    try:
-                        conn.backup(backup)
-                    finally:
-                        backup.close()
-                conn.execute('CREATE TABLE IF NOT EXISTS records(kind TEXT,id TEXT,data TEXT,updated REAL,PRIMARY KEY(kind,id))')
-                conn.execute('CREATE TABLE IF NOT EXISTS project_chats(conversation_id INTEGER PRIMARY KEY,project_id TEXT)')
-                conn.execute('PRAGMA user_version=1')
-                conn.commit()
-            conn.execute('PRAGMA journal_mode=WAL')
+        # Reading the version is cheap; only a migration takes the process-wide
+        # lock (every open used to serialize on it and re-set the journal mode).
+        if conn.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
+            with _MIGRATION_LOCK:
+                version = conn.execute('PRAGMA user_version').fetchone()[0]
+                if version < SCHEMA_VERSION:
+                    _migrate(conn, path, version)
+                    _WAL_PATHS.discard(str(path))
+        if str(path) not in _WAL_PATHS:
+            conn.execute('PRAGMA journal_mode=WAL')  # Persistent in the file; once per process.
+            _WAL_PATHS.add(str(path))
+        conn.execute('PRAGMA synchronous=NORMAL')
         with conn:
             yield conn
     finally:
@@ -62,9 +88,38 @@ def get(kind, record_id):
     return json.loads(row[0]) if row else None
 
 
-def listing(kind):
+def listing(kind, limit=None, offset=0, **filters):
+    """Records newest first. Filters (FILTER_FIELDS) and the limit run in SQL.
+
+    A value that is a set/list/tuple matches any of its items. Tasks are never
+    deleted and each holds up to 50 events, so filtering in Python after
+    parsing every record grew with the whole history.
+    """
+    for field in filters:
+        if field not in FILTER_FIELDS:
+            raise ValueError(f'Unsupported workspace filter: {field}')
+    # Without statistics SQLite prefers (kind, updated) to skip the sort and then
+    # parses every record's JSON; the field's own index reads only matching rows.
+    hint = f' INDEXED BY records_{next(iter(filters))}' if filters else ''
+    sql, params = f'SELECT data FROM records{hint} WHERE kind=?', [kind]
+    for field, value in filters.items():
+        if isinstance(value, (set, frozenset, list, tuple)):
+            values = list(value)
+            if not values:
+                return []
+            sql += f' AND {_field_sql(field)} IN ({",".join("?" * len(values))})'
+            params.extend(values)
+        elif value is None:
+            sql += f' AND {_field_sql(field)} IS NULL'
+        else:
+            sql += f' AND {_field_sql(field)} = ?'
+            params.append(value)
+    sql += ' ORDER BY updated DESC'
+    if limit is not None:
+        sql += ' LIMIT ? OFFSET ?'
+        params.extend([int(limit), int(offset)])
     with connect() as conn:
-        return [json.loads(r[0]) for r in conn.execute('SELECT data FROM records WHERE kind=? ORDER BY updated DESC', (kind,))]
+        return [json.loads(r[0]) for r in conn.execute(sql, params)]
 
 
 def delete(kind, record_id):
@@ -166,11 +221,15 @@ def owned_by_live_process(task):
 
 
 def interrupt_stale(skip_live_owners=True):
-    for task in listing('task'):
-        if task.get('status') in {'running', 'queued', 'waiting', 'resuming'}:
-            if skip_live_owners and owned_by_live_process(task):
-                continue
-            save('task', {**task, 'status': 'interrupted'}, task['id'])
+    for task in listing('task', status={'running', 'queued', 'waiting', 'resuming'}):
+        if skip_live_owners and owned_by_live_process(task):
+            continue
+        # A partial, atomic update: a blind save of this snapshot would drop
+        # events or a cancel request written since it was read.
+        try:
+            update('task', task['id'], {'status': 'interrupted'}, expected={'status': task.get('status')})
+        except ValueError:
+            pass  # It changed meanwhile; its new state stands.
 
 
 REFERENCE_TEXT_CHARS = 4000

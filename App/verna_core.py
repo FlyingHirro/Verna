@@ -1159,6 +1159,13 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             resultado = tool_result.dumps(f"Error running tool '{nome}': {type(exc).__name__}: {exc}", 'error')
         with self._tool_state_lock:
             self._record_tool_outcome(nome, args, resultado, action_id, mutating)
+        # The audit write needs no shared core state; outside the lock, parallel
+        # tool threads do not queue behind each other's disk commits.
+        if action_id is not None:
+            try:
+                action_log.finish(action_id, resultado)
+            except Exception as exc:
+                print(f"[action log] Cannot record result: {exc}")
         try:
             self._on_tool_result(nome, resultado)
         except Exception as exc:
@@ -1251,11 +1258,6 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         data = outcome['data']
         terminal_poll = nome == 'process_session' and isinstance(data, dict) and data.get('running') is False
         self._save_task_checkpoint(snapshot=(mutating or terminal_poll))
-        if action_id is not None:
-            try:
-                action_log.finish(action_id, resultado)
-            except Exception as exc:
-                print(f"[action log] Cannot record result: {exc}")
 
     def _append_tool_request(self, message):
         import uuid

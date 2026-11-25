@@ -35,16 +35,39 @@ def _text(value):
     return text[:MAX_TEXT] + ("\n[truncated]" if len(text) > MAX_TEXT else "")
 
 
+_READY = set()
+
+
+def _prepare(conn):
+    """Schema, indexes and WAL once per database file per process.
+
+    Every tool call writes twice (begin/finish); in rollback-journal mode each
+    was a full fsync and long readers blocked them. Listing a conversation's
+    actions and recovering interrupted ones scanned the whole table.
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS actions (
+        id INTEGER PRIMARY KEY, session TEXT NOT NULL, conversation_id INTEGER,
+        agent TEXT NOT NULL, tool TEXT NOT NULL, arguments TEXT NOT NULL,
+        result TEXT, status TEXT NOT NULL, started REAL NOT NULL, finished REAL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS actions_conversation ON actions(conversation_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS actions_status ON actions(status, session)")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.commit()
+
+
 @contextmanager
 def _connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("""CREATE TABLE IF NOT EXISTS actions (
-            id INTEGER PRIMARY KEY, session TEXT NOT NULL, conversation_id INTEGER,
-            agent TEXT NOT NULL, tool TEXT NOT NULL, arguments TEXT NOT NULL,
-            result TEXT, status TEXT NOT NULL, started REAL NOT NULL, finished REAL)""")
+        key = str(DB_PATH)
+        # sqlite_master is cheap to read and catches a file replaced while running.
+        if key not in _READY or conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='actions'").fetchone() is None:
+            _prepare(conn)
+            _READY.add(key)
+        conn.execute("PRAGMA synchronous=NORMAL")
         with conn:
             yield conn
     finally:

@@ -10,7 +10,13 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from tools.toolkit_support import schema, prop, result
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "reminders.db")
+from tools.toolkit_support import DATA_DIR
+
+# Lives in DATA_DIR; the old file beside the code is adopted once.
+LEGACY_DB_PATH = os.path.join(os.path.dirname(__file__), "reminders.db")
+DEFAULT_DB_PATH = str(DATA_DIR / "reminders.db")
+DB_PATH = DEFAULT_DB_PATH
+_MIGRATED = set()
 DEFAULT_ZONE = os.environ.get("VERNA_TIMEZONE", "America/Cuiaba")
 SCHEMA = schema("reminders", (
     "Create reminders only when the user asks. Notifications run while the Verna app is open "
@@ -31,11 +37,20 @@ SCHEMA = schema("reminders", (
 
 @contextmanager
 def _conectar():
+    if DB_PATH == DEFAULT_DB_PATH and not os.path.exists(DB_PATH):
+        from tools.data_location import adopt_legacy_database
+        adopt_legacy_database(LEGACY_DB_PATH, DB_PATH)
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     try:
         # The write lock makes migration safe against a scheduler/tool race.
         conn.execute("BEGIN IMMEDIATE")
+        if DB_PATH in _MIGRATED and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reminders'").fetchone():
+            yield conn  # Schema already current in this process: skip the DDL and table_info.
+            conn.commit()
+            return
         conn.execute("""CREATE TABLE IF NOT EXISTS reminders (
             id INTEGER PRIMARY KEY AUTOINCREMENT, texto TEXT NOT NULL, quando TEXT,
             concluido INTEGER NOT NULL DEFAULT 0, criado_em REAL NOT NULL)""")
@@ -46,6 +61,7 @@ def _conectar():
         for name, definition in additions.items():
             if name not in columns:
                 conn.execute(f"ALTER TABLE reminders ADD COLUMN {name} {definition}")
+        _MIGRATED.add(DB_PATH)
         yield conn
         conn.commit()
     except Exception:

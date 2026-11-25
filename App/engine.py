@@ -70,7 +70,7 @@ class VernaEngine(WorkspaceFeatures):
     def _recover_own_tasks(self):
         """Mark CLI tasks whose owning process is gone as interrupted; never touch desktop tasks."""
         from tools import workspace_store
-        for task in workspace_store.listing('task'):
+        for task in workspace_store.listing('task', origin='cli', status=set(ACTIVE_TASK_STATUSES)):
             if task.get('origin') != 'cli' or task.get('status') not in ACTIVE_TASK_STATUSES:
                 continue
             # At startup a task carrying this host's own pid is stale too (owned_by_live_process says no).
@@ -364,7 +364,8 @@ class VernaEngine(WorkspaceFeatures):
         if conversation_id is not None:
             from tools import workspace_store
             found = False
-            for task in workspace_store.listing('task'):
+            for task in workspace_store.listing('task', conversation_id=conversation_id,
+                                                status={'queued', 'running', 'waiting'}):
                 if (task['conversation_id'] == conversation_id
                         and task.get('status') in {'queued', 'running', 'waiting'}
                         and (request_id is None or task.get('ui_request_id') == request_id)):

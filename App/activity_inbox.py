@@ -21,7 +21,7 @@ def events(include_dismissed=False):
     options=config();cutoff=time.time()-options['days']*86400
     states={s['id']:s for s in store.listing('setting') if s['id'].startswith('ui-inbox:')}
     for old in list(states.values())[500:]: store.delete('setting',old['id'])
-    candidates=[task for task in store.listing('task') if task.get('status') in STATUSES and
+    candidates=[task for task in store.listing('task', status=set(STATUSES)) if
                 (task.get('finished') or task.get('started') or task['updated'])>=cutoff]
     candidates.sort(key=lambda task:task.get('finished') or task.get('started') or task['updated'],reverse=True)
     with chats._conectar() as conn:

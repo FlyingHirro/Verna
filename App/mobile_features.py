@@ -223,9 +223,9 @@ class MobileFeatures:
         action = data['action']
         if action == 'list':
             offset = max(0, int(data.get('offset', 0)))
-            tasks = store.listing('task')
-            return {'items': [{k: t.get(k) for k in ('id', 'conversation_id', 'objective', 'status')} for t in tasks[offset:offset + 40]],
-                    'next_offset': offset + 40 if len(tasks) > offset + 40 else None}
+            tasks = store.listing('task', limit=41, offset=offset)
+            return {'items': [{k: t.get(k) for k in ('id', 'conversation_id', 'objective', 'status')} for t in tasks[:40]],
+                    'next_offset': offset + 40 if len(tasks) > 40 else None}
         task = store.get('task', data['id'])
         if not task or (data.get('conversation_id') is not None and task['conversation_id'] != self.server.cid(data['conversation_id'])):
             raise ValueError('Tarefa indisponível nesta conversa.')

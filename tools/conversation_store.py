@@ -25,7 +25,14 @@ import time
 import unicodedata
 from contextlib import contextmanager
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "conversations.db")
+from tools.toolkit_support import DATA_DIR
+
+# Conversations live beside the workspace/actions data that reference their
+# IDs; the old file in the source folder is adopted once (tools/data_location.py).
+LEGACY_DB_PATH = os.path.join(os.path.dirname(__file__), "conversations.db")
+DEFAULT_DB_PATH = str(DATA_DIR / "conversations.db")
+DB_PATH = DEFAULT_DB_PATH
+_READY = set()
 
 TITULO_PADRAO = "Nova conversa"
 TAMANHO_TITULO_AUTO = 48
@@ -51,42 +58,59 @@ def _trecho_relevante(content, termos, limite=1200):
     return ("..." if inicio else "") + content[inicio:fim] + ("..." if fim < len(content) else "")
 
 
+def _prepare(conn):
+    """Schema, indexes, search and WAL once per database file per process."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            titulo TEXT NOT NULL,
+            criado_em REAL NOT NULL,
+            atualizado_em REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mensagens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            criado_em REAL NOT NULL,
+            FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute('''CREATE TABLE IF NOT EXISTS message_attachments (
+        message_id INTEGER NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL,
+        PRIMARY KEY(message_id,path),FOREIGN KEY(message_id) REFERENCES mensagens(id) ON DELETE CASCADE)''')
+    conn.execute('''CREATE TABLE IF NOT EXISTS conversation_branches (
+        child_id INTEGER PRIMARY KEY,source_conversation_id INTEGER NOT NULL,source_message_id INTEGER NOT NULL,
+        source_title TEXT NOT NULL,FOREIGN KEY(child_id) REFERENCES conversations(id) ON DELETE CASCADE)''')
+    conn.execute('CREATE INDEX IF NOT EXISTS messages_conversation_id ON mensagens(conversation_id,id)')
+    conn.execute('CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(atualizado_em DESC,id DESC)')
+    _ensure_search(conn)
+    conn.commit()
+    conn.execute("PRAGMA journal_mode=WAL")
+
+
 @contextmanager
 def _conectar():
-    conn = sqlite3.connect(DB_PATH)
+    if DB_PATH == DEFAULT_DB_PATH and not os.path.exists(DB_PATH):
+        from tools.data_location import adopt_legacy_database
+        adopt_legacy_database(LEGACY_DB_PATH, DB_PATH)
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS conversations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                titulo TEXT NOT NULL,
-                criado_em REAL NOT NULL,
-                atualizado_em REAL NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS mensagens (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                conversation_id INTEGER NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                criado_em REAL NOT NULL,
-                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
-            )
-            """
-        )
-        conn.execute('''CREATE TABLE IF NOT EXISTS message_attachments (
-            message_id INTEGER NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL,
-            PRIMARY KEY(message_id,path),FOREIGN KEY(message_id) REFERENCES mensagens(id) ON DELETE CASCADE)''')
-        conn.execute('''CREATE TABLE IF NOT EXISTS conversation_branches (
-            child_id INTEGER PRIMARY KEY,source_conversation_id INTEGER NOT NULL,source_message_id INTEGER NOT NULL,
-            source_title TEXT NOT NULL,FOREIGN KEY(child_id) REFERENCES conversations(id) ON DELETE CASCADE)''')
-        conn.execute('CREATE INDEX IF NOT EXISTS messages_conversation_id ON mensagens(conversation_id,id)')
-        conn.execute('CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(atualizado_em DESC,id DESC)')
-        _ensure_search(conn)
+        # Six DDL statements and a sqlite_master probe ran on every call; the
+        # cheap table check below still notices a file replaced while running.
+        if DB_PATH not in _READY or conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_search'").fetchone() is None:
+            _prepare(conn)
+            _READY.add(DB_PATH)
+        conn.execute("PRAGMA synchronous=NORMAL")
         yield conn
         conn.commit()
     except Exception:
@@ -235,6 +259,7 @@ def _ensure_search(conn):
         return
     conn.execute('BEGIN IMMEDIATE')
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='message_search'").fetchone():
+        conn.rollback()  # Another connection migrated first; never leave this transaction open.
         return
     conn.execute('''CREATE VIRTUAL TABLE message_search USING fts5(content,title,
         tokenize="unicode61 remove_diacritics 2 tokenchars '_'")''')

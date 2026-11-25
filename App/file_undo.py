@@ -40,6 +40,8 @@ def _connect():
         )''')
         conn.execute('CREATE INDEX IF NOT EXISTS file_undo_conversation ON file_undo(conversation_id, task_id)')
         conn.execute('CREATE INDEX IF NOT EXISTS file_undo_path ON file_undo(path, id)')
+        # Per-task quota and discard queries ran as full scans inside BEGIN IMMEDIATE.
+        conn.execute('CREATE INDEX IF NOT EXISTS file_undo_task ON file_undo(task_id)')
         conn.execute('PRAGMA secure_delete=ON')
         yield conn
 

@@ -56,6 +56,24 @@ def _cosine(a, b):
     return sum(x*y for x, y in zip(a, b)) / denominator if denominator else 0
 
 
+# Decoded, unit-normalized vectors keyed by (key, updated, model): search runs on
+# every turn and re-parsed every stored vector's JSON before scoring.
+_VECTOR_CACHE = {}
+
+
+def _unit_vector(row):
+    cache_key = (row["key"], row["updated"], row["model"])
+    vector = _VECTOR_CACHE.get(cache_key)
+    if vector is None:
+        values = json.loads(row["vector"])
+        norm = math.sqrt(math.fsum(x * x for x in values))
+        vector = tuple(x / norm for x in values) if norm else ()
+        if len(_VECTOR_CACHE) > 20000:
+            _VECTOR_CACHE.clear()
+        _VECTOR_CACHE[cache_key] = vector
+    return vector
+
+
 def _encoder_identity():
     """Bind vectors to GGUF bytes, so switching encoders cannot mix spaces."""
     try:
@@ -76,11 +94,20 @@ def search(query, limit=5):
     vector = _embed(query, query=True)
     if _encoder_identity()[0] != identity:vector=None
     words = set(re.findall(r"\w+", query.casefold()))
+    query_unit = None
+    if vector:
+        norm = math.sqrt(math.fsum(x * x for x in vector))
+        query_unit = tuple(x / norm for x in vector) if norm else None
+    models = {identity} | legacy
     ranked = []
     for row in rows:
         terms = set(re.findall(r"\w+", (row["key"] + " " + row["value"]).casefold()))
         lexical = len(words & terms) / max(1, len(words))
-        semantic = _cosine(vector, json.loads(row["vector"])) if vector and row["vector"] and row["model"] in ({identity}|legacy) else 0
+        semantic = 0
+        if query_unit and row["vector"] and row["model"] in models:
+            stored = _unit_vector(row)
+            if len(stored) == len(query_unit):
+                semantic = math.sumprod(query_unit, stored)
         score = max(semantic, lexical)
         if score > 0:
             ranked.append({"key": row["key"], "value": row["value"], "score": round(score, 4)})

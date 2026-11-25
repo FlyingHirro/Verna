@@ -236,7 +236,7 @@ class MobileServer:
                                  for r in self.requests.values()],
                     'live': {cid: dict(value) for cid, value in self.live.items()},
                     'tasks': [{k: task.get(k) for k in ('id', 'conversation_id', 'objective', 'status')}
-                              for task in store.listing('task')[:40]]}
+                              for task in store.listing('task', limit=40)]}
 
     def route(self, method, path, query, data):
         if path.startswith('/v2/'):

@@ -556,8 +556,8 @@ class Api(VernaEngine):
 
     def excluir_conversa(self, conversation_id):
         from tools import workspace_store
-        if any(t['conversation_id'] == conversation_id and t.get('status') in {'running', 'queued', 'waiting', 'resuming'}
-               for t in workspace_store.listing('task')):
+        if workspace_store.listing('task', limit=1, conversation_id=conversation_id,
+                                   status={'running', 'queued', 'waiting', 'resuming'}):
             raise ValueError('Cancele ou aguarde as tarefas desta conversa antes de excluí-la.')
         conversation_store.excluir_conversa(conversation_id)
         workspace_store.discard_conversation_undo(conversation_id)

@@ -46,8 +46,8 @@ def save(cid, args, activate_current=True):
 
 def recover():
     interrupted = []
-    for task in store.listing('task'):
-        if task.get('status') in {'running', 'queued', 'waiting', 'resuming'} and not store.owned_by_live_process(task):
+    for task in store.listing('task', status={'running', 'queued', 'waiting', 'resuming'}):
+        if not store.owned_by_live_process(task):
             interrupted.append({'task_id': task['id'], 'conversation_id': task.get('conversation_id'),
                                 'recoverable': bool(task.get('objective') and chats.conversa_existe(task.get('conversation_id', 0)))})
     store.interrupt_stale(skip_live_owners=True)

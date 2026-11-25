@@ -17,7 +17,7 @@ def _object(value):
 
 def snapshot(conversation_id, before=None, task_id=None):
     rows = action_log.list_actions(conversation_id, before, limit=100)
-    tasks = [t for t in store.listing('task') if t.get('conversation_id') == conversation_id]
+    tasks = store.listing('task', conversation_id=conversation_id)
     latest = (next((t for t in tasks if t['id'] == task_id), None)
               if task_id else max(tasks, key=lambda t: t.get('started', 0), default=None))
     next_before = rows[-1]['id'] if len(rows) == 100 else None

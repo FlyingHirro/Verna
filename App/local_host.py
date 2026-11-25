@@ -592,7 +592,7 @@ class LocalHost:
             cid = client.conversation_id
         if cid is None:
             return {'tasks': []}
-        tasks = [t for t in store.listing('task') if t.get('conversation_id') == cid]
+        tasks = store.listing('task', conversation_id=cid)
         summaries, _ = file_undo.listing(cid, tasks)
         result = []
         for task in summaries:
