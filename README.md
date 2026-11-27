@@ -468,8 +468,30 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
    - Native tool calls are parsed strictly. Malformed calls get a bounded
      retry using a JSON envelope.
 5. **Tools.**
-   - The model starts with `execute_code` and `load_tools`, then loads the
-     schemas it needs. The full schema is validated before dispatch.
+   - The model starts with `load_tools`, `execute_code`, `file_ops` and
+     `skills`, plus `run_command`, `run_tests` and `update_plan` while a project
+     or terminal folder is active (loading a schema mid-conversation changes the
+     tool header, which makes llama.cpp re-read the prompt). It loads other
+     schemas as needed; a known tool called directly still runs and its schema
+     stays loaded.
+   - `tools/tool_input_repair.py` fixes calls whose intent is unambiguous
+     (tool names from other harnesses such as `bash`/`Read`/`Edit`, `filePath`
+     style argument names, `"20"` for an integer, a bare string for a string
+     array, a missing `execute_code` language inferred from the code) before
+     permissions and validation, and tells the model the right form. The full
+     schema is validated before dispatch.
+   - `file_ops` edits try the exact text first. If it is absent,
+     `tools/edit_matching.py` accepts a unique near-copy (typographic quotes,
+     trailing whitespace, a constant indentation shift, pasted line numbers),
+     re-indenting the replacement to fit. A miss reports an already-applied
+     edit, or the closest numbered lines and the first line that differs.
+     Reads show LF; on CRLF or mixed files each edited line keeps its own
+     ending. Reads page 16000 characters by default (40000 max). A write may
+     replace a file read in this conversation if it is unchanged since then.
+   - When the model releases a finished skill, its text stays in the sent
+     history (no re-read) and is the first thing dropped when history is trimmed.
+   - The third identical consecutive call in a turn is not run again (polling
+     and screen observation excepted).
    - Up to four independent reads run in parallel. Mutations, browser calls and
      generated tools run in order.
    - Commands run in owned process trees (a kill-on-close Job Object), with

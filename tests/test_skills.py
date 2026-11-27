@@ -144,6 +144,8 @@ class SkillsTests(unittest.TestCase):
         self.assertEqual(core._active_skills, {})
 
     def test_model_loaded_body_stays_in_its_tool_result_until_released(self):
+        self.file.write_text('---\ndescription: Test workflow\n---\n# Instructions\nWORKFLOW_MARKER\n'
+                             + 'Step detail. ' * 800, encoding='utf-8')
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('Read a skill')
         core.historico.append({'role':'assistant','content':'','tool_calls':[
@@ -155,11 +157,22 @@ class SkillsTests(unittest.TestCase):
         core._preparar_toolkit('Next turn of the same workflow')
         self.assertIn('WORKFLOW_MARKER', json.dumps(core.historico))
         self.assertEqual(json.dumps(core.historico[:len(json.loads(before))]), before)  # append-only
+        wire = lambda messages: json.dumps([{k: v for k, v in m.items() if not k.startswith('_')} for m in messages])
+        sent = wire(core.historico)
         released = tool_result.payload(core._executar_uma_chamada('skills', {'action':'release','name':'example'}))
         self.assertTrue(released['released'])
-        self.assertNotIn('WORKFLOW_MARKER', json.dumps(core.historico))
         self.assertEqual(core._active_skills, {})
+        # Releasing never rewrites what was already sent (that would make the server re-read it all).
+        self.assertEqual(wire(core.historico), sent)
+        self.assertFalse(any(core._skill_holder(m) for m in core.historico))
+        # The released body goes the next time history is trimmed, before any live message is dropped.
+        core._podar_historico(limit=10**6)
+        self.assertIn('WORKFLOW_MARKER', json.dumps(core.historico))
+        core.historico.append({'role': 'user', 'content': 'x' * 4000})
+        core._podar_historico(limit=core._prompt_tokens(core.historico) - 200)
+        self.assertNotIn('WORKFLOW_MARKER', json.dumps(core.historico))
         self.assertTrue(any(m.get('tool_call_id') == 'skill-call' for m in core.historico))
+        self.assertTrue(any(m.get('content') == 'x' * 4000 for m in core.historico))
 
     def test_extra_skill_releases_oldest_and_edited_file_replaces_active_copy(self):
         core = VernaCore(None, persistir=False)

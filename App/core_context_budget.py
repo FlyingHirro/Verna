@@ -147,6 +147,10 @@ class ContextBudgetMixin:
         reserve = min(1500, max(0, (limit - system_size - 500) // 3))
         continuity_reserve = min(800, reserve) if self._action_continuity else 0
         budget = limit - continuity_reserve - reserve
+        # Released skill text is the first thing to go when history must shrink.
+        if (any(m.get('_skill_released') for m in self.historico)
+                and sum(self._message_tokens(m) for m in self.historico) > budget):
+            self._drop_released_skills()
         sizes = {id(m): self._message_tokens(m) for m in self.historico}
         references = collections.Counter(id(m) for m in self.historico)
         total = sum(sizes[id(m)] for m in self.historico)

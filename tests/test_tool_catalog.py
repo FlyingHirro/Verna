@@ -152,6 +152,29 @@ class ToolCatalogTests(unittest.TestCase):
         self.assertIn('not available', result)
         self.assertEqual(self.core._loaded_tools, set())
 
+    def test_working_folder_preloads_command_and_test_tools(self):
+        names = lambda core: [s['function']['name'] for s in core._model_tools(TOOLS)]
+        self.assertNotIn('run_command', names(self.core))
+        for attribute in ('_project_folder', '_session_folder'):
+            with self.subTest(attribute=attribute):
+                core = VernaCore(None, persistir=False)
+                setattr(core, attribute, 'C:/work/project')
+                self.assertTrue({'run_command', 'run_tests', 'update_plan'} <= set(names(core)))
+                listed = {o['name']: o['loaded'] for o in json.loads(
+                    core._executar_operacao('load_tools', {}, Mock()))['available_tools']}
+                self.assertTrue(listed['run_command'])
+        restricted = VernaCore(None, persistir=False, tool_allowlist={'load_tools', 'file_ops', 'calculate'})
+        restricted._project_folder = 'C:/work/project'
+        self.assertNotIn('run_command', names(restricted))
+
+    def test_direct_call_to_an_unloaded_tool_runs_and_loads_its_schema(self):
+        self.assertNotIn('calculate', [s['function']['name'] for s in self.core._model_tools(TOOLS)])
+        self.core._executar_chamadas([('calculate', {'expression': '2 + 3'})])
+        outcome = tool_result.normalize(self.core.historico[-1]['content'])
+        self.assertTrue(outcome['ok'], outcome)
+        self.assertIn('5', json.dumps(outcome['data']))
+        self.assertIn('calculate', [s['function']['name'] for s in self.core._model_tools(TOOLS)])
+
     def test_small_toolkits_keep_full_schemas(self):
         self.assertEqual(tool_catalog.schemas_for_request(TOOLS[:3], set()), TOOLS[:3])
         self.assertEqual(capabilities.required('load_tools', {}), frozenset({'read'}))

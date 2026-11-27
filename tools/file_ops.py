@@ -15,7 +15,7 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
     "path": prop(), "destination": prop(),
     "lf_lines": prop("array", items=prop(), description="Write/append one LF after each array item. For a file ending in a newline, supply its lines here instead of text. Do not include newline escapes in the items."),
     "text": prop(description=r"Write/append the decoded JSON string as text (up to 10 MB). In JSON arguments, \n adds a real LF byte (0A); \\n writes the two characters backslash and n. Include a final line break when requested."),
-    "find": prop(description="Edit only: exact source text to replace. For searching use action=grep with regex instead."), "replacement": prop(),
+    "find": prop(description="Edit only: source text to replace, copied exactly from a read. A unique near-copy (curly quotes, trailing spaces, shifted indentation, pasted line numbers) still matches and is reported. For searching use action=grep with regex instead."), "replacement": prop(),
     "expected_count": prop("integer", minimum=1, description="For edit: required literal match count; default 1. For a batch this is the default per entry; an entry's expected_count overrides it."),
     "edits": prop("array", description="For edit: 1..100 sequential literal edits committed together only if every match count passes. Use instead of top-level find/replacement.", minItems=1, maxItems=100,
                   items={"type": "object", "properties": {"find": prop(minLength=1), "replacement": prop(),
@@ -78,6 +78,11 @@ def run(args):
             if (before.st_size, before.st_mtime_ns, before.st_ino) == (after.st_size, after.st_mtime_ns, after.st_ino):
                 page['sha256'] = digest(raw)
                 page['revision'] = revision(path, raw)
+                crlf = raw.count(b'\r\n')
+                if crlf:
+                    lf = raw.count(b'\n') - crlf
+                    page['line_endings'] = (('CRLF' if not lf else f'mixed ({crlf} CRLF, {lf} LF)')
+                                            + '; shown here as \\n. Write \\n in edits: each line keeps its own ending.')
                 page['edit_hint'] = ('For ordinary edits, use action=edit with find/replacement or edits. '
                                      'The core already checks for changes since this read; optional preconditions may be omitted. '
                                      'For an explicit precondition, copy this short revision into expected_revision. '

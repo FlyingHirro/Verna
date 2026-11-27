@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 import secrets
 
-from tools import execution_control
+from tools import edit_matching, execution_control
 
 MAX_EDIT_BYTES = 10_000_000
 SHARING_RETRY_DELAYS = (.025, .05, .1, .2, .4)
@@ -193,9 +193,6 @@ def edit_text(path, args):
     except UnicodeDecodeError as exc:
         raise ValueError(f'File is not valid {encoding} (byte {exc.start}); file unchanged. If it uses a legacy '
                          "encoding, read and edit it with encoding='cp1252' (or 'latin-1').") from None
-    # Text reads use universal newlines. Accept those exact visible snippets
-    # while retaining the original convention of consistently CRLF files.
-    crlf = '\r\n' in text and '\n' not in text.replace('\r\n', '')
     edits = args.get('edits')
     if edits is not None:
         if 'find' in args or 'replacement' in args:
@@ -205,6 +202,7 @@ def edit_text(path, args):
     else:
         edits = [args]
     replacements = 0
+    relaxed = []
     for number, edit in enumerate(edits, 1):
         execution_control.check()
         if not isinstance(edit, dict) or not isinstance(edit.get('find'), str) or not edit['find']:
@@ -214,26 +212,32 @@ def edit_text(path, args):
         expected = edit.get('expected_count', args.get('expected_count', 1))
         if type(expected) is not int or expected < 1:
             raise ValueError(f'Edit {number}: expected_count must be a positive integer; file unchanged')
-        find, replacement = edit['find'], edit['replacement']
-        if crlf:
-            find = find.replace('\r\n', '\n').replace('\n', '\r\n')
-            replacement = replacement.replace('\r\n', '\n').replace('\n', '\r\n')
-        count = text.count(find)
-        if count != expected:
-            raise ValueError(f'Edit {number}: found {count} matches; expected {expected}; file unchanged')
-        text = text.replace(find, replacement)
-        replacements += count
+        # Reads show LF; apply_edit maps LF edits onto CRLF or mixed files line by line.
+        updated_text, match = edit_matching.apply_edit(text, edit['find'], edit['replacement'], expected)
+        if updated_text is None:
+            view, find, replacement, found = match
+            raise ValueError(edit_matching.miss_message(view, find, replacement, number, expected, found))
+        text = updated_text
+        replacements += len(match.spans)
+        if match.tier != 'exact':
+            relaxed.append({'edit': number, 'tier': match.tier})
     updated = text.encode(output_encoding)
     if len(updated) > MAX_EDIT_BYTES:
         raise ValueError('edited result limited to 10 MB; file unchanged')
     preview, truncated = _diff(before, text, path)
     if not args.get('dry_run') and updated != raw:
         _commit(path, updated, raw)
-    return {'path': str(path), 'replacements': replacements, 'edits_applied': len(edits),
-            'changed': updated != raw, 'dry_run': bool(args.get('dry_run')),
-            'before_sha256': digest(raw), 'sha256': digest(updated),
-            'revision': revision(path, raw if args.get('dry_run') else updated),
-            'diff': preview, 'diff_truncated': truncated}
+    report = {'path': str(path), 'replacements': replacements, 'edits_applied': len(edits),
+              'changed': updated != raw, 'dry_run': bool(args.get('dry_run')),
+              'before_sha256': digest(raw), 'sha256': digest(updated),
+              'revision': revision(path, raw if args.get('dry_run') else updated),
+              'diff': preview, 'diff_truncated': truncated}
+    if relaxed:
+        report['relaxed_matches'] = relaxed
+        report['note'] = ('find was not an exact copy of the file text; it matched after ignoring '
+                          + ', '.join(sorted({item['tier'].replace('_', ' ') for item in relaxed}))
+                          + '. Check the diff, and copy text exactly from the file next time.')
+    return report
 
 
 def lf_text(lines, limit):

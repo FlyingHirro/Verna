@@ -42,12 +42,12 @@ class FileReadRecoveryTests(unittest.TestCase):
         self.assertEqual(page['offset'], 140008)
 
     def test_empty_exact_size_and_multibyte_eof_are_not_false_truncation(self):
-        for content in ('', 'á' * 6000, 'x' * 6001):
+        for content in ('', 'á' * 16000, 'x' * 16001):
             with self.subTest(size=len(content)):
                 self.path.write_text(content, encoding='utf-8')
                 page = read_text_page(self.path, {})
-                self.assertEqual(page['truncated'], len(content) > 6000)
-                self.assertEqual(page['text'], content[:6000])
+                self.assertEqual(page['truncated'], len(content) > 16000)
+                self.assertEqual(page['text'], content[:16000])
 
     def test_eof_offset_and_line_beyond_file(self):
         self.path.write_text('abc\n', encoding='utf-8')

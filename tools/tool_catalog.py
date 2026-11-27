@@ -4,6 +4,10 @@ import json
 import re
 
 DEFAULT_TOOLS = frozenset({'execute_code', 'file_ops', 'interactive_menu', 'skills'})
+# Preloaded while a project or terminal working folder is active: coding turns
+# need them at once, and loading one mid-conversation changes the tool header
+# that templates render before the history, so llama.cpp rereads everything.
+WORKSPACE_TOOLS = frozenset({'run_command', 'run_tests', 'update_plan'})
 
 SCHEMA = {'type': 'function', 'function': {
     'name': 'load_tools',

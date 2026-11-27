@@ -2,14 +2,14 @@
 from pathlib import Path
 from tools import execution_control
 
-DEFAULT_MAX_CHARS = 6000
-MAX_CHARS = 20000
+DEFAULT_MAX_CHARS = 16000
+MAX_CHARS = 40000
 
 READ_PROPERTIES = {
     'offset': {'type': 'integer', 'minimum': 0,
                'description': 'Character offset, not bytes. Continue with returned next_offset.'},
     'max_chars': {'type': 'integer', 'minimum': 1, 'maximum': MAX_CHARS,
-                  'description': 'Page size in characters; default 6000, maximum 20000.'},
+                  'description': 'Page size in characters; default 16000, maximum 40000. Read whole files in one page when they fit.'},
     'start_line': {'type': 'integer', 'minimum': 1,
                    'description': 'Start at this 1-based line (e.g. a grep match). Do not combine with offset.'},
     'encoding': {'type': 'string', 'description': 'Default utf-8-sig.'},

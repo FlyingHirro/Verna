@@ -15,6 +15,7 @@ from tools import conversation_store, action_log
 from tools.inference_support import inference_client, INFERENCE_ERRORS, backend_thinking_options
 from tools.tool_protocol import json_tool_payload, decode_json_tool_response, validate_arguments, PartialResponseDecoder
 from tools.tool_call_recovery import recover_tool_calls
+from tools.tool_input_repair import repair as repair_tool_input
 from tools.verification import VerificationState
 from tools.run_tests import take_receipt
 from tools.model_config import MODEL as MODELO, timeout as prazo
@@ -30,9 +31,10 @@ from App.core_response_parsing import ResponseParsingMixin
 TOOLS_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
 
 PERSONALIDADE = (
-    "Before answering any request, check the available skills list. If a skill's domain "
-    "even partially overlaps with the user's request, you MUST load/read that skill "
-    "before responding. Do not rely on built-in knowledge when a matching skill exists.\n\n"
+    "Skills are tested procedures for specific workflows; their catalog is already in "
+    "your context, so there is no need to list it. When a skill's \"Use when\" clearly "
+    "matches the request, read that skill before you start and follow it instead of "
+    "improvising. Otherwise just do the work.\n\n"
 
     "You are Verna, Hiro's personal AI assistant.\n\n"
 
@@ -89,6 +91,11 @@ MAX_TOOL_ROUNDS = 40
 MAX_TOOL_ROUNDS_TETO = 100
 MAX_RODADAS_SEM_PROGRESSO = 3
 MAX_FAILED_TOOL_BATCHES = 5
+# The REPEAT_LIMIT-th consecutive identical call in a turn is not run again.
+REPEAT_LIMIT = 3
+# Calls whose answer changes with time or screen state may repeat freely.
+_REPEATABLE_TOOLS = frozenset({'process_session', 'time_flow', 'browser', 'desktop', 'take_screenshot',
+                               'system_stats', 'gpu_stats', 'interactive_menu'})
 # Profundidade padrão de delegar_tarefa(tipo="pesquisa"): "profunda" = pesquisa em
 # seções (lenta, detalhada); "normal" = uma passada só (rápida, rasa).
 PROFUNDIDADE_PADRAO = "normal"
@@ -342,6 +349,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._plan = None
         self._tool_state_lock = threading.RLock()
         self._failed_tool_batches = 0
+        self._recent_calls = collections.deque(maxlen=REPEAT_LIMIT - 1)
+        self._last_call_error = {}  # fingerprint -> error message of its latest real run (None if ok)
         self._context_summary = ''
         self._continuity_snapshot = None
         self._summary_attempts = 0
@@ -365,7 +374,13 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if self._restrito:
             return [s for s in schemas if s['function']['name'] in self._nomes_de_tools]
         from tools.tool_catalog import schemas_for_request
-        return schemas_for_request(schemas, self._loaded_tools)
+        return schemas_for_request(schemas, self._preloaded_tools())
+
+    def _preloaded_tools(self):
+        from tools.tool_catalog import WORKSPACE_TOOLS
+        if self._project_folder or self._session_folder:
+            return self._loaded_tools | WORKSPACE_TOOLS
+        return set(self._loaded_tools)
 
     # Skill instructions live in the conversation where they were activated:
     # a user-role message (explicit /skill or @mention) or the skills tool
@@ -375,6 +390,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
     # until a skill is released.
     def _skill_holder(self, message, name=None):
         """Whether a history message carries an active skill's instructions."""
+        if message.get('_skill_released'):
+            return False
         if message.get('_skill_context'):
             return name is None or message.get('_skill_name') == name
         if message.get('role') != 'tool' or message.get('tool_name') != 'skills':
@@ -408,22 +425,40 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                                    'content': skills.instructions(item)})
         return item, evicted
 
-    def _release_skill(self, name):
-        """End a workflow: drop its instructions from the conversation."""
+    def _release_skill(self, name, defer=False):
+        """End a workflow: its instructions leave the conversation.
+
+        defer=True (the model releasing a finished workflow mid-task) keeps the
+        already-sent history unchanged, since rewriting it makes the server
+        re-read everything after the skill (tens of thousands of tokens). The
+        release still takes effect at once: the skill is no longer active or
+        protected, and _drop_released_skills removes its text first whenever
+        history is trimmed (which re-reads that part anyway). User turn-offs,
+        evictions and edited files remove it immediately.
+        """
         if self._active_skills.pop(name, None) is None:
             return False
+        for message in self.historico:
+            if self._skill_holder(message, name):
+                message['_skill_released'] = name
+        if not defer:
+            self._drop_released_skills()
+        return True
+
+    def _drop_released_skills(self):
         kept = []
         for message in self.historico:
-            if message.get('_skill_context') and message.get('_skill_name') == name:
-                continue
-            if message.get('role') == 'tool' and self._skill_holder(message, name):
+            if message.get('_skill_released'):
+                if message.get('_skill_context'):
+                    continue
                 result = tool_result.normalize(message['content'])
-                result['data'] = {k: v for k, v in result['data'].items()
-                                  if k not in ('content', 'next_step')} | {'released': True}
-                message['content'] = tool_result.dumps(result)
+                if isinstance(result['data'], dict):
+                    result['data'] = {k: v for k, v in result['data'].items()
+                                      if k not in ('content', 'next_step')} | {'released': True}
+                    message['content'] = tool_result.dumps(result)
+                message.pop('_skill_released', None)
             kept.append(message)
         self.historico[:] = kept
-        return True
 
     def active_skills(self):
         return [{'name': name, 'description': item['description']} for name, item in self._active_skills.items()]
@@ -524,6 +559,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
     def _preparar_toolkit(self, texto):
         started = time.perf_counter()
+        self._reset_repeat_window()
         self._json_tool_mode = False
         self._native_safe_mode = False
         skill_reply = self._prepare_skills(texto)
@@ -1297,8 +1333,29 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             identities.append(match.get('id') if match else None)
             if match is not None:
                 pending.remove(match)
+        # Repair before batching, permissions and fingerprints, so every layer
+        # sees the call that actually runs (bash -> run_command, "20" -> 20 ...).
+        callable_schemas = self._callable_schemas()
+        repairs = [repair_tool_input(nome, args, callable_schemas) for nome, args in chamadas]
+        chamadas = [(fixed.name, fixed.args) for fixed in repairs]
+        # A known tool called without load_tools still runs (policy checks are
+        # unchanged); keep its schema for the following requests.
+        from tools.tool_catalog import DEFAULT_TOOLS
+        callable_names = {s['function']['name'] for s in callable_schemas} - DEFAULT_TOOLS - {'load_tools'}
+        self._loaded_tools.update(nome for nome, _ in chamadas if nome in callable_names)
+        repeated = {id(args) for nome, args in chamadas if self._is_repeat(nome, args)}
 
         def execute(nome, args):
+            if id(args) in repeated:
+                error = self._last_call_error.get(self._call_fingerprint(nome, args))
+                if error:
+                    return tool_result.dumps(
+                        f'Not run again: this {nome} call is identical to your previous {REPEAT_LIMIT - 1} calls, '
+                        f'which failed with: {error[:500]} Fix the cause or change the approach.', 'blocked')
+                return tool_result.dumps(
+                    f'Not run again: this {nome} call is identical to your previous {REPEAT_LIMIT - 1} calls, '
+                    'whose results are above and still current. Use those results, change the arguments '
+                    'or approach, or answer now.', 'blocked')
             try:
                 execution.check()
                 if self._cancelar_autonomo.is_set():
@@ -1332,7 +1389,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                        else [execute(*batch[0])])
             # Commit in call order even when workers complete out of order.
             for position, ((nome, _), result) in enumerate(zip(batch, results), index):
+                if repairs[position].notes:
+                    result = self._with_repair_notes(result, repairs[position].notes)
                 outcomes.append(tool_result.normalize(result))
+                if id(batch[position - index][1]) not in repeated:
+                    self._remember_call_outcome(nome, batch[position - index][1], outcomes[-1])
                 message = {'role': 'tool', 'tool_name': nome, 'content': result}
                 if identities[position]:
                     message['tool_call_id'] = identities[position]
@@ -1349,9 +1410,65 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     'the arguments or approach. Never replay a declined operation. '
                     'If the required action is unavailable, explain the concrete blocker.'})
         if self._failed_tool_batches >= MAX_FAILED_TOOL_BATCHES:
+            if (repeated and all(id(args) in repeated for _, args in chamadas)
+                    and not any(self._last_call_error.get(self._call_fingerprint(n, a)) for n, a in chamadas)):
+                return (f'I stopped because the same {chamadas[-1][0]} call kept repeating without new results. '
+                        'Progress is saved; say "keep going" to continue.')
             details = '; '.join(str(item['error']['message'])[:350] for item in outcomes if item['error'])
             return 'Repeated tool failures without progress. ' + details
         return None
+
+    def _overwrite_if_read(self, args):
+        """A write may replace a file this conversation read, if it is unchanged since that read."""
+        for path, write in operation_guard.resources('file_ops', args):
+            if (write and path in self._observed_files and os.path.isfile(path)
+                    and self._observed_files[path] == operation_guard.stamp(path)):
+                return {**args, 'overwrite': True}
+        return args
+
+    def _reset_repeat_window(self):
+        self._recent_calls.clear()
+        self._last_call_error.clear()
+
+    def _remember_call_outcome(self, nome, args, outcome):
+        if nome in _REPEATABLE_TOOLS or not isinstance(args, dict):
+            return
+        try:
+            fingerprint = self._call_fingerprint(nome, args)
+        except Exception:
+            return
+        self._last_call_error[fingerprint] = None if outcome['ok'] else str((outcome['error'] or {}).get('message', ''))
+
+    def _is_repeat(self, nome, args):
+        """Record this call; True when it equals each of the calls just before it."""
+        if nome in _REPEATABLE_TOOLS or not isinstance(args, dict):
+            self._recent_calls.clear()
+            return False
+        try:
+            fingerprint = self._call_fingerprint(nome, args)
+        except Exception:
+            self._recent_calls.clear()
+            return False
+        repeat = (len(self._recent_calls) == self._recent_calls.maxlen
+                  and all(previous == fingerprint for previous in self._recent_calls))
+        self._recent_calls.append(fingerprint)
+        return repeat
+
+    def _callable_schemas(self):
+        """Schemas this conversation may execute (loaded or not), for call repair."""
+        schemas = TOOLS + ([SCHEMA_CONCLUIR_AUTONOMO] if self._autonomous_mode else [])
+        return [s for s in schemas
+                if (not self._restrito or s['function']['name'] in self._nomes_de_tools)
+                and (self._tool_allowlist is None or s['function']['name'] in self._tool_allowlist)]
+
+    @staticmethod
+    def _with_repair_notes(result, notes):
+        envelope = tool_result.normalize(result)
+        note = ' '.join(notes)
+        data = envelope['data']
+        envelope['data'] = ({**data, 'call_repair': note} if isinstance(data, dict)
+                            else f'{data}\n[call_repair] {note}')
+        return json.dumps(envelope, ensure_ascii=False, default=str)
 
     def _project_arguments(self, name, args):
         base = self._project_folder or self._session_folder
@@ -1410,6 +1527,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                                      'state with verify_artifact (or run_tests) instead of replaying this call blindly.',
                                      'blocked')
         args = operation_guard.prepare(nome, self._project_arguments(nome, args))
+        if nome == 'file_ops' and args.get('action') == 'write' and not args.get('overwrite'):
+            args = self._overwrite_if_read(args)
         with operation_guard.guard(nome, args, self._observed_files) as verify:
             paths = [p for p, write in operation_guard.resources(nome, args)
                      if write and p != '*' and not p.startswith('browser:')]
@@ -1583,9 +1702,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                          if (not self._restrito or s['function']['name'] in self._nomes_de_tools)
                          and (self._interact is not None or s['function']['name'] != 'interactive_menu')
                          and (self._tool_allowlist is None or s['function']['name'] in self._tool_allowlist)]
-            if not args:return json.dumps(options(available, self._loaded_tools), ensure_ascii=False)
+            if not args:return json.dumps(options(available, self._preloaded_tools()), ensure_ascii=False)
             names = resolve(available, args)
-            already_loaded = names & (self._loaded_tools | DEFAULT_TOOLS)
+            already_loaded = names & (self._preloaded_tools() | DEFAULT_TOOLS)
             self._loaded_tools.update(names)
             return json.dumps({'loaded': sorted(names), 'already_loaded': sorted(already_loaded),
                 'next_step': ('These definitions are already available. Do not load them again. '
@@ -1609,7 +1728,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return json.dumps(data, ensure_ascii=False)
         if nome == 'skills' and args.get('action') == 'release':
             name = args.get('name')
-            return json.dumps({'name': name, 'released': self._release_skill(name),
+            return json.dumps({'name': name, 'released': self._release_skill(name, defer=True),
                                'active': list(self._active_skills)}, ensure_ascii=False)
         from App import file_undo
         with (file_undo.capture(nome, args, verify),

@@ -10,7 +10,7 @@ from App.verna_core import VernaCore
 from App.workspace_features import WorkspaceFeatures
 from tools import action_log, conversation_store, memory, workspace_store
 from tools.llamacpp_backend.provider_client import ResponseView
-from tools.text_reader import read_text_page
+from tools.text_reader import DEFAULT_MAX_CHARS, read_text_page
 
 
 class ProjectReferenceTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class ProjectReferenceTests(unittest.TestCase):
         call = entry['next_call']
         self.assertEqual(call['tool'], 'file_ops')
         page = read_text_page(call['arguments']['path'], call['arguments'])
-        self.assertEqual(page['text'], text[4000:10000])
+        self.assertEqual(page['text'], text[4000:4000 + DEFAULT_MAX_CHARS])
 
     def test_reference_budget_and_empty_files_are_explicit(self):
         names = ['one.md', 'two.md', 'three.md', 'four.md']

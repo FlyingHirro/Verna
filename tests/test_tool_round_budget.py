@@ -46,12 +46,22 @@ class ToolRoundBudgetTests(unittest.TestCase):
         self.assertEqual(calls, verna_core.MAX_TOOL_ROUNDS + 11)
 
     def test_stalled_turn_stops_after_base_limit_and_says_why(self):
-        same = _call('file_ops', {'action': 'read', 'path': str(self.root / 'f0.txt')})
-        answer, calls = self._run([same] * 200)
+        # Alternating calls are never identical in a row, so only the round budget stops them.
+        first = _call('file_ops', {'action': 'read', 'path': str(self.root / 'f0.txt')})
+        second = _call('file_ops', {'action': 'read', 'path': str(self.root / 'f1.txt')})
+        answer, calls = self._run([first, second] * 100)
         self.assertEqual(calls, verna_core.MAX_TOOL_ROUNDS)
         self.assertTrue(self.core._task_exhausted)
         self.assertNotIn('got stuck', answer)
         self.assertIn(f'{verna_core.MAX_TOOL_ROUNDS} tool steps', answer)
+        self.assertIn('keep going', answer)
+
+    def test_identical_repeats_stop_early_and_say_why(self):
+        same = _call('file_ops', {'action': 'read', 'path': str(self.root / 'f0.txt')})
+        answer, calls = self._run([same] * 200)
+        self.assertLess(calls, 10)
+        self.assertTrue(self.core._task_exhausted)
+        self.assertIn('same file_ops call', answer)
         self.assertIn('keep going', answer)
 
     def test_progressing_turn_still_has_a_hard_ceiling(self):
