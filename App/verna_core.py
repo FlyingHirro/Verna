@@ -341,6 +341,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._loaded_tools = set()
         self._edit_check_cache = post_edit_check.BaselineCache()
         self._failed_attempts = {}
+        self._workspace_epoch = 0  # successful file changes this session; a rerun after one is not a replay
         self._failed_mutations = {}
         self._restart_pending_mutations = set()
         self._action_continuity = collections.deque(maxlen=40)
@@ -1268,13 +1269,16 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     candidate=Path(path.strip().rstrip(" .'\""))
                     if candidate.is_absolute():self._verification.output(candidate)
                 except (OSError,ValueError):pass
+        from tools.capabilities import required
         if outcome['ok']:
             self._failed_attempts.pop(fingerprint, None)
+            if nome in {'file_ops', 'write_file'} and isinstance(args, dict) and 'write' in required(nome, args):
+                self._workspace_epoch += 1
         else:
             previous = self._failed_attempts.get(fingerprint, {})
             self._failed_attempts[fingerprint] = {'status':outcome['status'], 'count':previous.get('count',0)+1,
-                'uncertain': outcome['status'] in {'timeout','cancelled'} or bool(outcome.get('effects'))}
-        from tools.capabilities import required
+                'uncertain': outcome['status'] in {'timeout','cancelled'} or bool(outcome.get('effects')),
+                'epoch': self._workspace_epoch}
         if isinstance(args,dict) and required(nome,args) & {'write','execute'}:
             target = self._mutation_key(nome, args)
             if outcome['ok']:
@@ -1510,6 +1514,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return tool_result.dumps('Tool unavailable in this integration.', 'blocked')
         fingerprint = self._call_fingerprint(nome,args)
         previous = self._failed_attempts.get(fingerprint, {})
+        # Re-running a failed command after a file changed is the fix-and-retest loop, not a
+        # blind replay: earlier failures stop counting (declined/uncertain results still block).
+        if (nome in {'run_command', 'execute_code'} and previous and previous.get('status') != 'declined'
+                and not previous.get('uncertain') and previous.get('epoch') != self._workspace_epoch):
+            previous = {}
         # Discovery and file operations stay retryable; each call checks current
         # arguments, file state and approval independently of earlier failures.
         if nome not in {'load_tools','file_ops'} and (previous.get('status') == 'declined' or previous.get('uncertain') or (previous.get('count',0) >= 2 and nome not in {'run_tests','verify_artifact'})):

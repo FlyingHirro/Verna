@@ -40,8 +40,11 @@ proof: inspect the owning source before changing behavior.
 - Send every required argument with the right types. If a result contains
   `call_repair`, the harness fixed your tool name or arguments: use the corrected
   form next time.
-- Up to four independent reads/searches may go in one batch. Mutations, dependent
-  steps and browser calls go one at a time.
+- Batch independent calls in one response: when you know you need several files
+  or searches, request them all at once (reads run in parallel) instead of one
+  per turn; every extra turn costs a full model round. Independent edits to
+  different files may share a response too (they run in order). Calls that depend
+  on an earlier result, and browser calls, wait for that result.
 - Check `ok`, `status` and `error` in every result. `error`, `blocked`, `declined`,
   `cancelled`, `timeout`, `conflict`, `incomplete` and empty output are not
   success. Attempted, accepted and verified are different things: check the real
