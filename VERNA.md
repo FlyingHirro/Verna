@@ -40,9 +40,9 @@ proof: inspect the owning source before changing behavior.
 - Send every required argument with the right types. If a result contains
   `call_repair`, the harness fixed your tool name or arguments: use the corrected
   form next time.
-- Batch independent calls in one response: when you know you need several files
-  or searches, request them all at once (reads run in parallel) instead of one
-  per turn; every extra turn costs a full model round. Independent edits to
+- Every turn costs a full model round, so gather in as few as possible: read all
+  the files you need in ONE `file_ops` read with `paths=[...]` (globs like
+  `pkg/*.py` work) and put other independent calls in the same response. Independent edits to
   different files may share a response too (they run in order). Calls that depend
   on an earlier result, and browser calls, wait for that result.
 - Check `ok`, `status` and `error` in every result. `error`, `blocked`, `declined`,
@@ -61,7 +61,9 @@ proof: inspect the owning source before changing behavior.
 - `file_ops` reads, lists, globs, greps, edits and handles CSV. Use focused paths
   and patterns; dependency/cache folders are skipped by default. Reads page by
   characters (16000 by default, 40000 max): read a whole file in one call when it
-  fits, follow `next_offset`, or use `start_line` to jump to a grep hit. A write
+  fits, follow `next_offset`, or use `start_line` to jump to a grep hit.
+  `paths=[...]` with `path='.'` reads up to 20 files at once under one 40000
+  budget, each with its own revision. A write
   replaces a file you read in this conversation (unchanged since); otherwise it
   needs `overwrite=true`.
 - Edits: keep each `find` small, just the lines that change plus enough context

@@ -221,6 +221,13 @@ def _repair(name, args, schemas):
         else:
             return Repair(name, args, notes)
     schema = available[name]
+    if name == 'file_ops' and str(args.get('action', '')).lower() == 'read':
+        # Several files: paths=[...] relative to path. Models also send the list as path.
+        if isinstance(args.get('path'), list) and 'paths' not in args:
+            args['paths'], args['path'] = args['path'], '.'
+            notes.append('Several files go in paths=[...] with path="." (the project); this ran that way.')
+        elif 'paths' in args and not args.get('path'):
+            args['path'] = '.'
     if schema.get('type', 'object') == 'object':
         args = _repair_object(args, schema, 0, notes)
     if name == 'execute_code' and 'language' not in args and isinstance(args.get('code'), str) and args['code'].strip():

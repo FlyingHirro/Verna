@@ -94,6 +94,12 @@ def resources(name, args):
     if name in _TOOLS_REQUEREM_CONFIRMACAO:
         paths = [(os.path.normcase(os.path.realpath(args['output_path'])), True)] if isinstance(args.get('output_path'), str) and args['output_path'] else []
         return [('*', True), *paths]
+    if name == 'file_ops' and args.get('action') == 'read' and isinstance(args.get('paths'), list) and args.get('path'):
+        # A multi-read observes each file it returns, so later edits/writes are
+        # guarded per file exactly as after single reads.
+        from tools.file_ops import expand_read_paths
+        files, _ = expand_read_paths(args['path'], args['paths'])
+        return [(os.path.normcase(os.path.realpath(f)), False) for f in files]
     if name in {'file_ops', 'write_file', 'read_pdf', 'analyze_image', 'analyze_video', 'compare_field_across_files'}:
         return [(os.path.normcase(os.path.realpath(args[k])), write if k in {'path', 'destination'} else False)
                 for k in PATH_KEYS if args.get(k)]

@@ -491,7 +491,12 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
    - When the model releases a finished skill, its text stays in the sent
      history (no re-read) and is the first thing dropped when history is trimmed.
    - The third identical consecutive call in a turn is not run again (polling
-     and screen observation excepted).
+     and screen observation excepted). A failed command may run again after a
+     successful file change (fix and re-test); blind replays stay blocked.
+   - Every model round makes the model think again, so reads batch:
+     `file_ops` read with `paths=[...]` (globs allowed) returns up to 20 files
+     under one shared budget, each with its own revision for later edits. After
+     two one-file read rounds in a row, the result suggests this once per turn.
    - Up to four independent reads run in parallel. Mutations, browser calls and
      generated tools run in order.
    - Commands run in owned process trees (a kill-on-close Job Object), with

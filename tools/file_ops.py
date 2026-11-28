@@ -10,6 +10,8 @@ from tools.file_editing import MAX_EDIT_BYTES, digest, edit_text, write_text, re
 from tools.repository_search import search
 from tools import write_file
 
+MAX_READ_FILES_SCHEMA = 20
+
 SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion always requires confirmation; other mutations require it outside the active project folder and for Verna's own source. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
     "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv"]),
     "path": prop(), "destination": prop(),
@@ -33,6 +35,10 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
     "include_ignored": prop("boolean", description="Search: include .git, node_modules, virtual environments and cache folders; default false."),
     "limit": prop("integer", description="List default 50/max 200; glob/grep default 100/max 1000; CSV max 10000."),
     **READ_PROPERTIES,
+    "paths": prop("array", items=prop(), minItems=1, maxItems=MAX_READ_FILES_SCHEMA,
+                  description="Read only: several files in ONE call (one model round instead of one per file), relative to path "
+                              "(use path='.' for the project). Globs work, e.g. ['shop/*.py', 'tests/test_shop.py']. "
+                              "Up to 20 files share one character budget; each returns its own text and revision."),
     "offset": prop("integer", minimum=0, description="List/search entry offset, or read character offset; use returned next_offset."),
     "column": prop(description="CSV filter column"), "equals": prop(), "delimiter": prop(description="CSV delimiter; default comma"),
 }, ["action", "path"])
@@ -47,6 +53,109 @@ SCHEMA['function']['parameters']['anyOf'] = [
     {'properties': {'action': {'enum': ['grep']}}, 'required': ['regex']},
     {'properties': {'action': {'enum': ['read', 'delete', 'mkdir', 'list', 'glob', 'csv']}}},
 ]
+
+
+EDIT_HINT = ('For ordinary edits, use action=edit with find/replacement or edits. '
+             'The core already checks for changes since this read; optional preconditions may be omitted. '
+             'For an explicit precondition, copy this short revision into expected_revision. '
+             'Only use expected_sha256 when copying its entire 64-character value exactly.')
+MAX_READ_FILES = 20
+_GLOB_CHARS = set('*?[')
+
+
+def _read_one(path, args):
+    """One file's page plus its revision guard and line-ending report."""
+    before = path.stat()
+    page = read_text_page(path, args)
+    if before.st_size <= MAX_EDIT_BYTES:
+        raw = path.read_bytes()
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) == (after.st_size, after.st_mtime_ns, after.st_ino):
+            page['sha256'] = digest(raw)
+            page['revision'] = revision(path, raw)
+            crlf = raw.count(b'\r\n')
+            if crlf:
+                lf = raw.count(b'\n') - crlf
+                page['line_endings'] = (('CRLF' if not lf else f'mixed ({crlf} CRLF, {lf} LF)')
+                                        + '; shown here as \\n. Write \\n in edits: each line keeps its own ending.')
+        else:
+            page['changed_during_read'] = True
+            page['continuation'] = 'File changed during this read; reread before editing.'
+    return page
+
+
+def expand_read_paths(base, entries):
+    """(files, omitted) for a multi-read: entries relative to base, globs expanded.
+
+    Globs match files only, sorted, skipping dependency/cache folders like search
+    does. Duplicates collapse; at most MAX_READ_FILES are returned in order.
+    """
+    from pathlib import Path
+    from tools.repository_search import IGNORED_DIRECTORIES
+    base = Path(base)
+    found = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        candidate = Path(entry).expanduser()
+        if _GLOB_CHARS & set(entry):
+            anchor = Path(candidate.anchor) if candidate.is_absolute() else base
+            pattern = str(candidate.relative_to(candidate.anchor)) if candidate.is_absolute() else entry
+            matches = sorted(p for p in anchor.glob(pattern) if p.is_file()
+                             and not any(part in IGNORED_DIRECTORIES for part in p.relative_to(anchor).parts[:-1]))
+            found.extend(matches)
+        else:
+            found.append(candidate if candidate.is_absolute() else base / candidate)
+    unique, seen = [], set()
+    for item in found:
+        key = os.path.normcase(os.path.abspath(item))
+        if key not in seen:
+            seen.add(key)
+            unique.append(Path(os.path.abspath(item)))
+    return unique[:MAX_READ_FILES], unique[MAX_READ_FILES:]
+
+
+def read_many(base, args):
+    """Several files in one call under one character budget, shared fairly.
+
+    Every file first gets an equal share; what small files leave unused goes to
+    the truncated ones in order. Each file keeps its own revision, truncation and
+    next_offset, and a missing or unreadable file reports its own error.
+    """
+    from tools.text_reader import MAX_CHARS
+    files, omitted = expand_read_paths(base, args['paths'])
+    if not files:
+        raise ValueError('paths matched no files')
+    budget = min(MAX_CHARS, int(args.get('max_chars', MAX_CHARS)))
+    options = {k: v for k, v in args.items() if k in ('encoding',)}
+    pages, sizes = [], []
+    share = max(1, budget // len(files))
+    for file in files:
+        try:
+            page = _read_one(file, {**options, 'max_chars': share})
+        except (OSError, ValueError, UnicodeError) as exc:
+            page = {'path': str(file), 'error': f'{type(exc).__name__}: {exc}'}
+        pages.append(page)
+        sizes.append(len(page.get('text', '')))
+    # Unused budget is split evenly among the truncated files; a file that ends
+    # before using its extra hands the rest to the ones after it.
+    spare = budget - sum(sizes)
+    truncated = [i for i, page in enumerate(pages) if page.get('truncated')]
+    for position, index in enumerate(truncated):
+        if spare <= 0:
+            break
+        extra = spare // (len(truncated) - position)
+        grown = _read_one(files[index], {**options, 'max_chars': sizes[index] + extra})
+        spare -= len(grown['text']) - sizes[index]
+        pages[index] = grown
+    report = {'files': pages, 'files_read': sum('error' not in p for p in pages), 'budget_chars': budget}
+    if omitted:
+        report['omitted'] = [str(p) for p in omitted]
+    if any(p.get('truncated') for p in pages):
+        report['continuation'] = 'For a truncated file, read it again with path=<that file> and offset=its next_offset.'
+    if any('revision' in p for p in pages):
+        report['edit_hint'] = EDIT_HINT
+    return report
 
 
 def run(args):
@@ -69,27 +178,14 @@ def run(args):
                     "with acao='criar' or acao='atualizar' for generated tools.")
     encoding = args.get("encoding", "utf-8-sig")
     limit = max(1, min(10000, int(args.get("limit", 100))))
+    if "paths" in args and action != "read":
+        raise ValueError("paths is only for action=read; use path for other actions")
+    if action == "read" and "paths" in args:
+        return result(read_many(path, args))
     if action == "read":
-        before = path.stat()
-        page = read_text_page(path, args)
-        if before.st_size <= MAX_EDIT_BYTES:
-            raw = path.read_bytes()
-            after = path.stat()
-            if (before.st_size, before.st_mtime_ns, before.st_ino) == (after.st_size, after.st_mtime_ns, after.st_ino):
-                page['sha256'] = digest(raw)
-                page['revision'] = revision(path, raw)
-                crlf = raw.count(b'\r\n')
-                if crlf:
-                    lf = raw.count(b'\n') - crlf
-                    page['line_endings'] = (('CRLF' if not lf else f'mixed ({crlf} CRLF, {lf} LF)')
-                                            + '; shown here as \\n. Write \\n in edits: each line keeps its own ending.')
-                page['edit_hint'] = ('For ordinary edits, use action=edit with find/replacement or edits. '
-                                     'The core already checks for changes since this read; optional preconditions may be omitted. '
-                                     'For an explicit precondition, copy this short revision into expected_revision. '
-                                     'Only use expected_sha256 when copying its entire 64-character value exactly.')
-            else:
-                page['changed_during_read'] = True
-                page['continuation'] = 'File changed during this read; reread before editing.'
+        page = _read_one(path, args)
+        if 'revision' in page:
+            page['edit_hint'] = EDIT_HINT
         return result(page)
     if action in {"write", "append"}:
         return result(write_text(path, args, append=action == "append"))
