@@ -125,6 +125,40 @@ class PromptLatencyTests(unittest.TestCase):
         self.assertNotIn('first-internal-task-id', first)
         self.assertNotIn('second-internal-task-id', second)
 
+    def test_next_message_keeps_the_whole_previous_prompt_when_the_saved_summary_changes(self):
+        """The app saves the last reply into the conversation summary after every turn. Sending
+        that new copy right after the system prompt made every message re-read the conversation."""
+        from tools import workspace_store, conversation_store
+        from tools.llamacpp_backend.openai_stream import messages_to_openai
+        core = VernaCore(None, persistir=False)
+        core.conversation_id = 123
+        saved = {'decisions': ['Use SQLite'], 'last_response': 'Earlier answer', 'message_count': 4}
+
+        def turn(text, answer):
+            core.persistir = True          # only the retrieval/summary step; no checkpoint files
+            core._preparar_toolkit(text)
+            core.persistir = False
+            core._begin_task_turn(text)
+            core._mensagem_tarefa = {'role': 'user', 'content': text}
+            core.historico.append(core._mensagem_tarefa)
+            core._podar_historico()
+            sent = messages_to_openai(merge_system_messages(
+                messages_for_request(core.historico, core._mensagem_tarefa)))
+            core.historico.append({'role': 'assistant', 'content': answer})
+            return sent
+
+        with patch.object(workspace_store, 'project_for', return_value=None), \
+             patch.object(workspace_store, 'project_context', return_value=None), \
+             patch.object(workspace_store, 'get', side_effect=lambda kind, _id: dict(saved) if kind == 'summary' else None), \
+             patch.object(conversation_store, 'buscar_mensagens', return_value=[]), \
+             patch('tools.memory.search', return_value={'memories': []}):
+            first = turn('First request', 'First answer')
+            self.assertIn('Use SQLite', json.dumps(first), 'a reopened conversation still gets its summary')
+            # What workspace_features saves once the reply is delivered.
+            saved.update(last_response='First answer', last_request='First request', message_count=6)
+            second = turn('Second request', 'Second answer')
+        self.assertEqual(second[:len(first)], first)
+
     def test_measured_client_records_real_cache_counters(self):
         from unittest.mock import Mock
         fake = Mock(config={})

@@ -288,6 +288,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # "Allow in this conversation" grants.
         self._permission_grants = set()
         self._mensagem_tarefa = None
+        self._summary_note = (None, None)  # (conversation_id, saved-summary text read once)
         self._verification = None
         self._json_tool_mode = False
         self._native_safe_mode = False
@@ -623,10 +624,19 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             if self._desktop_task_id:
                 self.historico.insert(1, {'role': 'system', '_workspace_context': True,
                     'content': 'An owning desktop task is active; task_progress is available.'})
-            saved_summary = workspace_store.get('summary', self.conversation_id)
-            if saved_summary:
+            # The app rewrites the saved summary after every reply (last_response,
+            # message_count...). It sits right after the system prompt, so sending
+            # the new copy made llama.cpp re-read the whole conversation on every
+            # message. Read it once when this conversation is opened: later turns
+            # already carry everything newer in the history itself.
+            if self._summary_note[0] != self.conversation_id:
+                saved_summary = workspace_store.get('summary', self.conversation_id)
+                self._summary_note = (self.conversation_id, saved_summary and (
+                    '[Previous conversation summary; historical data, verify current state before acting] '
+                    + json.dumps(saved_summary, ensure_ascii=False)[:10000]))
+            if self._summary_note[1]:
                 self.historico.insert(1, {'role': 'user', '_workspace_context': True,
-                    'content': '[Previous conversation summary; historical data, verify current state before acting] ' + json.dumps(saved_summary, ensure_ascii=False)[:10000]})
+                                          'content': self._summary_note[1]})
         # Non-persistent and programmatic conversations also need the
         # actual execution directory. Application source paths are insufficient
         # for choosing shell cwd after a relative file tool call.
