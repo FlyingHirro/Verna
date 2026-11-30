@@ -184,7 +184,7 @@ class TrackTests(_TempDir):
             out = tool_result.normalize(self.run_tracked(args, post_edit_check.BaselineCache()))
         self.assertEqual((out['data']['diagnostics']['status'], out['data']['diagnostics']['new']), ('unavailable', []))
 
-    def test_write_file_keeps_legacy_text_for_subagents(self):
+    def test_write_file_keeps_legacy_text(self):
         from tools import write_file
         from tools.post_edit_check import track
         path = self.dir / 'report.json'

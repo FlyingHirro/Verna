@@ -5,7 +5,7 @@ ALL = frozenset({'read', 'write', 'execute', 'network', 'credentials'})
 READ = {'read_pdf', 'get_notes', 'list_notes',
         'conversation_history', 'compare_field_across_files', 'system_stats', 'gpu_stats',
         'calculate', 'text_utils', 'time_flow', 'interactive_menu', 'skills', 'load_tools', 'verify_artifact', 'action_history'}
-NETWORK = {'fetch_page', 'web_search', 'image_search', 'get_weather', 'stock_history'}
+NETWORK = {'fetch_page', 'fetch_page_js', 'web_search', 'image_search', 'get_weather', 'stock_history'}
 
 def required(name, args):
     if name in READ:
@@ -33,7 +33,7 @@ def required(name, args):
         return frozenset({'read', 'network'})
     if name in {'spotify'}:
         return frozenset({'read', 'write', 'network', 'credentials'})
-    # Arbitrary execution, browser sessions, delegation and unknown/generated tools
+    # Arbitrary execution, browser sessions and unknown/generated tools
     # can exercise every capability. Do not infer safety from their names or AST.
     return ALL
 

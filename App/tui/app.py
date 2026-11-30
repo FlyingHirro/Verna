@@ -27,7 +27,7 @@ from textual.theme import Theme
 from App.cli import approvals, commands
 from App.cli import reconnect as shared_reconnect
 from App.cli.client import HostLost
-from App.tui import side
+from App.tui import RESTART_EXIT_CODE, side
 from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
 from App.tui.changes import ChangesModal, UndoModal, changed_tasks, count_files
 from App.tui.chat import ChatScreen
@@ -110,6 +110,7 @@ TUI_COMMAND_HELP = (  # The full-screen app's own slash commands: (name, argumen
     ('keys', '', 'every key binding (F1)'),
     ('changes', '', 'files changed in this conversation, with diffs'),
     ('undo', '', 'restore files Verna changed'),
+    ('restart', '', 'relaunch Verna so its own code changes take effect'),
 )
 TUI_COMMANDS = tuple(name for name, _args, _what in TUI_COMMAND_HELP)
 TUI_HELP = 'Full-screen app\n' + '\n'.join(
@@ -190,7 +191,7 @@ NO_PRESETS = 'No Strata presets are saved yet. Create one in Strata, or pick one
 
 
 MUTATING = frozenset({'new', 'clear', 'resume', 'sessions', 'model', 'effort', 'permissions', 'rename',
-                      'auto', 'undo', 'backend'})  # Wait for the running turn (read-only commands run at once).
+                      'auto', 'undo', 'backend', 'restart'})  # Wait for the running turn (read-only commands run at once).
 
 
 class QueuedAction:
@@ -548,6 +549,8 @@ class VernaApp(App):
             self.action_undo(from_queue=True)  # handle_line already queued it while busy.
         elif name == 'backend':
             self.action_backend(arg, from_queue=True)
+        elif name == 'restart':
+            self.action_restart()
 
     # Command workers (threads): host calls happen here, never on the UI thread.
 
@@ -1330,6 +1333,10 @@ class VernaApp(App):
         return True
 
     def action_cycle_mode(self) -> None:
+        """Tab: completes the command being typed; on an empty box it cycles the turn mode."""
+        prompt = next(iter(self.screen.query('#prompt')), None)
+        if prompt is not None and prompt.autofill():
+            return
         self.mode = MODES[(MODES.index(self.mode) + 1) % len(MODES)] if self.mode in MODES else MODES[0]
 
     def action_help(self) -> None:
@@ -1368,7 +1375,7 @@ class VernaApp(App):
         """Textual's Ctrl+Q: the same as Ctrl+D (cancel, deny, close)."""
         self.action_quit_app()
 
-    def action_quit_app(self) -> None:
+    def action_quit_app(self, return_code: int = 0) -> None:
         """Leave. A waiting approval is answered 'no' (menus: cancelled) and a running turn is
         cancelled; ``run_tui`` / ``verna_cli`` then close the Sessions and connections."""
         self._quitting = True  # Pickers waiting in command workers return None.
@@ -1378,4 +1385,9 @@ class VernaApp(App):
             reply(modal.default)
         if self.runner.busy:  # Cancelling talks to the host: never on the UI thread.
             threading.Thread(target=self.runner.cancel, name='verna-tui-cancel', daemon=True).start()
-        self.exit(return_code=0)
+        self.exit(return_code=return_code)
+
+    def action_restart(self) -> None:
+        """Leave with ``RESTART_EXIT_CODE``: ``verna_cli`` relaunches this process, so code edited
+        in Verna's own source is read again (native TUI changes need that)."""
+        self.action_quit_app(RESTART_EXIT_CODE)

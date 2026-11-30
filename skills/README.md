@@ -35,8 +35,8 @@ O cabeçalho é opcional e lê três chaves de uma linha cada, sem YAML:
 - `auto: true` faz a Verna ativar a skill sozinha quando uma frase corresponde, em
   qualquer canal (desktop, celular, Discord). Desligado por padrão.
 
- O catálogo mostra até 32 skills e relata arquivos inválidos.
-Cada arquivo aceita até 12.000 caracteres UTF-8. Até quatro skills, somando 32.000
+ O catálogo mostra até 128 skills e relata arquivos inválidos.
+Cada arquivo aceita até 24.000 caracteres UTF-8. Até quatro skills, somando 60.000
 caracteres de instruções, podem estar ativas ao mesmo tempo; ativar outra libera a
 usada há mais tempo (ler de novo uma skill ativa a marca como recente, então uma
 skill coordenadora como `threejs-game-director` não sai antes das especialistas). Arquivos novos/alterados são descobertos no próximo pedido ou chamada

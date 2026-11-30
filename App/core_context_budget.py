@@ -24,6 +24,12 @@ MAX_HISTORICO_TOKENS = 62816
 # re-trimming, and re-prefilling, on every tool call.
 PRUNE_HEADROOM = 0.25
 
+# Share of the model window at which live compaction fires: _model_payload trims
+# history once the projected prompt (history + handoff blocks + tool schemas +
+# template overhead) reaches this share, instead of waiting until the window is
+# full. The untaken share stays free for generation.
+COMPACT_TRIGGER = 0.8
+
 
 class ContextBudgetMixin:
     def _message_tokens(self, message):

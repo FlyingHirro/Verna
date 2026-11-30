@@ -32,19 +32,6 @@ class CoreQualityTests(unittest.TestCase):
         self.assertIn('was not found among', tool_result.text(result))
         dispatch.assert_not_called()
 
-    def test_manual_call_cannot_expand_restricted_agent_tools(self):
-        core = self.core()
-        core._restrito = True
-        core._nomes_de_tools = {'calculate'}
-        before = core._nomes_de_tools.copy()
-        result = core._extrair_tool_call_manual(
-            '{"name":"write_file","arguments":{"path":"result.txt","conteudo":"x"}}')
-        self.assertIsNone(result)
-        self.assertEqual(core._nomes_de_tools, before)
-        self.assertEqual(core._extrair_tool_call_manual(
-            '{"name":"calculate","arguments":{"expression":"1+1"}}'),
-            ('calculate', {'expression': '1+1'}))
-
     def test_manual_call_respects_integration_allowlist(self):
         core = VernaCore(None, persistir=False, tool_allowlist={'calculate'})
         self.assertIsNone(core._extrair_tool_call_manual(

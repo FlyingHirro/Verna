@@ -141,26 +141,20 @@ class RuntimeHarness:
             owner._turn_outcome = {}
             owner._completion_evidence = {}
             owner.historico[:] = [m for m in owner.historico if not m.get('_plan_context')]
-            if owner._agent_id == 'parent' and not owner._desktop_task_id:
+            if not owner._desktop_task_id:
                 owner._cancelar_autonomo.clear()
-            if owner._agent_id == 'parent':
-                if owner._agent_team is not None:
-                    owner._agent_team.cancel_children('parent')
-                owner._agent_team = None
-                owner._relatorio_pendente = None
-                owner._observed_files = {}
-                owner._verification = None
-                owner._failed_attempts = {}
-                owner._failed_mutations = {}
-                owner._restart_pending_mutations = set()
-            parent = getattr(owner, '_parent_execution', None) or execution.current()
+            owner._observed_files = {}
+            owner._verification = None
+            owner._failed_attempts = {}
+            owner._failed_mutations = {}
+            owner._restart_pending_mutations = set()
             control = execution.ExecutionControl(owner._cancelar_autonomo,
-                timeout=model_timeout('task'), parent=parent)
+                timeout=model_timeout('task'), parent=execution.current())
             owner._execution = control
             owner._stream_text = ''
             owner._interrupted_text = ''
             control.info = {'conversation_id': owner._action_conversation_id,
-                            'task_id': owner._desktop_task_id, 'agent_id': owner._agent_id}
+                            'task_id': owner._desktop_task_id, 'agent_id': 'parent'}
             with execution.scope(control):
                 result = method(owner, *args, **kwargs)
                 turn_returned = True
@@ -183,11 +177,7 @@ class RuntimeHarness:
                     if not turn_returned and not owner._turn_outcome:
                         owner._save_task_checkpoint('paused', snapshot=True)
             finally:
-                try:
-                    if owner._agent_team is not None:
-                        owner._agent_team.cancel_children(owner._agent_id)
-                finally:
-                    owner._turn_lock.release()
+                owner._turn_lock.release()
 
 
 def task_turn(method):

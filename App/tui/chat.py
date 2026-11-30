@@ -22,7 +22,8 @@ INCOMPLETE_TEXT = {
     'plan_pending': 'Finished with plan steps still pending.',
     '': 'Finished, but Verna marked the task incomplete.',
 }
-from App.tui.widgets import QUEUED_TEXT, PromptInput, StatusBar, Transcript, is_plan_tool, tool_key
+from App.tui.widgets import (QUEUED_TEXT, CommandHints, PromptInput, StatusBar, Transcript,
+                             is_plan_tool, tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
 
@@ -49,6 +50,7 @@ class ChatScreen(Screen):
         with Horizontal(id='chat-body'):
             with Vertical(id='chat-main'):
                 yield Transcript(id='transcript')
+                yield CommandHints(id='command-hints')
                 with Vertical(id='chat-input'):
                     yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
                                       highlight_cursor_line=False, soft_wrap=True)
@@ -193,7 +195,8 @@ class ChatScreen(Screen):
 
     def action_interrupt(self) -> None:
         """Esc while busy: cancel the turn (again: stop waiting for it). Off the UI thread,
-        since cancelling talks to the host."""
+        since cancelling talks to the host. Esc also closes the command autofill."""
+        self.query_one(CommandHints).hide()
         runner = self.app.runner
         if not runner.busy:
             return

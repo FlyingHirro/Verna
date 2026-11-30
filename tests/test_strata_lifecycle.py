@@ -271,6 +271,39 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(info['context'], 65536)
         self.assertEqual(info['model'], 'qwen-flash')
 
+    def test_each_preset_keeps_its_own_remembered_runtime(self):
+        from tools.strata_backend import factory
+        levels = {'thinking_values': [False, 'low', 'medium', 'xhigh'], 'thinking_default': 'medium',
+                  'server_alias': 'gyro'}
+        factory._remember_runtime(lifecycle.Lifecycle(config_reader=config('Gyro 75K')), {**levels, 'context': 76800})
+        factory._remember_runtime(lifecycle.Lifecycle(config_reader=config('Gyro 128K')), {**levels, 'context': 131072})
+        factory._remembered.clear()  # read back from disk, as a new session would
+        for preset, context in (('Gyro 75K', 76800), ('Gyro 128K', 131072)):
+            with patch.object(factory, '_lifecycle', lifecycle.Lifecycle(config_reader=config(preset))):
+                info = factory.metadata()
+            self.assertEqual(info['context'], context)
+            self.assertEqual(info['thinking_values'], [False, 'low', 'medium', 'xhigh'])
+
+    def test_unseen_preset_borrows_thinking_levels_but_not_context(self):
+        from tools.strata_backend import factory
+        factory._remember_runtime(lifecycle.Lifecycle(config_reader=config('Gyro 75K')),
+                                  {'thinking_values': [False, 'low', 'medium', 'xhigh'],
+                                   'thinking_default': 'medium', 'server_alias': 'gyro', 'context': 76800})
+        with patch.object(factory, '_lifecycle', lifecycle.Lifecycle(config_reader=config('Gyro 128K'))):
+            info = factory.metadata()
+        self.assertEqual(info['thinking_values'], [False, 'low', 'medium', 'xhigh'])
+        self.assertEqual(info['thinking_default'], 'medium')
+        self.assertEqual(info['context'], 32768)
+        self.assertEqual(info['model'], '')
+
+    def test_single_entry_file_from_older_versions_is_still_read(self):
+        from tools.strata_backend import factory
+        factory._remembered_path().write_text(json.dumps(
+            {'context': 76800, 'thinking_values': [False, 'medium'], 'thinking_default': 'medium',
+             'server_alias': 'gyro', 'preset': 'Gyro 75K'}), encoding='utf-8')
+        with patch.object(factory, '_lifecycle', lifecycle.Lifecycle(config_reader=config('Gyro 75K'))):
+            self.assertEqual(factory.metadata()['context'], 76800)
+
     def test_metadata_uses_the_saved_output_budget(self):
         from tools.strata_backend import factory
         from tools.llamacpp_backend import factory as llama

@@ -94,16 +94,6 @@ class CliSessionsTests(unittest.TestCase):
         core._project_folder = str(self.root / 'p')
         self.assertEqual(core._project_arguments('run_command', {'command': 'dir'})['cwd'], str(self.root / 'p'))
 
-    def test_agent_child_inherits_session_folder(self):
-        import json
-        from App.agent_team import AgentTeam
-        core = VernaCore(None, persistir=False, tool_allowlist={'load_tools', 'file_ops', 'agent_team'})
-        core._session_folder = str(self.root)
-        team = AgentTeam()
-        with patch('App.agent_team.threading.Thread'):
-            ids = json.loads(team.handle(core, {'action': 'spawn', 'tasks': ['look']}))['agents']
-        self.assertEqual(team.agents[ids[0]]['core']._session_folder, str(self.root))
-
     def test_trusted_folder_rejects_home_ancestors_and_system_folders(self):
         home = Path.home()
         self.assertIsNone(cli_sessions.trusted_folder(str(home.parent)))  # e.g. C:\Users
@@ -122,44 +112,6 @@ class CliSessionsTests(unittest.TestCase):
         core._session_folder = str(self.root / 'session')
         core._project_folder = str(self.root / 'project')
         return core
-
-    def test_delegated_subagents_inherit_session_and_project_folders(self):
-        from App import subagentes
-        seen = []
-
-        def capture(agent, instrucao):
-            seen.append((type(agent).__name__, agent._session_folder, agent._project_folder))
-            return 'ok'
-
-        core = self._caller()
-        with patch.object(subagentes.SubAgente, 'executar', capture), \
-                patch.object(subagentes.PesquisaProfunda, 'executar', capture):
-            core._delegar({'tipo': 'leitura', 'instrucao': 'read the notes'})
-            core._delegar({'tipo': 'pesquisa', 'instrucao': 'how disks work', 'profundidade': 'profunda',
-                           'salvar_em': str(self.root / 'r.md')})
-        expected = (str(self.root / 'session'), str(self.root / 'project'))
-        self.assertEqual(seen, [('SubAgente',) + expected, ('PesquisaProfunda',) + expected])
-
-    def test_deep_research_sections_and_report_writer_inherit_folders(self):
-        from App import subagentes
-        seen = []
-        orq = subagentes.PesquisaProfunda(salvar_em=str(self.root / 'report.md'))
-        orq._session_folder, orq._project_folder = str(self.root / 'session'), str(self.root / 'project')
-
-        def section(agent, instrucao):
-            seen.append(('section', agent._session_folder, agent._project_folder))
-            return 'Section text. https://example.com/a'
-
-        def write(writer, name, args, run):
-            seen.append(('writer', writer._session_folder, writer._project_folder))
-            return 'Arquivo salvo em report.md'
-
-        with patch.object(orq, '_planejar', return_value=[{'titulo': 'A', 'busca': 'a'}]), \
-                patch.object(subagentes.SubAgente, 'executar', section), \
-                patch.object(VernaCore, '_run_recorded_tool', write):
-            orq.executar('how disks work')
-        expected = (str(self.root / 'session'), str(self.root / 'project'))
-        self.assertEqual(seen, [('section',) + expected, ('writer',) + expected])
 
     def test_confirmation_gate_uses_session_folder(self):
         from tools.registry import requer_confirmacao

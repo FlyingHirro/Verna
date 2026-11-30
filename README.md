@@ -4,7 +4,7 @@ Verna is a personal AI assistant for Windows that runs entirely on the local PC.
 It chats, remembers, and does real work on the computer: files, commands, a
 headless browser, other desktop apps, routines and integrations. Approvals,
 undo and approval-only learning keep the user in control. There is no cloud
-inference account: chat, vision, agents and memory embeddings run on local GGUF
+inference account: chat, vision and memory embeddings run on local GGUF
 models through **llama.cpp**, or on **Strata** presets.
 
 Verna is built for one person (Hiro) on his own machine. The desktop UI and the
@@ -42,7 +42,6 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 | Learning | Lessons suggested after corrections and in periodic reviews (facts, preferences or new skills). Nothing applies until approved in the **Aprendizado** panel |
 | Skills | Markdown procedures in `skills/`, activated with `@name`, `/skill name`, by suggestion, or by the model |
 | Scheduling | Reminders (Windows notifications), routines (once / interval / weekly) and event routines (folder, Gmail, local webhook, system events). These run while the app is open or minimized |
-| Agents | `agent_team` runs parallel sub-agents with the parent's context. `delegar_tarefa` runs specialised research, read or write agents |
 | Voice | Dictation with local faster-whisper. Opt-in hands-free mode ("Verna" wake word or Ctrl+Alt+V) with Piper neural speech |
 | Remote | Verna Remote on Android, and the Discord bot |
 
@@ -142,7 +141,7 @@ All are optional. Each is read when the process starts unless noted.
 | `VERNA_TASK_TIMEOUT` (3600), `VERNA_CHAT_TIMEOUT` (3600), `VERNA_AUTONOMOUS_TIMEOUT` (12000), `VERNA_TOOL_CREATION_TIMEOUT` (1800) | Deadlines in seconds. The task limit caps the others. An environment value wins over **Configurações → Prazos** and locks that field. Read on every use |
 | `VERNA_TIMEZONE` | Time zone for reminders and routines (the default is in `tools/reminders.py`) |
 | `VERNA_WEBHOOK_PORT` | Port of the local webhook trigger server (default 8766) |
-| `VERNA_INFERENCE_CONCURRENCY` | Inference queue concurrency |
+| `VERNA_INFERENCE_CONCURRENCY` (1) | Concurrent inference requests admitted by Verna. The backend must also support concurrent generation |
 | `VERNA_FFMPEG`, `VERNA_BROWSER_EXE` | FFmpeg executable for video analysis. Edge/Chrome for `desktop_open` |
 | `VERNA_PYTHON` | Python used by `bin\verna.cmd` instead of `.venv` |
 | `VERNA_DISCORD_ENABLED`, `DISCORD_BOT_TOKEN`, `DISCORD_ALLOWED_TOOLS` | Discord bot (see [Discord](#discord)) |
@@ -299,7 +298,7 @@ turn in the same conversation.
 | `/status`, `/context`, `/history` | Engine/host/backend/model/queue/folder/project; context usage; reprint the conversation |
 | `/backend [llamacpp\|strata]` | Switch the inference backend (picks a Strata preset) |
 | `/changes`, `/undo` | Files changed in this conversation with diffs; restore them |
-| `/theme [dark\|light\|contrast]`, `/copy`, `/export`, `/files`, `/side`, `/keys` | TUI helpers |
+| `/theme [dark\|light\|contrast]`, `/copy`, `/export`, `/files`, `/side`, `/keys`, `/restart` | TUI helpers; `/restart` relaunches Verna so its own code changes take effect |
 | `/exit` (`/quit`) | Leave |
 
 ### Keys
@@ -311,7 +310,7 @@ turn in the same conversation.
 | Esc | Interrupt the turn (press twice to stop waiting). In a dialog: deny or cancel |
 | Ctrl+C | Interrupt while busy, clear the box, or quit when pressed twice on an empty box |
 | Ctrl+D (Ctrl+Q) | Quit. A pending approval is answered no and a running turn is cancelled |
-| Tab | Cycle mode Chat / Auto / Plan |
+| Tab | Complete the highlighted slash command while typing; on an empty box, cycle mode Chat / Auto / Plan |
 | Ctrl+P | Command palette |
 | Ctrl+B | Side panel |
 | Ctrl+T | Show / hide thinking |
@@ -435,7 +434,6 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
 | Inference | `tools/inference_backend.py`, `tools/llamacpp_backend/`, `tools/strata_backend/`, `model_config.py`, `inference_queue.py`, `inference_telemetry.py`, `inference_metrics.py`, `backend_updates.py` |
 | Browser and vision | `tools/browser*.py`, `vision_support.py`, `analyze_image.py`, `analyze_video.py` |
 | Memory and history | `tools/memory.py`, `conversation_store.py`, `conversation_history.py` |
-| Agents | `App/agent_team.py`, `App/subagentes.py`, `tools/delegar_tarefa.py` |
 | Skills and generated tools | `tools/skills.py`, `skills/`, `tools/generated_tool_support.py`, `tools/generated/` |
 | Learning | `App/learning.py` |
 | Scheduling | `tools/reminders.py`, `App/reminder_service.py`, `tools/routines.py`, `App/event_triggers.py` |
@@ -582,8 +580,8 @@ checker (15 s limit) reports `unavailable` / `timeout` and never fails the edit.
   - `when:` takes up to 24 comma-separated phrases. Typing a matching message
     shows a "Sugestão" chip.
   - `auto: true` activates the skill on a match in any channel.
-- Limits: the catalog shows 32 skills, each file holds up to 12000 characters,
-  and at most 4 skills (32000 characters total) are active at once. Activating
+- Limits: the catalog shows 128 skills, each file holds up to 24000 characters,
+  and at most 4 skills (60000 characters total) are active at once. Activating
   another releases the least recently used.
 - Activate with `@name` (`@skill:name` when a tool has the same name),
   `/skill name task`, or by the model with `skills(action='read')`. Release with
@@ -599,7 +597,7 @@ checker (15 s limit) reports `unavailable` / `timeout` and never fails the edit.
     before changing its source or setting up integrations.
   - `create-tool`: the only supported way to create or edit tools in
     `tools/generated/`.
-  - `create-skill`, `plan`, `review-code`, `empirical-debugging`,
+  - `writing-skills`, `writing-plans`, `review-code`, `systematic-debugging`,
     `research-planner`, and a `threejs-*` game suite.
 
 ### Learning with approval

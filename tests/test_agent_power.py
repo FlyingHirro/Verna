@@ -8,7 +8,6 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from App.agent_team import AgentTeam
 from App.verna_core import VernaCore
 from tools import action_log, execution_control as execution, tool_result, process_session, operation_guard
 from tools.registry import dispatch
@@ -136,17 +135,6 @@ class AgentPowerTests(unittest.TestCase):
             result = dispatch('file_ops', {'action': 'edit', 'path': 'unopened', 'edits': [{'find': 'x', 'replacement': 3}]})
             registry['file_ops'].assert_not_called()
         self.assertFalse(tool_result.normalize(result)['ok'])
-
-    def test_agents_inherit_loaded_tools_and_integration_restrictions(self):
-        self.core._tool_allowlist = frozenset({'load_tools', 'file_ops', 'agent_team'})
-        self.core._loaded_tools = {'file_ops'}
-        team = AgentTeam()
-        with patch('App.agent_team.threading.Thread'):
-            ids = json.loads(team.handle(self.core, {'action': 'spawn', 'tasks': ['Inspect one file']}))['agents']
-        child = team.agents[ids[0]]['core']
-        self.assertEqual(child._tool_allowlist, self.core._tool_allowlist)
-        self.assertEqual(child._loaded_tools, {'file_ops'})
-        self.assertEqual(tool_result.normalize(child._executar_uma_chamada('run_command', {'command': 'x'}))['status'], 'blocked')
 
     def test_project_shell_defaults_do_not_change_global_cwd(self):
         import os

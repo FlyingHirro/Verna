@@ -16,11 +16,11 @@ class TaskStateMixin:
     def _begin_task_turn(self, text, resume_id=None, *, desktop_resume=False):
         from App.task_checkpoint import TaskCheckpoint, CheckpointError, project_key, is_resume_request, new_state, bound_request
         self._current_turn_text = text
-        scope = (self.conversation_id, project_key(self._project_folder), self._agent_id, self.persistir)
+        scope = (self.conversation_id, project_key(self._project_folder), 'parent', self.persistir)
         store = self._checkpoint_store
         if store is None or getattr(self, '_checkpoint_scope', None) != scope:
             store = self._checkpoint_store = TaskCheckpoint(self.conversation_id, self._project_folder,
-                                                           self._agent_id, persist=self.persistir)
+                                                           'parent', persist=self.persistir)
             self._checkpoint_scope = scope
         try:
             saved = store.load(resume_id, resumable=resume_id is None)
@@ -45,7 +45,7 @@ class TaskStateMixin:
             assert saved is not None  # resume implies a resumable saved checkpoint
             self._task_state = saved
             source_id = saved['task_id']
-            if self._agent_id == 'parent' and self._desktop_task_id and self._desktop_task_id != source_id:
+            if self._desktop_task_id and self._desktop_task_id != source_id:
                 self._checkpoint_source = (source_id, saved['revision'])
                 saved['task_id'] = self._desktop_task_id
                 destination = store.load(self._desktop_task_id)
@@ -59,7 +59,11 @@ class TaskStateMixin:
             self._restart_pending_mutations = set(self._failed_mutations)
             self._failed_attempts = copy.deepcopy(saved['failed_attempts'])
             self._task_actions = collections.deque(saved['actions'], maxlen=40)
-            available = self._nomes_de_tools if self._tool_allowlist is None else self._tool_allowlist
+            if self._tool_allowlist is None:
+                from tools.registry import TOOLS
+                available = {t['function']['name'] for t in TOOLS}
+            else:
+                available = self._tool_allowlist
             self._loaded_tools.update(set(saved['loaded_tools']) & set(available))
             evidence = saved.get('verification')
             if evidence:
@@ -86,7 +90,7 @@ class TaskStateMixin:
                         lambda check=check: self._executar_uma_chamada('verify_artifact', check))
         else:
             self._task_actions.clear()
-            task_id = self._desktop_task_id if self._agent_id == 'parent' else None
+            task_id = self._desktop_task_id
             self._task_state = new_state(bound_request(text, 16000) or '[Empty request]', task_id=task_id)
             if task_id:
                 self._checkpoint_dirty = True

@@ -171,6 +171,34 @@ class ContextContinuityTests(unittest.TestCase):
                 else:
                     self.assertFalse(any(message['role'] == 'assistant' for message in payload['messages']))
 
+    def test_compaction_fires_at_80_percent_of_the_window(self):
+        from App.core_context_budget import COMPACT_TRIGGER
+        context = 32768
+        trigger = int(context * COMPACT_TRIGGER)
+        for repeats, compacted in ((7600, True), (2000, False)):
+            with self.subTest(repeats=repeats):
+                core = VernaCore(None, persistir=False)
+                core.historico = [{'role': 'system', 'content': 'Minimal test prompt.'},
+                                  {'role': 'assistant', 'content': 'Older content ' * repeats}]
+                core._mensagem_tarefa = {'role': 'user', 'content': 'Current request'}
+                core.historico.append(core._mensagem_tarefa)
+                before = list(core.historico)
+                with patch.object(core, '_opcoes_thinking', return_value=(False, context)), \
+                     patch.object(core, '_generation_options', return_value={'num_predict': 4096}), \
+                     patch.object(core, '_summarize_context', return_value='summary'):
+                    payload = core._model_payload(4096)
+                margin = core._template_margin(context)
+                used = core._prompt_tokens(payload['messages'], payload['tools']) + margin
+                self.assertLessEqual(used, trigger)
+                before_used = core._prompt_tokens(before, payload['tools']) + margin
+                kept = any(m['role'] == 'assistant' for m in payload['messages'])
+                if compacted:
+                    self.assertGreater(before_used, trigger)
+                    self.assertFalse(kept)
+                else:
+                    self.assertLess(before_used, trigger)
+                    self.assertTrue(kept)
+
     def test_too_small_window_preserves_current_request_and_stops_before_stream(self):
         core = VernaCore(None, persistir=False)
         core._mensagem_tarefa = {'role': 'user', 'content': 'Current request'}

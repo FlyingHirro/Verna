@@ -58,10 +58,8 @@ class ResponseParsingMixin:
         return self._normalizar_url(url) in self._urls_vistas
 
     def _extrair_tool_call_manual(self, texto, autonomo=False):
-        # Parsing must not overwrite a restricted agent's execution policy.
-        nomes = (set(self._nomes_de_tools) if self._restrito
-                 else {t['function']['name'] for t in TOOLS})
-        if autonomo and not self._restrito:
+        nomes = {t['function']['name'] for t in TOOLS}
+        if autonomo:
             nomes.add('concluir_tarefa_autonoma')
         if self._tool_allowlist is not None:
             nomes.intersection_update(self._tool_allowlist)

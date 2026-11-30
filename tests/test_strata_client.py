@@ -114,6 +114,16 @@ class TemplateThinkingTests(unittest.TestCase):
         self.assertEqual(model_library.thinking_from_template(effort)['thinking_values'], [False, 'low', 'medium', 'high'])
         self.assertEqual(model_library.thinking_from_template(effort)['thinking_default'], 'medium')
 
+    def test_effort_alias_the_template_maps_is_offered(self):
+        # Gyro-S (Qwen) declares xhigh/medium/low but maps 'high' onto 'xhigh'.
+        effort = ("{%- set resolved_reasoning_effort = reasoning_effort|default('xhigh') %}"
+                  "{%- if resolved_reasoning_effort == 'high' %}"
+                  "    {%- set resolved_reasoning_effort = 'xhigh' %}{%- endif %}"
+                  "{%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}{%- endif %}"
+                  "{{ enable_thinking }}")
+        self.assertEqual(model_library.thinking_from_template(effort)['thinking_values'],
+                         [False, 'low', 'medium', 'high', 'xhigh'])
+
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 
 isolate_module(globals())

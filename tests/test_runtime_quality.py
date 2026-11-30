@@ -15,8 +15,6 @@ from unittest.mock import patch, Mock
 import httpx
 from tools.llamacpp_backend.provider_client import ResponseView as ChatResponse
 from App.verna_core import VernaCore, MODELO
-from App.agent_team import AgentTeam
-from App.subagentes import SubAgente, _save_report
 from tools import (conversation_store as chats, workspace_store, action_log, tool_result,
                    operation_guard as guards, execution_control as execution, registry,
                    inference_support, inference_telemetry, tool_protocol)
@@ -382,20 +380,6 @@ class PermissionAndConflictTests(Isolated):
                 with guards.guard('file_ops', {'action': 'read', 'path': str(self.root / 'x')}, {}):
                     pass
 
-    def test_research_save_uses_concrete_report_and_common_audit(self):
-        path = self.root / 'report.md'
-        confirm = Mock(return_value=True)
-        owner = SubAgente('pesquisa', confirm=confirm)
-        owner.sobrescrever = False
-        report = 'actual report content'
-        # File policy normally allows the user home; use the isolated test root.
-        with patch('tools.write_file.RAIZ_PADRAO', str(self.root)):
-            answer = _save_report(owner, str(path), report)
-        self.assertIn('Arquivo salvo em', answer)
-        self.assertEqual(path.read_text(encoding='utf-8'), report)
-        self.assertEqual(confirm.call_args.args[1]['conteudo'], report)
-        self.assertEqual(action_log.list_actions()[0]['status'], 'returned')
-
     def test_reminder_list_is_read_only(self):
         self.assertFalse(registry.requer_confirmacao('reminders', {'acao': 'listar'}))
         self.assertTrue(registry.requer_confirmacao('reminders', {'acao': 'remover', 'id': 1}))
@@ -435,58 +419,13 @@ class CancellationTests(Isolated):
         self.assertIn('gpu_stats', value['error']['message'])
         launch.assert_not_called()
 
-    def test_completion_waits_for_agents_even_after_cancellation_requested(self):
+    def test_next_request_drops_previous_verification(self):
         core = VernaCore(None, persistir=False)
-        team = AgentTeam()
-        child = VernaCore(None, persistir=False)
-        team.agents['a'] = {'id': 'a', 'parent': 'parent', 'core': child, 'done': threading.Event()}
-        core._agent_team = team
-        self.assertIn('a', core._active_agents_error())
-        team.cancel_children('parent')
-        self.assertTrue(child._cancelar_autonomo.is_set())
-        self.assertIsNotNone(core._active_agents_error())
-        team.agents['a']['done'].set()
-        self.assertIsNone(core._active_agents_error())
-
-    def test_autonomous_completion_rechecks_active_workers(self):
-        core = VernaCore(None, persistir=False)
-        finish = {'message': {'role': 'assistant', 'content': '', 'tool_calls': [
-            {'function': {'name': 'concluir_tarefa_autonoma', 'arguments': {'resumo': 'done'}}}]}}
-        with patch.object(core, '_active_agents_error', side_effect=['Agent still active', None]), \
-             patch.object(core, '_consultar_com_recuperacao', return_value=finish) as request:
-            self.assertEqual(core.enviar_mensagem_autonoma('read only task'), 'done')
-        self.assertEqual(request.call_count, 2)
-        self.assertTrue(any('Agent still active' in m.get('content', '') for m in core.historico))
-
-    def test_chat_delivers_response_without_rechecking_active_workers(self):
-        core = VernaCore(None, persistir=False)
-        with patch.object(core, '_active_agents_error', return_value='Agent still active') as agents, \
-             patch.object(core, '_consultar_com_recuperacao', return_value={'message': {'role': 'assistant', 'content': 'done'}}) as request:
-            self.assertEqual(core.enviar_mensagem('read only task'), 'done')
-        request.assert_called_once()
-        agents.assert_called_once()
-        self.assertTrue(core._turn_outcome['response_delivered'])
-        self.assertEqual(core._turn_outcome['verification'], 'unverified')
-
-    def test_next_request_drops_previous_agents_reports_and_verification(self):
-        core = VernaCore(None, persistir=False)
-        team = AgentTeam()
-        team.mailboxes['parent'].append({'message':'STALE AGENT RESULT'})
-        core._agent_team, core._relatorio_pendente = team, 'STALE REPORT'
         core._verification = Mock()
         with patch.object(core, '_consultar_com_recuperacao', return_value={'message':{'role':'assistant','content':'READY'}}):
             self.assertEqual(core.enviar_mensagem('new task'), 'READY')
-        self.assertIsNone(core._agent_team)
-        self.assertIsNone(core._relatorio_pendente)
         self.assertIsNone(core._verification)
         self.assertNotIn('STALE', json.dumps(core.historico))
-
-    def test_subagent_deadline_is_reported_as_incomplete(self):
-        sub = SubAgente('leitura')
-        with patch('App.subagentes.inference_client', side_effect=execution.OperationStopped('timeout')):
-            result = sub.executar('read task')
-        self.assertTrue(result.startswith('[INCOMPLETE'))
-        self.assertEqual(sub._stop_status, 'timeout')
 
     def test_command_runner_respects_shared_cancellation(self):
         from tools import run_command
@@ -556,19 +495,6 @@ class CancellationTests(Isolated):
         self.assertEqual(core._stop_status, 'timeout')
         request.assert_called_once()
         self.assertTrue(core._execution.closed.is_set())
-
-    def test_team_cancellation_is_limited_to_descendants(self):
-        team = AgentTeam()
-        for key, parent in [('a', 'parent'), ('b', 'parent'), ('c', 'a')]:
-            child = VernaCore(None, persistir=False)
-            child._agent_id, child._agent_team = key, team
-            team.agents[key] = {'id': key, 'parent': parent, 'core': child, 'done': threading.Event()}
-        team.cancel_children('a')
-        self.assertTrue(team.agents['c']['core']._cancelar_autonomo.is_set())
-        self.assertFalse(team.agents['b']['core']._cancelar_autonomo.is_set())
-        team.cancel_children('parent')
-        self.assertTrue(all(a['core']._cancelar_autonomo.is_set() for a in team.agents.values()))
-
 
 class HistoryTests(Isolated):
     def test_relevance_accents_titles_and_recency(self):

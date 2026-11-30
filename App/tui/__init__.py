@@ -3,6 +3,8 @@ import sys
 
 import textual  # noqa: F401  Missing dependency fails here, so verna_cli can say to install requirements.
 
+RESTART_EXIT_CODE = 82  # /restart: this process leaves with it, and verna_cli relaunches itself.
+
 
 def run_tui(session, options, *, stdout=None, connect=None, session_factory=None) -> int:
     """Run the full-screen app on ``session`` until the user leaves; returns the exit code.

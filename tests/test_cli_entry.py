@@ -857,6 +857,26 @@ class MainTests(unittest.TestCase):
                                  ("tui", str(self.folder), "hello", connect)])
         self.assertTrue(client.closed)  # The session and connection are closed after the TUI exits.
 
+    def test_restart_exit_code_relaunches_the_process(self):
+        import App.tui
+        import subprocess
+        from App import verna_cli
+        launched = []
+
+        def fake_tui(session, options, **kw):
+            return App.tui.RESTART_EXIT_CODE
+
+        def fake_popen(command, *a, **kw):
+            launched.append(command)
+
+        with patch.object(App.tui, "run_tui", fake_tui), patch.object(subprocess, "Popen", fake_popen):
+            code, out, err = self.call_main(["fix the failing tests"], lambda folder: FakeConnection(FakeClient()))
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("Restarting", err)
+        self.assertEqual(launched[0][0], sys.executable)
+        self.assertEqual(launched[0][1], str(Path(verna_cli.__file__).resolve()))
+        self.assertEqual(launched[0][2:], ["fix the failing tests"])  # Same arguments, quoted by Popen.
+
     def test_interactive_without_textual_says_to_install_requirements(self):
         blocked = {name: None for name in list(sys.modules) if name == "textual" or name.startswith("textual.")}
         blocked["textual"] = None  # A None entry makes "import textual" raise ModuleNotFoundError.

@@ -10,7 +10,7 @@ from textual.widgets import Static
 
 from App.cli import commands
 from App.tui import logo
-from App.tui.widgets import PALETTE, PromptInput, palette
+from App.tui.widgets import PALETTE, CommandHints, PromptInput, palette
 
 PLACEHOLDER = 'Ask anything… "Fix the failing tests"'
 HINTS = (('tab', ' modes'), ('   ', ''), ('ctrl+p', ' commands'))
@@ -18,9 +18,10 @@ TIP_SECONDS = 15
 TIPS = (
     'Type @ to attach a file',
     'Start a line with ! to run a shell command in this folder',
-    'Press Tab to switch between Chat, Auto and Plan modes',
+    'Press Tab to switch between Chat, Auto and Plan modes when the box is empty',
     'Plan mode lets Verna read and propose without changing anything',
     'Press ctrl+p to open the command palette',
+    'Type / to list the commands; ↑↓ choose, Tab or Enter completes it',
     'Type /model to switch models and /effort to change thinking effort',
     'Press Esc to interrupt Verna while it works; press it again to give up',
     'Run verna -c to continue the latest conversation in this folder',
@@ -100,6 +101,7 @@ class HomeScreen(Screen):
     def compose(self) -> ComposeResult:
         with Vertical(id='home'):
             yield Logo(id='logo')
+            yield CommandHints(id='command-hints')
             with Vertical(id='input-panel'):
                 yield PromptInput((self.app.options.prompt if self._prompt is None else self._prompt) or '', id='prompt', placeholder=PLACEHOLDER,
                                compact=True, highlight_cursor_line=False, soft_wrap=True)

@@ -192,7 +192,7 @@ def track(name, args, cache):
             report = tool_result.normalize(result)
             data = report['data']
             if isinstance(data, str) and data == result:
-                # Legacy text results stay byte-identical at the start (subagents match on them).
+                # Legacy text results stay byte-identical at the start.
                 return result + '\n[diagnostics] ' + json.dumps(diagnostics, ensure_ascii=False)
             report['data'] = ({**data, 'diagnostics': diagnostics} if isinstance(data, dict)
                               else {'output': data, 'diagnostics': diagnostics})

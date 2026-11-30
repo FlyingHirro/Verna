@@ -24,7 +24,7 @@ KEYS = (
     ('Esc', 'interrupt the running turn (twice: stop waiting)'),
     ('Ctrl+C', 'interrupt while busy; twice on an empty box: quit'),
     ('Ctrl+D', 'quit'),
-    ('Tab', 'cycle mode: chat, auto, plan'),
+    ('Tab', 'complete the highlighted command; on an empty box, cycle mode'),
     ('Ctrl+P', 'command palette'),
     ('Ctrl+B', 'side panel'),
     ('Ctrl+T', 'show / hide thinking'),

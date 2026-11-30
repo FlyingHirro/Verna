@@ -113,14 +113,31 @@ def _install_path():
     return 0
 
 
+def _restart(lines) -> int:
+    """Relaunch this process: the TUI's ``/restart`` leaves with ``App.tui.RESTART_EXIT_CODE`` once
+    the Session and connection are closed, so the fresh process reads Verna's code from disk again.
+    The new process keeps this terminal; we return only when the launch fails."""
+    from App.tui import RESTART_EXIT_CODE
+    _notice('Restarting Verna…')
+    try:
+        import subprocess
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *lines])
+    except OSError as exc:
+        _error(f'could not restart ({exc}). Close this terminal and run verna again.')
+        return RESTART_EXIT_CODE
+    return 0
+
+
 def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
     """Run the CLI. With the real ``connect`` (None) this process may become the engine
     owner, so ``sys.stdout`` goes to ``engine_log`` (default: a log file) for the engine's
-    prints while print mode and the full-screen app write to the real stdout."""
+    prints while print mode and the full-screen app write to the real stdout. A ``/restart``
+    exit relaunches this process with the same arguments."""
     _force_utf8()
     from App.cli import args
+    lines = sys.argv[1:] if argv is None else list(argv)
     try:
-        options = args.parse(sys.argv[1:] if argv is None else argv)
+        options = args.parse(lines)
     except SystemExit as exc:  # --help (0) or a usage error (2); argparse already printed.
         return exc.code if isinstance(exc.code, int) else 2
     if options.version:
@@ -142,12 +159,17 @@ def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
     if engine_log is not None:
         sys.stdout = engine_log
     try:
-        return _run(options, out, connect, folder)
+        code = _run(options, out, connect, folder)
     finally:
         if engine_log is not None:
             sys.stdout = out
             if isinstance(engine_log, _EngineLog):
                 engine_log.close()
+    try:
+        from App.tui import RESTART_EXIT_CODE
+    except ModuleNotFoundError:  # No TUI here, so nothing asked to be restarted.
+        return code
+    return _restart(lines) if code == RESTART_EXIT_CODE else code
 
 
 def _run(options, out, connect, folder) -> int:

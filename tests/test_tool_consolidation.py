@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from App.subagentes import SubAgente
 from App.verna_core import VernaCore
 from tools import registry, file_ops, tool_result
 
@@ -31,27 +30,6 @@ class ToolConsolidationTests(unittest.TestCase):
             match = json.loads(file_ops.run({'action':'grep','path':str(root),'regex':'área','literal':True}))['entries'][0]
             page = json.loads(file_ops.run({'action':'read','path':match['path'],'start_line':match['line'],'max_chars':9}))
             self.assertEqual(page['text'], 'área alvo')
-
-    def test_specialized_reader_can_read_but_cannot_write_through_file_ops(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'note.txt'; path.write_text('actual content',encoding='utf-8')
-            agent = SubAgente('leitura', confirm=lambda *_: self.fail('reader asked to write'))
-            schema = next(s['function']['parameters'] for s in agent._tools_envio if s['function']['name']=='file_ops')
-            self.assertNotIn('write', schema['properties']['action']['enum'])
-            blocked = agent._executar_uma_chamada('file_ops', {'action':'write','path':str(path),'text':'overwritten'})
-            self.assertEqual(tool_result.normalize(blocked)['status'], 'blocked')
-            self.assertEqual(path.read_text(), 'actual content')
-            listed = file_ops.run({'action':'list','path':folder})
-            agent._ao_resultado('file_ops', listed)
-            self.assertEqual(agent._leituras_ok, 0)
-            read = agent._executar_uma_chamada('file_ops', {'action':'read','path':str(path)})
-            agent._ao_resultado('file_ops', read)
-            self.assertEqual(agent._leituras_ok, 1)
-            agent._ao_resultado('file_ops', file_ops.run({'action':'grep','path':str(path),'regex':'actual'}))
-            self.assertEqual(agent._leituras_ok, 2)
-            table = Path(folder)/'values.csv'; table.write_text('value\n2\n', encoding='utf-8')
-            agent._ao_resultado('file_ops', file_ops.run({'action':'csv','path':str(table)}))
-            self.assertEqual(agent._leituras_ok, 3)
 
     def test_text_attachment_uses_the_retained_tool_and_correct_action(self):
         with tempfile.TemporaryDirectory() as folder:

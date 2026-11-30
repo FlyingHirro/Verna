@@ -75,6 +75,10 @@ def thinking_from_template(template):
         if match:
             try:
                 declared=ast.literal_eval(match.group(1))
+                declared=set(declared)
+                # Aliases the template remaps onto a declared level (Gyro-S: 'high' -> 'xhigh').
+                for alias,target in re.findall(r"reasoning_effort\s*==\s*['\"](\w+)['\"]\s*-?%\}\s*\{%-?\s*set\s+(?:resolved_)?reasoning_effort\s*=\s*['\"](\w+)['\"]",template):
+                    if target in declared:declared.add(alias)
                 levels=[level for level in ('low','medium','high','xhigh','max') if level in declared]
             except (ValueError,SyntaxError,TypeError):pass
         if levels:thinking=([False] if toggle else [])+levels

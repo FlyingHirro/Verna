@@ -6,6 +6,7 @@ theme switch recolours what is already on screen. Each has ``plain`` (its text) 
 import time
 
 from rich.console import Group
+from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 from textual import events
@@ -33,6 +34,8 @@ _THEME_FALLBACKS = {
     'warning': '#e0af68',
     'error': '#f7768e',
     'foreground': '#e4e7ee',
+    'background': '#0e1016',
+    'panel': '#1a1e29',
 }
 SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 SPIN_SECONDS = 0.08
@@ -102,8 +105,184 @@ def tool_block(args, detail):
     return None
 
 
+COMMAND_ARGS = {'model': '[name|unload]', 'effort': '[level]', 'permissions': '[level]',
+                'resume': '[id]', 'rename': '<title>', 'auto': '<task>', 'skill': '<name>'}
+COMMAND_EXTRA_HELP = {'skills': 'List skills, or turn one on or off',
+                      'skill': 'Activate or release a skill'}
+
+
+def command_entries() -> list[tuple[str, str, str]]:
+    """(name, argument hint, description) for every slash command the prompt accepts.
+
+    The command tables are imported lazily: ``App.tui.palette`` and ``App.tui.app`` import
+    this module.
+    """
+    from App.cli import commands
+    from App.tui.app import TUI_COMMAND_HELP
+    from App.tui.palette import DESCRIPTIONS
+    by_name = {}
+    for name in set(commands.COMMANDS) | set(commands.PASSTHROUGH):
+        by_name[name] = (COMMAND_ARGS.get(name, ''),
+                         DESCRIPTIONS.get(name) or COMMAND_EXTRA_HELP.get(name, ''))
+    for name, args, what in TUI_COMMAND_HELP:  # The app's own commands win.
+        by_name[name] = (args, what.split(' (')[0])
+    return [(name, args, what) for name, (args, what) in sorted(by_name.items())]
+
+
+class CommandHints(Widget):
+    """Slash-command autofill: the commands matching the typed token, above the prompt.
+
+    Shown while a slash token is still being typed and hidden once it is a whole command (nothing
+    left to complete, so Tab and the list both step out of the way). Up/Down move the highlight
+    (the panel slides one row at a time when it leaves the shown rows, never a press early); Enter
+    or Tab accepts the highlighted one, and Enter sends a command that is already complete.
+    """
+
+    DEFAULT_CSS = 'CommandHints { height: auto; }'
+    MAX_LINES = 8
+    RESERVE = 1          # Rows kept for the '… N more' line when the list is longer.
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.entries = command_entries()
+        self.token = ''
+        self.candidates = []
+        self.selected = 0
+        self.display = False
+
+    @property
+    def visible(self) -> bool:
+        return bool(self.display and self.candidates)
+
+    def show_for(self, text: str) -> None:
+        """Match the slash token at the start of the prompt; hide on plain text or whole commands.
+
+        Leading blanks are not typing (``commands.dispatch`` strips them too), so ' /st' still
+        lists commands. A token that is already a command name hides the list, which is what Tab
+        leaves behind and what typing the last letter does.
+        """
+        line = str(text or '').lstrip()
+        if not line.startswith('/'):
+            self.hide()
+            return
+        self.token = line[1:].split(' ', 1)[0].lower()
+        if any(entry[0] == self.token for entry in self.entries):
+            self.hide()
+            return
+        # Commands you can type start with what you typed; a substring match only counts when
+        # nothing prefixes, so '/st' is status, not history.
+        prefix = [entry for entry in self.entries if entry[0].startswith(self.token)]
+        self.candidates = prefix or [entry for entry in self.entries
+                                     if self.token in entry[0] or self.token in entry[1]]
+        if not self.candidates:
+            self.hide()
+            return
+        self.selected = min(self.selected, len(self.candidates) - 1)
+        self.display = True
+        self.refresh()
+
+    def hide(self) -> None:
+        self.candidates = []
+        self.selected = 0
+        self.display = False
+
+    def move(self, delta: int) -> None:
+        """Move the highlight, wrapping around the list."""
+        if self.candidates:
+            self.selected = (self.selected + delta) % len(self.candidates)
+            self.refresh()
+
+    def room(self) -> int:
+        """Rows inside the panel (border and padding excluded), or the size it will be measured to."""
+        room = self.content_region.height
+        return room if room > 0 else self.MAX_LINES + self.RESERVE
+
+    def rows(self) -> int:
+        """Rows shown at once: what fits, less ``RESERVE`` when there are more commands than that.
+
+        Derived from the panel's real height, so a short terminal shows fewer rows instead of
+        clipping the highlight off-screen.
+        """
+        room = self.room()
+        total = len(self.candidates)
+        if total <= room:
+            return total
+        return max(1, min(self.MAX_LINES, room - self.RESERVE))
+
+    def window(self) -> tuple[int, int]:
+        """The shown slice, sliding one row at a time so the highlight is always on screen.
+
+        Rows stay put while the highlight is inside them; the press that lands on the next
+        command past the last shown row slides the list by exactly one row.
+        """
+        total = len(self.candidates)
+        rows = self.rows()
+        if total <= rows:
+            return 0, total
+        start = max(0, min(self.selected - rows + 1, total - rows))
+        return start, start + rows
+
+    def chosen(self):
+        return self.candidates[self.selected] if self.candidates else None
+
+    def pending(self) -> bool:
+        """True when the highlighted command is longer than the typed token: worth completing."""
+        entry = self.chosen()
+        return entry is not None and entry[0] != self.token
+
+    def accept(self, text: str) -> str:
+        """``text`` with the typed token replaced by the highlighted command (args get a space)."""
+        entry = self.chosen()
+        if entry is None:
+            return str(text or '')
+        name, args, _what = entry
+        line, *rest = str(text or '').split('\n')
+        return '\n'.join(['/' + name + (' ' if args else '') + line[1 + len(self.token):], *rest])
+
+    def content(self, colours):
+        start, stop = self.window()
+        shown = self.candidates[start:stop]
+        if not shown:  # Textual renders hidden widgets too; an empty box draws nothing.
+            return Text()
+        width = max(len('/' + name + (' ' + args if args else '')) for name, args, _what in shown) + 2
+        row_width = self.content_region.width or width + 12
+        room = row_width - 2 - width  # Space left for the description: it truncates, never wraps.
+        # A solid bar, not just a brighter word: the theme's own background on its secondary colour.
+        bar = Style(color=colours['background'], bgcolor=colours['secondary'], bold=True)
+        block = Text(no_wrap=True, overflow='ellipsis')
+        for index, (name, args, what) in enumerate(shown):
+            if index:
+                block.append('\n')
+            selected = start + index == self.selected
+            label = '/' + name + ((' ' + args) if args else '')
+            description = _one_line(what, room) if room > 0 else ''
+            if selected:
+                block.append(('> ' + label.ljust(width) + description).ljust(row_width)[:row_width],
+                             style=bar)
+                continue
+            block.append('  ', style=colours['verna-muted'])
+            block.append(label.ljust(width), style=colours['secondary'])
+            if description:
+                block.append(description, style=colours['verna-muted'])
+        hidden = len(self.candidates) - len(shown)
+        if hidden:
+            block.append('\n  ' + f'… {hidden} more', style=f"italic {colours['verna-muted']}")
+        return block
+
+    def render(self):
+        return self.content(palette(self.app))
+
+    @property
+    def plain(self) -> str:
+        return self.content(palette(self.app)).plain
+
+
 class PromptInput(TextArea):
-    """The message box: Enter sends (``Submitted``); the text stays until the app clears it."""
+    """The message box: Enter sends (``Submitted``); the text stays until the app clears it.
+
+    While the command autofill is open, Up/Down move its highlight, Enter completes the
+    highlighted command instead of sending, and Esc closes it. Tab completes it too: the app
+    only cycles the turn modes while this box is empty."""
 
     class Submitted(Message):
         def __init__(self, input: 'PromptInput', text: str):
@@ -126,6 +305,8 @@ class PromptInput(TextArea):
         def control(self) -> 'PromptInput':
             return self.input
 
+    hints: 'CommandHints | None' = None
+
     def _at_word_start(self) -> bool:
         row, column = self.cursor_location
         if column == 0:
@@ -133,7 +314,62 @@ class PromptInput(TextArea):
         line = self.document.get_line(row)
         return column <= len(line) and line[column - 1].isspace()
 
+    def on_mount(self) -> None:
+        super().on_mount()
+        self.hints = next(iter(self.screen.query(CommandHints)), None)
+        self.sync_hints()
+
+    def sync_hints(self) -> None:
+        """Show the commands matching what is typed."""
+        if self.hints is not None:
+            self.hints.show_for(self.text)
+
+    def on_text_area_changed(self, event) -> None:
+        self.sync_hints()
+
+    def complete(self) -> None:
+        """Rewrite the typed slash token as the highlighted command."""
+        hints = self.hints
+        if hints is None:
+            return
+        result = self.replace(hints.accept(self.text), (0, 0), self.document.end)
+        self.move_cursor(result.end_location)
+        self.sync_hints()
+
+    def autofill(self) -> bool:
+        """Tab while a prompt is being typed: complete the highlighted command.
+
+        True when the box has text, so the app leaves the turn mode alone. A list closed with
+        Esc opens again; plain text has nothing to complete, but the key is still consumed.
+        """
+        if not self.text.strip():
+            return False
+        hints = self.hints
+        if hints is not None:
+            if not hints.visible:
+                hints.show_for(self.text)
+            if hints.pending():
+                self.complete()
+        return True
+
     async def _on_key(self, event: events.Key) -> None:
+        hints = self.hints
+        if hints is not None and hints.visible:
+            if event.key == 'escape':
+                hints.hide()
+                event.stop()
+                event.prevent_default()
+                return
+            if event.key in ('up', 'down'):
+                hints.move(1 if event.key == 'down' else -1)
+                event.stop()
+                event.prevent_default()
+                return
+            if event.key == 'enter' and hints.pending():
+                event.stop()
+                event.prevent_default()
+                self.complete()
+                return
         if event.character == '@' and not self.read_only and self._at_word_start():
             await super()._on_key(event)  # The @ stays; the finder adds the path after it.
             self.post_message(self.MentionRequested(self))

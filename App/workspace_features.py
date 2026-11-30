@@ -378,14 +378,6 @@ class WorkspaceFeatures:
                     if thinking is not None:
                         with self._state_lock:
                             core.definir_nivel_thinking(self.nivel_thinking_atual)
-                    team = getattr(core, '_agent_team', None)
-                    if team:
-                        with team.lock:
-                            agents = list(team.agents.values())
-                        for agent in agents:
-                            if not agent['done'].is_set():
-                                agent['core'].cancelar_modo_autonomo()
-                        store.update('task', task_id, {'agents': [{'id': a['id'], 'status': a['status'], 'task': a['task']} for a in agents]})
                     for filename in (store.get('task', task_id) or {}).get('files', []):
                         try:
                             path = Path(filename)
@@ -432,7 +424,7 @@ class WorkspaceFeatures:
         self._task_event(task_id, conversation_id, 'tool_result' if done else 'tool_start', name,
                          result=str(value)[:12000] if done else None, arguments=value if not done else None,
                          status=action_log.outcome(value) if done else 'running')
-        if not done and any(tool in name for tool in ('write_file', 'file_ops', 'execute_code', 'download', 'chart', 'delegar')):
+        if not done and any(tool in name for tool in ('write_file', 'file_ops', 'execute_code', 'download', 'chart')):
             self._artifact_candidates.setdefault(task_id, set()).update(self._find_paths(value))
         elif done:
             candidates = self._artifact_candidates.get(task_id, set()) | self._find_paths(value)
@@ -570,11 +562,6 @@ class WorkspaceFeatures:
                 task['events'] = [{**e, 'result': str(e.get('result') or '')[:1200],
                                    'arguments': str(e.get('arguments') or '')[:1200]} for e in task.get('events', [])[-12:]]
                 task['result'] = str(task.get('result') or '')[:3000]
-                core = self._cores.get(task['conversation_id'])
-                team = getattr(core, '_agent_team', None)
-                if team and getattr(core, '_desktop_task_id', None) == task['id']:
-                    with team.lock:
-                        task['agents'] = [{'id': a['id'], 'status': a['status'], 'task': a['task']} for a in team.agents.values()]
             summaries = store.get('summary', cid)
             if not summaries and conversation_store.conversa_existe(cid):
                 messages = conversation_store.obter_mensagens(cid, limite=200)

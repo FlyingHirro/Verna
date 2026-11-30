@@ -26,7 +26,7 @@ class ToolMentionTests(unittest.TestCase):
         core=VernaCore(None,persistir=False)
         core._preparar_toolkit('user@spotify and `@file_ops` and ```\n@read_file\n``` @unknown_tool')
         self.assertEqual(core._loaded_tools,set())
-        core._restrito=True;core._nomes_de_tools={'file_ops'}
+        core=VernaCore(None,persistir=False,tool_allowlist={'file_ops'})
         core._preparar_toolkit('@write_file @file_ops')
         self.assertEqual(core._loaded_tools,{'file_ops'})
 

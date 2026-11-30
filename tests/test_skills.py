@@ -269,10 +269,8 @@ class SkillsTests(unittest.TestCase):
         core._activate_skill('debugging')
         self.assertEqual(api.sugerir_skills('got a traceback'), [])
 
-    def test_restricted_agent_cannot_activate_unavailable_tool(self):
-        core = VernaCore(None, persistir=False)
-        core._restrito = True
-        core._nomes_de_tools = {'file_ops'}
+    def test_restricted_integration_cannot_activate_unavailable_tool(self):
+        core = VernaCore(None, persistir=False, tool_allowlist={'file_ops'})
         result = core._executar_uma_chamada('skills', {'action':'read','name':'example'})
         self.assertEqual(tool_result.normalize(result)['status'], 'blocked')
         self.assertEqual(core._active_skills, {})

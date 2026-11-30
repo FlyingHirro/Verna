@@ -7,7 +7,7 @@ when: verna.md, codigo da verna, configuracoes, settings, gguf, trocar modelo, l
 ## Verna application: development and source map
 
 Windows desktop: Python 3.14, pywebview, local HTML/CSS/JS, SQLite and standalone
-llama.cpp/GGUF. Chat, vision, agents and embeddings use the local backend. Older
+llama.cpp/GGUF. Chat, vision and embeddings use the local backend. Older
 Ollama manuals are historical; the core does not require a cloud inference account.
 
 From the application folder in PowerShell:
@@ -27,7 +27,7 @@ Do not recreate existing environments unnecessarily. Frontend tests need Chromiu
 Native code, schemas and UI require restart. This UTF-8 guide is loaded from the
 absolute application path by App/harness.py, independent of project/cwd; missing,
 empty, unreadable or oversized guides fail explicitly (maximum 40000 characters).
-Parent turns reread it; agents keep inherited/specialized instructions. Only
+Every turn rereads it. Only
 system-role entries merge for wire templates; references/memory/results stay data.
 Keep this guide compact to leave context room for task history and tool results.
 
@@ -45,7 +45,6 @@ Keep this guide compact to leave context room for task history and tool results.
 | Inference | tools/llamacpp_backend/, model_config.py, inference_telemetry.py, inference_metrics.py |
 | Browser/vision | tools/browser.py, browser_vision.py, vision_support.py |
 | Memory/history | tools/memory.py, conversation_store.py |
-| Agents | App/agent_team.py, App/subagentes.py |
 | Skills/tools | tools/skills.py, skills/, tools/generated_tool_support.py, tools/generated/ |
 | Discord/Android | App/discord_service.py, App/mobile_server.py, App/ui/mobile.js, android/ |
 | CLI | App/verna_cli.py, App/cli/, App/tui/, App/engine.py, App/local_host.py, App/cli_sessions.py, bin/verna.cmd |
@@ -65,8 +64,10 @@ preserves the old selection. Settings persist per model. Draft tokens=0 disables
 speculation; main-GGUF MTP and a separate compatible draft differ. New models
 normally start with up to 32768 context and no draft/MTP; inspect backend bounds.
 Chat budgets use the configured context capped by the selected GGUF limit.
-Reserve space for generation, the active tool schemas and template overhead
-before compacting older turns. Keep tool call/result groups together. Prompt
+Live compaction fires when the projected prompt (history, handoff blocks, tool
+schemas and template overhead) reaches 80% of the window (COMPACT_TRIGGER);
+the untaken share stays free for generation. Keep tool call/result groups
+together. Prompt
 accounting uses a calibrated estimate, including an image allowance. If the
 essential prompt leaves too little room, increase context in model settings.
 
@@ -92,7 +93,7 @@ private chat exports; references/instructions must not contain tokens. Results u
 
 Projects store folder/instructions/references; Move conversation assigns them,
 new chats inherit selection and archive preserves records. Every desktop message
-creates a task. Main requests/routines share a serial queue; agents can parallelize.
+creates a task. Main requests/routines share a serial queue.
 Restart marks unfinished runs interrupted; resume never replays actions and source
 tests must be current. Artifacts allow previews/open/reveal (20 MB); PDFs paginate,
 HTML isolates scripts/network/bridge. Chip removal does not delete imported files.
@@ -104,9 +105,10 @@ on loss, attached terminals fail over. Its cwd is the session folder, stored per
 conversation it creates; tools run there (or in the enclosing project's folder).
 Interactive `verna` is the full-screen TUI (Textual), the only interactive mode
 (no textual installed = error, install requirements): home screen, chat, side panel
-(Ctrl+B), Tab cycles modes Chat/Auto/Plan (Plan = read-only for that turn only; session
-permission unchanged), Ctrl+P palette, /changes and /undo through the local host, themes
-(/theme). `-p` is unchanged.
+(Ctrl+B), Tab cycles modes Chat/Auto/Plan only when the prompt box is empty (it completes
+the slash-command autofill while you are typing one; Plan = read-only for that turn only;
+session permission unchanged), Ctrl+P palette, /changes and /undo through the local host, themes
+(/theme); `/restart` exits with App.tui.RESTART_EXIT_CODE (82) after the session/connection close and verna_cli relaunches this process with the same arguments, which is how native code changes take effect; `-p` is unchanged.
 Resuming never rebinds: a chat bound elsewhere runs in its own folder (the CLI
 says so), a desktop chat stays unbound. Trusted project treats the session folder
 as trusted, except a drive root, home or its ancestors, and Windows system folders

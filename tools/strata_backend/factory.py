@@ -147,6 +147,9 @@ def _saved_num_predict():
 
 
 _REMEMBERED_FIELDS = ('context', 'thinking_values', 'thinking_default', 'server_alias')
+# What a preset that never connected may borrow from the last one: the thinking levels
+# (presets usually differ only in context, not model), never the context or alias.
+_BORROWED_FIELDS = ('thinking_values', 'thinking_default')
 _remembered = {}
 
 
@@ -162,8 +165,29 @@ def _preset_of(lifecycle):
         return None
 
 
+def _store():
+    """{'presets': {name: runtime facts}, 'last': name}, loaded once from the data folder."""
+    store = _remembered.get('store')
+    if store is None:
+        try:
+            import json
+            data = json.loads(_remembered_path().read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if 'presets' not in data and isinstance(data.get('context'), int):
+            # Older versions kept only the last preset's entry.
+            name = data.pop('preset', None)
+            data = {'presets': {str(name): data}, 'last': str(name)}
+        presets = data.get('presets')
+        store = {'presets': presets if isinstance(presets, dict) else {}, 'last': data.get('last')}
+        _remembered['store'] = store
+    return store
+
+
 def _remember_runtime(lifecycle, runtime):
-    """Keep the last connected preset's context and thinking options.
+    """Keep each connected preset's context and thinking options.
 
     Before the first connection of a session metadata() had only a 32k guess,
     and the first turn pruned (permanently compacted) long conversations to
@@ -172,32 +196,28 @@ def _remember_runtime(lifecycle, runtime):
     entry = {key: runtime.get(key) for key in _REMEMBERED_FIELDS if key in runtime}
     if not isinstance(entry.get('context'), int):
         return
-    entry['preset'] = _preset_of(lifecycle)
-    if _remembered.get('entry') == entry:
+    store, name = _store(), str(_preset_of(lifecycle))
+    if store['presets'].get(name) == entry and store['last'] == name:
         return
-    _remembered['entry'] = entry
+    store['presets'][name], store['last'] = entry, name
     try:
         import json
         path = _remembered_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(entry), encoding='utf-8')
+        path.write_text(json.dumps(store), encoding='utf-8')
     except (OSError, TypeError, ValueError):
         pass
 
 
 def _last_runtime():
-    entry = _remembered.get('entry')
-    if entry is None:
-        try:
-            import json
-            entry = json.loads(_remembered_path().read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            entry = {}
-        _remembered['entry'] = entry if isinstance(entry, dict) else {}
-        entry = _remembered['entry']
-    if not isinstance(entry.get('context'), int) or entry.get('preset') != _preset_of(_lifecycle):
-        return {}
-    return entry
+    store = _store()
+    entry = store['presets'].get(str(_preset_of(_lifecycle)))
+    if isinstance(entry, dict) and isinstance(entry.get('context'), int):
+        return entry
+    last = store['presets'].get(store['last'])
+    if isinstance(last, dict) and isinstance(last.get('thinking_values'), list) and last['thinking_values']:
+        return {key: last[key] for key in _BORROWED_FIELDS if key in last}
+    return {}
 
 
 def metadata(model=None):

@@ -1,4 +1,4 @@
-"""Bounded process-local inference scheduling shared by chat, vision and agents."""
+"""Bounded process-local inference scheduling shared by chat, vision and helpers."""
 import itertools
 import os
 import threading

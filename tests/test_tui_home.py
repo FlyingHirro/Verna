@@ -229,6 +229,19 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
         self.assertEqual(app.return_code, 0)
 
+    async def test_restart_command_leaves_with_the_restart_code(self):
+        import App.tui
+        from App.tui.app import MUTATING
+        self.assertIn('restart', MUTATING)  # It waits for a running turn, as /model does.
+        app = self.app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            await pilot.press(*'/restart')
+            await pilot.press('enter')
+            await pilot.pause()
+        self.assertEqual(app.return_code, App.tui.RESTART_EXIT_CODE)
+        self.assertTrue(app._quitting)
+
     async def test_engine_prints_go_to_engine_log(self):
         import io
         from App.tui.app import VernaApp

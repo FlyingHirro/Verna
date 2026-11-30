@@ -8,7 +8,6 @@ from unittest.mock import patch
 from tools.llamacpp_backend.provider_client import ResponseView as ChatResponse
 from App import harness
 from App.verna_core import VernaCore, PERSONALIDADE, TOOLS_DIRECTORY, PREFIXO_AUTONOMO
-from App.subagentes import SubAgente
 
 
 TOOLS = [{'type': 'function', 'function': {'name': 'read_file', 'parameters': {
@@ -140,18 +139,6 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(any(m.get('content') == PREFIXO_AUTONOMO + 'Check the fixture' for m in messages))
         self.assertLess(len(PREFIXO_AUTONOMO), 80)
 
-    def test_agents_keep_inherited_snapshot_and_specialized_roles(self):
-        core = VernaCore(None, persistir=False)
-        core._agent_id = 'child'
-        core.historico[0]['content'] += '\nChild role instructions'
-        before = core.historico[0]['content']
-        with patch('App.verna_core.build_system_prompt', side_effect=AssertionError('Must not reload agent snapshot')):
-            core._preparar_toolkit('Assigned work')
-        self.assertEqual(core.historico[0]['content'], before)
-        specialized = SubAgente('leitura')
-        specialized._preparar_toolkit('Read this file')
-        self.assertNotIn('You are Verna', specialized.historico[0]['content'])
-        self.assertTrue(specialized._restrito)
 
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 

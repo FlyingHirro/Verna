@@ -44,7 +44,8 @@ class ToolCatalogTests(unittest.TestCase):
             for _ in range(3):
                 result = tool_result.payload(self.core._executar_uma_chamada('load_tools', {}))
                 choices = {o['name']: o for o in result['available_tools']}
-                self.assertEqual(set(choices), {s['function']['name'] for s in TOOLS} - {'load_tools', 'interactive_menu'})
+                self.assertEqual(set(choices), {s['function']['name'] for s in TOOLS}
+                                 - {'load_tools', 'interactive_menu'})
                 self.assertTrue(choices['execute_code']['loaded'])
                 self.assertTrue(choices['file_ops']['loaded'])
                 self.assertFalse(choices['calculate']['loaded'])
@@ -143,14 +144,6 @@ class ToolCatalogTests(unittest.TestCase):
         dispatch.assert_called_once_with('calculate', {'expression': '193 * 27 - 41'})
         self.assertEqual([s['function']['name'] for s in seen[0]], ['load_tools', 'execute_code', 'file_ops', 'skills'])
         self.assertIn(next(s for s in TOOLS if s['function']['name'] == 'calculate'), seen[2])
-
-    def test_restricted_agents_cannot_discover_or_load_disallowed_tools(self):
-        self.core._restrito = True
-        self.core._nomes_de_tools = {'file_ops'}
-        self.assertEqual([s['function']['name'] for s in self.core._model_tools(TOOLS)], ['file_ops'])
-        result = self.core._executar_operacao('load_tools', {'names': ['write_file']}, Mock())
-        self.assertIn('not available', result)
-        self.assertEqual(self.core._loaded_tools, set())
 
     def test_working_folder_preloads_command_and_test_tools(self):
         names = lambda core: [s['function']['name'] for s in core._model_tools(TOOLS)]

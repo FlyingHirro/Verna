@@ -1,9 +1,10 @@
-"""Delivery checks, text-written tool calls and sub-agent protocol stay correct."""
+"""Delivery checks and text-written tool calls stay correct."""
 import json
 import unittest
 from unittest.mock import patch
 
-from App.verna_core import VernaCore
+from App.verna_core import DEEP_RESEARCH_NOTE, VernaCore
+from tools.registry import TOOLS
 
 
 class DeliveryPathTests(unittest.TestCase):
@@ -19,26 +20,6 @@ class DeliveryPathTests(unittest.TestCase):
         core._task_state = {'original_request': 'Create a Node.js script that prints hello'}
         requested, targets, _ = core._delivery_requirements()
         self.assertNotIn('Node.js', targets)
-
-    def test_research_path_comes_only_from_the_current_request(self):
-        core = VernaCore(None, persistir=False)
-        core.historico.append({'role': 'user', 'content': r'leia C:\docs\contrato.pdf'})
-        core._mensagem_tarefa = {'role': 'user', 'content': 'pesquise X'}
-        core.historico.append(core._mensagem_tarefa)
-        self.assertIsNone(core._caminho_do_pedido())
-        core._mensagem_tarefa['content'] = r'pesquise X e salve em C:\docs\relatorio.md'
-        self.assertEqual(core._caminho_do_pedido(), r'C:\docs\relatorio.md')
-
-    def test_requested_summary_is_not_swapped_for_the_full_report(self):
-        core = VernaCore(None, persistir=False)
-        words = ' '.join(f'palavra{i:03d}' for i in range(200))
-        core._relatorio_pendente = words
-        short = ' '.join(words.split()[:40])
-        core._mensagem_tarefa = {'role': 'user', 'content': 'grave um resumo curto do relatório'}
-        self.assertFalse(core._parece_relatorio(short))
-        core._mensagem_tarefa = {'role': 'user', 'content': 'grave o relatório no arquivo'}
-        self.assertTrue(core._parece_relatorio(short))
-
 
 class ManualCallTests(unittest.TestCase):
     def test_json_shown_in_an_answer_is_not_executed(self):
@@ -67,25 +48,24 @@ class ManualCallTests(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
 
 
-class SubAgentProtocolTests(unittest.TestCase):
-    def test_invalid_arguments_get_the_identity_of_their_call(self):
-        from App.subagentes import SubAgente
-        agent = SubAgente(tipo='leitura')
-        agent.historico.append({'role': 'assistant', 'content': '', 'tool_calls': [
-            {'id': 'good', 'type': 'function', 'function': {'name': 'calculate', 'arguments': {'expression': '1+1'}}},
-            {'id': 'bad', 'type': 'function', 'function': {'name': 'calculate', 'arguments': 'not json'}}]})
-        with patch.object(VernaCore, '_executar_uma_chamada', return_value='{"ok": true}'):
-            agent._executar_chamadas([('calculate', {'expression': '1+1'}), ('calculate', 'not json')])
-        results = {m.get('tool_call_id'): m['content'] for m in agent.historico if m.get('role') == 'tool'}
-        self.assertEqual(set(results), {'good', 'bad'})
-        self.assertIn('invalid JSON', results['bad'])
+class DeepResearchTests(unittest.TestCase):
+    def _ask(self, method, deep):
+        core = VernaCore(None, persistir=False)
+        reply = {'message': {'role': 'assistant', 'content': 'Done.'}}
+        with patch.object(core, '_preparar_toolkit'), \
+             patch.object(core, '_consultar_com_recuperacao', return_value=reply) as request:
+            getattr(core, method)('How does a hard drive work?', pesquisa_profunda=deep)
+        return [m['content'] for m in request.call_args.args[0]['messages'] if m.get('role') == 'user']
 
-    def test_sub_agent_compaction_never_calls_the_model(self):
-        from App.subagentes import SubAgente
-        agent = SubAgente(tipo='leitura')
-        with patch('App.verna_core.inference_client', side_effect=AssertionError('model called')):
-            summary = agent._summarize_context([{'role': 'user', 'content': 'old page text ' * 50}])
-        self.assertIsInstance(summary, str)
+    def test_deep_research_is_a_note_for_the_main_model_in_both_modes(self):
+        for method in ('enviar_mensagem', 'enviar_mensagem_autonoma'):
+            with self.subTest(method=method):
+                self.assertTrue(any(DEEP_RESEARCH_NOTE in text for text in self._ask(method, True)))
+                self.assertFalse(any(DEEP_RESEARCH_NOTE in text for text in self._ask(method, False)))
+
+    def test_no_tool_hands_work_to_another_model_loop(self):
+        names = {schema['function']['name'] for schema in TOOLS}
+        self.assertTrue({'delegate', 'agent_team', 'delegar_tarefa'}.isdisjoint(names))
 
 
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)

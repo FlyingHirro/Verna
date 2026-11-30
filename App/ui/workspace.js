@@ -178,7 +178,6 @@
       }
       details.append(node('p', `Conversa #${task.conversation_id} · ${task.id.slice(0, 8)}`), node('p', task.step || ''));
       if (task.pending?.length) { details.append(node('strong', 'Pendências declaradas')); const ul = node('ul'); task.pending.forEach(p => ul.append(node('li', p))); details.append(ul); }
-      if (task.agents?.length) { details.append(node('strong', 'Agentes')); for (const a of task.agents) details.append(node('p', `${a.id} · ${a.status} · ${a.task}`)); }
       for (const event of task.events || []) {
         const e = node('details', null, 'task-event'); e.dataset.id = `${task.id}-${event.at}`;
         e.append(node('summary', `${new Date(event.at * 1000).toLocaleTimeString()} · ${event.kind} · ${event.text.slice(0, 180)}`));

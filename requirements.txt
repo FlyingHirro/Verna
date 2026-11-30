@@ -23,6 +23,7 @@ resvg-py>=0.2
 defusedxml>=0.7
 imageio-ffmpeg>=0.6
 tzdata>=2025.1
+jinja2
 
 # Optional local voice, loaded only when used
 sounddevice>=0.5,<1
