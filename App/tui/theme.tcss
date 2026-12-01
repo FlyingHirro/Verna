@@ -133,17 +133,39 @@ ChatScreen {
     scrollbar-color-active: $primary;
 }
 
+/* A turn: the speaker gutter (6 columns + 2 of margin; 1 + 1 when narrow), then its blocks. */
+.turn {
+    width: 100%;
+    height: auto;
+    margin-top: 1;
+}
+
+.turn > .gutter {
+    width: 6;
+    margin-right: 2;
+}
+
+.turn.-narrow > .gutter {
+    width: 1;
+    margin-right: 1;
+}
+
+.turn-body {
+    width: 1fr;
+    height: auto;
+}
+
+.unturned {
+    margin-left: 8;
+}
+
 UserMessage {
     width: 100%;
-    background: $surface;
-    border-left: outer $primary;
-    padding: 1 2;
-    margin: 1 0 1 0;
 }
 
 AnswerBlock {
-    margin: 1 0 1 0;
-    padding: 0 0 0 1;
+    margin: 0 0 1 0;
+    padding: 0;
     background: transparent;
 }
 

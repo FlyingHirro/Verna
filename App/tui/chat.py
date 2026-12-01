@@ -22,7 +22,7 @@ INCOMPLETE_TEXT = {
     'plan_pending': 'Finished with plan steps still pending.',
     '': 'Finished, but Verna marked the task incomplete.',
 }
-from App.tui.widgets import (QUEUED_TEXT, CommandHints, PromptInput, StatusBar, Transcript,
+from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, CommandHints, PromptInput, StatusBar, Transcript,
                              is_plan_tool, tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
@@ -79,6 +79,13 @@ class ChatScreen(Screen):
 
     def on_resize(self, event) -> None:
         self.update_side()
+        self.apply_width()
+
+    def apply_width(self) -> None:
+        """Narrow layout below NARROW_WIDTH columns (one-glyph gutter)."""
+        narrow = self.app.size.width < NARROW_WIDTH
+        self.set_class(narrow, '-narrow')
+        self.transcript.set_narrow(narrow)
 
     def on_mount(self) -> None:
         for name in ('mode', 'model_name', 'backend_name'):
@@ -86,6 +93,7 @@ class ChatScreen(Screen):
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self.show_mode_line())
         self.show_mode_line()
         self.update_side()
+        self.apply_width()
         refresh_side = getattr(self.app, 'refresh_side', None)
         if refresh_side is not None:
             refresh_side()

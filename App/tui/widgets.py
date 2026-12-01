@@ -10,7 +10,7 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 from textual import events
-from textual.containers import VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.widget import Widget
 from textual.widgets import Markdown, TextArea
@@ -51,6 +51,8 @@ BLOCK_LINES = 12          # Lines of command output / diff shown before Ctrl+O e
 BLOCK_MAX_LINES = 400     # Lines kept when expanded.
 QUEUED_TEXT = 'Queued behind another request…'
 NEWLINE_KEYS = frozenset({'shift+enter', 'ctrl+j', 'alt+enter'})
+NARROW_WIDTH = 100        # Below this many columns: one-glyph gutter, trimmed ribbon, stacked Glance.
+GUTTER_WIDTH = 6
 
 
 def palette(app) -> dict:
@@ -676,6 +678,49 @@ class PlanChecklist(Block):
         return text
 
 
+class Gutter(Block):
+    """A turn's speaker label: ``you`` / ``verna`` right-aligned, or one glyph when narrow."""
+
+    def __init__(self, speaker: str, **kwargs):
+        super().__init__(classes='gutter', **kwargs)
+        self.speaker = speaker
+        self.narrow = False
+
+    @property
+    def label(self) -> str:
+        from App.tui.glyphs import g
+        if self.narrow:
+            return g('you') if self.speaker == 'you' else g('mark')
+        return self.speaker.rjust(GUTTER_WIDTH)
+
+    def content(self, colours):
+        colour = colours['verna-muted'] if self.speaker == 'you' else colours['primary']
+        return Text(self.label, style=colour, no_wrap=True)
+
+
+class Turn(Horizontal):
+    """One speaker's stretch of the conversation: the gutter, then the blocks in ``body``.
+
+    The gutter and body are mounted by ``Transcript.new_turn`` right after the turn itself, so
+    blocks can be mounted into ``body`` at once (a widget must be attached before it takes
+    children)."""
+
+    def __init__(self, speaker: str, **kwargs):
+        super().__init__(classes='turn', **kwargs)
+        self.speaker = speaker
+        self.speaker_gutter = Gutter(speaker)
+        self.body = Vertical(classes='turn-body')
+
+    @property
+    def gutter_text(self) -> str:
+        return self.speaker_gutter.label
+
+    def set_narrow(self, narrow: bool) -> None:
+        self.speaker_gutter.narrow = narrow
+        self.set_class(narrow, '-narrow')
+        self.speaker_gutter.refresh(layout=True)
+
+
 class Transcript(VerticalScroll):
     """The conversation: user blocks, answers, thinking, tools, plans and status notes."""
 
@@ -686,13 +731,48 @@ class Transcript(VerticalScroll):
         self._running_tools = {}       # tool key -> its running ToolLines, oldest first
         self._flush_due = False
         self.last_tool = None
+        self.narrow = False
+        self._turn = None              # The newest Turn.
 
     def on_mount(self) -> None:
         self.anchor()  # Follow new content until the user scrolls up.
 
+    def new_turn(self, speaker: str) -> Turn:
+        turn = Turn(speaker)
+        self.mount(turn)
+        turn.mount(turn.speaker_gutter, turn.body)
+        turn.set_narrow(self.narrow)
+        self._turn = turn
+        return turn
+
+    def current_turn(self, speaker: str) -> Turn:
+        """The newest turn when it is ``speaker``'s and nothing was mounted after it, else a new one."""
+        turn = self._turn
+        children = list(self.children)
+        if turn is None or turn.speaker != speaker or not children or children[-1] is not turn:
+            turn = self.new_turn(speaker)
+        return turn
+
+    def verna_body(self) -> Vertical:
+        return self.current_turn('verna').body
+
+    def set_narrow(self, narrow: bool) -> None:
+        self.narrow = narrow
+        for turn in self.query(Turn):
+            turn.set_narrow(narrow)
+
     def _add(self, widget):
+        self.verna_body().mount(widget)
+        return widget
+
+    def _add_unturned(self, widget):
+        widget.add_class('unturned')
         self.mount(widget)
         return widget
+
+    @staticmethod
+    def _mount_after(widget, anchor) -> None:
+        anchor.parent.mount(widget, after=anchor)
 
     def _close_answer(self) -> None:
         if self._answer is not None:
@@ -704,7 +784,9 @@ class Transcript(VerticalScroll):
     def add_user(self, text: str) -> UserMessage:
         self.end_turn()
         self.anchor()
-        return self._add(UserMessage(text))
+        message = UserMessage(text)
+        self.new_turn('you').body.mount(message)
+        return message
 
     def answer_delta(self, text: str) -> None:
         if not text:
@@ -775,7 +857,7 @@ class Transcript(VerticalScroll):
             kind, title, body = block
             if body.strip() or kind == 'output':
                 line.block = ToolBlock(kind, title, body or '(no output)', ok=tool_ok(status))
-                self.mount(line.block, after=line)
+                self._mount_after(line.block, line)
         self.last_tool = line
         return line
 
@@ -787,14 +869,14 @@ class Transcript(VerticalScroll):
             if not line.detail or line.detail == line.summary:
                 return False
             line.block = ToolBlock('output', tool_title(line.tool), str(line.detail), ok=line.state != 'error')
-            self.mount(line.block, after=line)
+            self._mount_after(line.block, line)
         line.block.toggle()
         return True
 
     def plan(self, steps) -> PlanChecklist:
         self.thinking_done()
         self._close_answer()
-        children = list(self.children)
+        children = list(self.verna_body().children)
         if children and isinstance(children[-1], PlanChecklist):
             children[-1].set_steps(steps)
             return children[-1]
@@ -807,13 +889,13 @@ class Transcript(VerticalScroll):
     def command_output(self, text: str) -> CommandOutput:
         self._close_answer()
         self.anchor()
-        return self._add(CommandOutput(text))
+        return self._add_unturned(CommandOutput(text))
 
     def shell_output(self, command: str, output: str, code: int) -> ToolBlock:
         """A ``!command`` and its output as a bordered block (Ctrl+O / click expands it)."""
         self._close_answer()
         self.anchor()
-        block = self._add(ToolBlock('output', f'$ {command}', output or '(no output)', ok=code == 0))
+        block = self._add_unturned(ToolBlock('output', f'$ {command}', output or '(no output)', ok=code == 0))
         self.last_tool = None
         return block
 

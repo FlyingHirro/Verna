@@ -132,6 +132,46 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             for selector in ('#mode-line', '#statusbar'):
                 app.screen.query_one(selector)
 
+    async def test_messages_sit_in_turns_with_gutter(self):
+        from App.tui.widgets import AnswerBlock, Turn, UserMessage
+        app = self.app(ScriptSession([delta('Hi')]))
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hello')
+            turns = list(self.transcript(app).query(Turn))
+            self.assertEqual([t.speaker for t in turns], ['you', 'verna'])
+            self.assertEqual(turns[0].gutter_text.strip(), 'you')
+            self.assertEqual(turns[1].gutter_text.strip(), 'verna')
+            self.assertEqual(len(list(turns[0].body.query(UserMessage))), 1)
+            self.assertEqual(len(list(turns[1].body.query(AnswerBlock))), 1)
+
+    async def test_resize_switches_gutter(self):
+        from App.tui.widgets import Turn
+        app = self.app(ScriptSession([delta('Hi')]))
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hello')
+            await pilot.resize_terminal(80, 30)
+            await pilot.pause()
+            self.assertEqual([t.gutter_text.strip() for t in self.transcript(app).query(Turn)], ['›', '◆'])
+            await pilot.resize_terminal(120, 30)
+            await pilot.pause()
+            self.assertEqual([t.gutter_text.strip() for t in self.transcript(app).query(Turn)], ['you', 'verna'])
+            self.assertEqual(len(list(self.transcript(app).query(Turn))), 2)
+
+    async def test_command_output_sits_outside_turns(self):
+        from App.tui.widgets import CommandOutput, Turn
+        app = self.app(ScriptSession([delta('Hi')]))
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hello')
+            transcript = self.transcript(app)
+            out = transcript.command_output('status text')
+            await pilot.pause()
+            self.assertIs(out.parent, transcript)
+            self.assertTrue(out.has_class('unturned'))
+            self.assertEqual(len(list(transcript.query(Turn))), 2)
+
     async def test_thinking_collapses_to_thought_for(self):
         from App.tui.widgets import ThinkingLine
         session = ScriptSession([ev('thought', text='Let me think'), ev('thought', text=' more'),
