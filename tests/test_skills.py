@@ -135,12 +135,18 @@ class SkillsTests(unittest.TestCase):
         self.assertIn('small0', core._active_skills)
         self.assertEqual(sum('Workflow 0' in str(m.get('content')) for m in core.historico), 1)
 
-    def test_catalog_reaches_model_without_loading_instruction_bodies(self):
+    def test_catalog_is_listed_on_demand_without_loading_instruction_bodies(self):
+        # The catalog no longer rides in the context: it was removed from the system
+        # prompt to keep the cached prefix stable and short (tools/skill_router hints
+        # per message instead). The model still browses it with skills(action="list").
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('Find a relevant workflow')
         context = json.dumps(core.historico)
-        self.assertIn('Test workflow', context)
+        self.assertNotIn('Test workflow', context)
         self.assertNotIn('WORKFLOW_MARKER', context)
+        listed = core._executar_uma_chamada('skills', {'action': 'list'})
+        self.assertIn('Test workflow', listed)
+        self.assertNotIn('WORKFLOW_MARKER', listed)
         self.assertEqual(core._active_skills, {})
 
     def test_model_loaded_body_stays_in_its_tool_result_until_released(self):
@@ -191,22 +197,22 @@ class SkillsTests(unittest.TestCase):
         self.assertIn('UPDATED_WORKFLOW', json.dumps(core.historico))
         self.assertNotIn('WORKFLOW_MARKER', json.dumps(core.historico))
 
-    def test_catalog_is_one_stable_message_near_the_system_prompt(self):
+    def test_skill_changes_never_touch_the_merged_system_prompt(self):
+        # There is no catalog message any more (removed to keep the prefix stable and
+        # short), so neither activation nor a new skill file can change the system prompt.
         from App.harness import merge_system_messages
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('First request')
-        catalog = next(m for m in core.historico if m.get('_skill_catalog'))
-        position = core.historico.index(catalog)
         system = merge_system_messages(core.historico)[0]['content']
         core._preparar_toolkit('/skill example second request')
         core._preparar_toolkit('Third request')
-        self.assertIs(core.historico[position], catalog)
-        self.assertEqual(sum(bool(m.get('_skill_catalog')) for m in core.historico), 1)
         # Activation must not touch the merged system prompt llama.cpp caches.
         self.assertEqual(merge_system_messages(core.historico)[0]['content'], system)
         (self.root/'added.md').write_text('---\ndescription: Added later\n---\nAdded', encoding='utf-8')
         core._preparar_toolkit('Fourth request')
-        self.assertIn('Added later', next(m for m in core.historico if m.get('_skill_catalog'))['content'])
+        self.assertEqual(merge_system_messages(core.historico)[0]['content'], system)
+        self.assertNotIn('Added later', json.dumps(core.historico))
+        self.assertIn('Added later', core._executar_uma_chamada('skills', {'action': 'list'}))
 
     def test_bridge_lists_and_turns_off_active_skills_but_not_mid_reply(self):
         import threading
