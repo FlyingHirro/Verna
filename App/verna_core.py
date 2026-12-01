@@ -373,6 +373,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._action_continuity = collections.deque(maxlen=40)
         self._task_actions = collections.deque(maxlen=40)
         self._turn_actions = []  # {'tool', 'status'} of every call this turn, for the evidence ledger
+        self._pending_writes = {}  # refused unread overwrites, applied by overwrite=true without resending
         self._context_compacted = False
         self._plan = None
         self._tool_state_lock = threading.RLock()
@@ -1679,6 +1680,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         args = operation_guard.prepare(nome, self._project_arguments(nome, args))
         if nome == 'file_ops' and args.get('action') == 'write' and not args.get('overwrite'):
             args = self._overwrite_if_read(args)
+        if nome == 'file_ops' and args.get('action') == 'write':
+            args, refusal = self._keep_or_apply_refused_write(args)
+            if refusal is not None:
+                return refusal
         with operation_guard.guard(nome, args, self._observed_files) as verify:
             paths = [p for p, write in operation_guard.resources(nome, args)
                      if write and p != '*' and not p.startswith('browser:')]
@@ -1705,6 +1710,45 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if result['error']:
                     result['error']['retryable'] = False
             return tool_result.dumps(result)
+
+    def _keep_or_apply_refused_write(self, args):
+        """(args, refusal): never make the model decode a big write twice.
+
+        A write over an existing file nobody read in this conversation is refused, but its
+        content is kept: the refusal shows what the file holds now, and a follow-up write
+        with overwrite=true and no text applies the kept content, unless the file changed
+        since. Re-sending a 20k-character file costs minutes on a local GPU.
+        """
+        path = args.get('path')
+        if not isinstance(path, str) or not path.strip():
+            return args, None
+        key = os.path.normcase(os.path.abspath(path))
+        has_content = 'text' in args or 'lf_lines' in args
+        if args.get('overwrite') and not has_content:
+            kept = self._pending_writes.pop(key, None)
+            if kept and kept['stamp'] == operation_guard.stamp(path):
+                return {**args, **kept['content']}, None
+            if kept:
+                return args, tool_result.dumps(
+                    'The file changed since that write was refused, so the kept content was dropped. Read it and '
+                    'write again.', 'conflict')
+            return args, None
+        if args.get('overwrite') or not has_content or not os.path.isfile(path):
+            return args, None
+        try:
+            with open(path, encoding=args.get('encoding') or 'utf-8-sig', errors='replace') as source:
+                current = source.read(2001)
+        except OSError:
+            return args, None
+        self._pending_writes[key] = {'stamp': operation_guard.stamp(path),
+                                     'content': {k: args[k] for k in ('text', 'lf_lines') if k in args}}
+        while len(self._pending_writes) > 5:
+            self._pending_writes.pop(next(iter(self._pending_writes)))
+        return args, tool_result.dumps({
+            'error': (f'{path} already exists and was not read in this conversation; its current content is in '
+                      '`existing`. To replace it with what you just sent, call file_ops write with this path and '
+                      'overwrite=true and no text: the content was kept, no need to resend it.'),
+            'existing': current[:2000] + ('…' if len(current) > 2000 else '')}, 'conflict')
 
     def _snapshot_folder(self, folder):
         """File hashes of a project folder for a test receipt (never the home folder or a drive root)."""

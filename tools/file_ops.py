@@ -8,7 +8,7 @@ from tools.directory_listing import list_directory
 from tools.text_reader import READ_PROPERTIES, read_text_page
 from tools.file_editing import MAX_EDIT_BYTES, EditConflict, edit_text, write_text, revision
 from tools.repository_search import search
-from tools import write_file
+from tools import tool_result, write_file
 
 MAX_READ_FILES_SCHEMA = 20
 
@@ -52,7 +52,9 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
 # constrained decoding enforce the arguments required by each operation.
 SCHEMA['function']['parameters']['anyOf'] = [
     {'properties': {'action': {'enum': ['write', 'append']}},
-     'oneOf': [{'required': ['text']}, {'required': ['lf_lines']}]},
+     # overwrite=true alone confirms a refused write with its kept content (see VernaCore).
+     'anyOf': [{'required': ['text']}, {'required': ['lf_lines']},
+               {'properties': {'overwrite': {'const': True}}, 'required': ['overwrite']}]},
     {'properties': {'action': {'enum': ['edit']}}, 'anyOf': [
         {'required': ['find', 'replacement']}, {'required': ['lines', 'replacement', 'expected_revision']},
         {'required': ['symbol', 'replacement']}, {'required': ['edits']}]},
@@ -197,6 +199,11 @@ def run(args):
     if action == "read" and "paths" in args:
         return result(read_many(path, args))
     if action == "read":
+        if path.is_dir():
+            # Opening a folder raises "Permission denied" on Windows; list it instead of a wasted round.
+            listing = tool_result.normalize(list_directory(path, args))
+            data = listing['data'] if isinstance(listing['data'], dict) else {'listing': listing['data']}
+            return result({**data, 'note': f'{path} is a folder, so it was listed; read a file inside it.'})
         return result(_read_one(path, args))
     if action in {"write", "append"}:
         return result(write_text(path, args, append=action == "append"))
