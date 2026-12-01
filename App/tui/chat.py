@@ -84,6 +84,7 @@ class ChatScreen(Screen):
         """Steps from update_plan / a progress event: the transcript's checklist, and the strip
         above the prompt while the turn runs."""
         checklist = self.transcript.plan(steps)
+        self._turn_steps = list(checklist.steps)
         if self.busy:
             self.plan_strip.show(checklist.steps)
 
@@ -178,6 +179,10 @@ class ChatScreen(Screen):
     # --- turn lifecycle ---------------------------------------------------------
 
     def begin_turn(self, text: str) -> None:
+        card = getattr(self.app, '_local_card', None)
+        if card is not None and not card.done:
+            card.answer('keep')  # A new message instead of y: the plan card stands down.
+        self._turn_steps = []
         self._turn_started = time.monotonic()
         self._started.clear()
         self._answered = False
@@ -213,6 +218,8 @@ class ChatScreen(Screen):
             line = ledger_line(getattr(result, 'ledger', None))
             if line:
                 transcript.status(line)
+        if status == 'completed' and getattr(self.app, 'mode', None) == 'plan':
+            self.app.show_plan_card(getattr(self, '_turn_steps', []))
 
     def add_receipt(self) -> None:
         """The turn's receipt line: time, model rounds, tokens, cache (App.tui.cost)."""

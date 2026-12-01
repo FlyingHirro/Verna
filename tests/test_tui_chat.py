@@ -315,6 +315,57 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             self.assertFalse(strip.display)
 
+    async def plan_mode(self, app, pilot):
+        await pilot.pause()
+        await pilot.press('tab', 'tab')
+        await pilot.pause()
+        self.assertEqual(app.mode, 'plan')
+
+    async def test_plan_turn_ends_with_a_plan_card_and_y_goes_in_auto(self):
+        from App.tui.cards import PlanCard
+        plan = {'plan': [{'step': 'Add GlanceSheet', 'status': 'pending'}, {'step': 'Delete side.py', 'status': 'pending'}]}
+        session = ScriptSession([tool('update_plan', plan), delta('Here is the plan.')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.plan_mode(app, pilot)
+            await self.send(app, pilot, 'plan it')
+            card = self.transcript(app).query_one(PlanCard)
+            self.assertIs(app.active_card(), card)
+            self.assertIn('1  Add GlanceSheet', card.plain)
+            self.assertIn('2  Delete side.py', card.plain)
+            self.assertIn('y go, in auto', card.plain)
+            session.script = [delta('doing it')]
+            await pilot.press('y')
+            await self.wait_for(pilot, lambda: app.turns_finished == 2)
+            self.assertEqual(app.mode, 'auto')
+            self.assertEqual(session.calls[1]['text'], 'Go ahead with the plan.')
+            self.assertEqual(card.plain, '→ going ahead in auto')
+
+    async def test_plan_card_without_steps_and_keep_planning(self):
+        from App.tui.cards import PlanCard
+        session = ScriptSession([delta('Some thoughts, no steps.')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.plan_mode(app, pilot)
+            await self.send(app, pilot, 'think')
+            card = self.transcript(app).query_one(PlanCard)
+            self.assertEqual(card.plain, 'y go, in auto   n keep planning')
+            await pilot.press('n')
+            await pilot.pause(0.2)
+            self.assertEqual(len(session.calls), 1)
+            self.assertEqual(app.mode, 'plan')
+            self.assertEqual(card.plain, '→ kept planning')
+            self.assertIs(app.focused, app.screen.query_one('#prompt'))
+
+    async def test_chat_turn_has_no_plan_card(self):
+        from App.tui.cards import PlanCard
+        session = ScriptSession([delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hi')
+            self.assertEqual(len(list(self.transcript(app).query(PlanCard))), 0)
+
     async def test_context_event_updates_ribbon(self):
         session = ScriptSession([ev('text', kind='context', used=9000, maximum=76800, rate=31)])
         app = self.app(session)

@@ -269,3 +269,32 @@ class MenuCard(Card):
             row.append(label, style=f"bold {colours['foreground']}" if selected else colours['foreground'])
             lines.append(row)
         return lines
+
+
+class PlanCard(Card):
+    """The end of a plan-mode turn: y switches to auto and goes ahead, n keeps planning (Esc too).
+    Lists the turn's update_plan steps when it had any."""
+
+    default = 'keep'
+    title = 'proposed plan'
+    GO_TEXT = 'Go ahead with the plan.'
+
+    def __init__(self, steps=(), on_answer=None, **kwargs):
+        super().__init__(None, on_answer, **kwargs)
+        self.steps = [(str(step), status) for step, status in steps or []]
+        self.keys = {'y': 'go', 'n': 'keep'}
+
+    def hint_keys(self) -> list:
+        return [('y', 'go, in auto'), ('n', 'keep planning')]
+
+    def resolved_text(self, value) -> str:
+        return '→ going ahead in auto' if value == 'go' else '→ kept planning'
+
+    def body_lines(self, colours) -> list:
+        lines = []
+        for n, (step, _status) in enumerate(self.steps, 1):
+            row = Text(no_wrap=True, overflow='ellipsis')
+            row.append(f'{n}  ', style=colours['verna-faint'])
+            row.append(step, style=colours['foreground'])
+            lines.append(row)
+        return lines

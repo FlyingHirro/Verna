@@ -31,7 +31,7 @@ from App.tui import RESTART_EXIT_CODE, cost, side
 from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
 from App.tui.changes import ChangesModal, UndoModal, changed_tasks, count_files
 from App.tui.chat import ChatScreen
-from App.tui.cards import ApprovalCard, Card, MenuCard
+from App.tui.cards import ApprovalCard, Card, MenuCard, PlanCard
 from App.tui.modals import HelpModal
 from App.tui.palette import VernaCommands
 from App.tui.pickers import (NEW_CONVERSATION, FileFinderModal, ListModal, PickerModal, SessionsModal,
@@ -992,6 +992,26 @@ class VernaApp(App):
         self._request = (card, reply)
         self.chat.transcript.add_card(card)
         self.chat.show_hints()
+
+    def show_plan_card(self, steps) -> None:
+        """A finished plan-mode turn: go ahead in auto, or keep planning."""
+        chat = self.chat
+        if chat is None or not chat.is_mounted:
+            return
+        card = PlanCard(steps)
+
+        def answered(answer, card=card):
+            if self._local_card is card:
+                self._local_card = None
+            self.after_card(card, answer)
+            if answer == 'go':
+                self.mode = 'auto'
+                self.call_later(self.handle_line, PlanCard.GO_TEXT)
+
+        card.on_answer = answered
+        self._local_card = card
+        chat.transcript.add_card(card)
+        chat.show_hints()
 
     def active_card(self):
         """The newest card still waiting for an answer, if any."""
