@@ -1782,9 +1782,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         met, unmet = check_expect(expect, result['data'])
         result['data']['expect'] = {'met': met, **({'unmet': unmet} if unmet else {})}
         if not met:
+            launch = result['data'].get('error')  # e.g. the program could not be started at all
+            detail = '; '.join(unmet) + (f' ({str(launch)[:300]})' if launch else '')
             result.update(ok=False, status='error',
-                          error={'code': 'error', 'message': 'expectation not met: ' + '; '.join(unmet),
-                                 'retryable': None})
+                          error={'code': 'error', 'message': 'expectation not met: ' + detail, 'retryable': None})
         elif not result['ok'] and 'exit_code' in expect:
             # The declared exit code was met (e.g. a check expected to exit 1): that is success.
             result.update(ok=True, status='ok', error=None)

@@ -192,6 +192,9 @@ def run(args: dict) -> str:
     if argv is None and _json_argv(command):
         argv, command = _json_argv(command), ''
         args = {**args, 'argv': argv, 'command': ''}
+    elif isinstance(argv, list) and len(argv) == 1 and isinstance(argv[0], str) and _json_argv(argv[0].strip()):
+        argv = _json_argv(argv[0].strip())  # argv=['["python", "-m", "pytest"]'] means that array
+        args = {**args, 'argv': argv}
     if argv is not None:
         if not isinstance(argv, list) or not argv or any(not isinstance(a, str) or '\0' in a for a in argv) or not argv[0]:
             raise ValueError('argv must be a nonempty array of strings without NUL characters')

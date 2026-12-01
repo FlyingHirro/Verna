@@ -64,6 +64,23 @@ class JsonArgvInACommandString(unittest.TestCase):
         self.assertIn('42', result['data']['stdout'])
 
 
+class JsonArgvInsideArgv(unittest.TestCase):
+    """Seen in the final eval: argv=['["python", "-m", "unittest"]'] failed to launch."""
+
+    def test_a_one_item_argv_holding_a_json_array_runs_as_that_array(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            argv = [json.dumps([sys.executable, '-c', 'print(6 * 7)'])]
+            result = tool_result.normalize(run_command.run({'argv': argv, 'cwd': cwd}))
+        self.assertTrue(result['ok'], result['error'])
+        self.assertIn('42', result['data']['stdout'])
+
+    def test_an_unmet_expectation_names_the_launch_error(self):
+        from App.verna_core import VernaCore
+        result = VernaCore._apply_expect({'exit_code': 0}, tool_result.normalize(
+            {'exit_code': None, 'error': 'Cannot start: [WinError 2] file not found', 'stdout': '', 'stderr': ''}))
+        self.assertIn('WinError 2', result['error']['message'])
+
+
 class LongCommandsMoveToTheBackground(unittest.TestCase):
     def test_the_default_hard_limit_is_generous(self):
         with patch.object(process_session, 'launch', return_value={'running': False, 'exit_code': 0,
