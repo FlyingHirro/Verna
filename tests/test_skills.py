@@ -296,7 +296,9 @@ class SkillsTests(unittest.TestCase):
     def test_active_workflow_survives_context_pruning(self):
         core = VernaCore(None, persistir=False)
         core._preparar_toolkit('/skill example perform the task')
-        core.max_historico_tokens = core._tamanho_historico() + 100
+        # Room for the compaction handoff: an offline cap below system size + 450 is raised
+        # to keep one (see _podar_historico), which would make this check depend on prompt length.
+        core.max_historico_tokens = core._tamanho_historico() + 600
         core.historico.append({'role':'user','content':'old data '*2000})
         core._mensagem_tarefa = {'role':'user','content':'current request'}
         core.historico.append(core._mensagem_tarefa)
