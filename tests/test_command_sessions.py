@@ -219,7 +219,8 @@ class CommandSessionTests(unittest.TestCase):
             self.assertEqual(report['passed'], expected == actual, report)
 
     def test_invalid_arguments_fail_before_process_start(self):
-        for args in ({'command': 'x', 'argv': ['x']}, {'argv': []}, {'command': 'x', 'timeout': float('nan')},
+        # command + argv naming the same command runs argv (2026-12-01); conflicting ones still fail here.
+        for args in ({'command': 'y', 'argv': ['x']}, {'command': 'x --a', 'argv': ['x', '--b']}, {'argv': []}, {'command': 'x', 'timeout': float('nan')},
                      {'command': 'x', 'cwd': str(self.root / 'missing')}, {'command': 'x', 'env': {'X': 1}},
                      {'command': 'x', 'max_output_chars': 1}):
             with self.subTest(args=args), patch.object(process_session.CommandSession, '_run') as launch:

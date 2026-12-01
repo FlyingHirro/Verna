@@ -381,6 +381,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._recent_calls = collections.deque(maxlen=REPEAT_LIMIT - 1)
         self._single_read_rounds = 0   # consecutive rounds that read exactly one file
         self._read_hint_given = False
+        self._single_edit_rounds = 0   # consecutive rounds that made exactly one file change
+        self._edit_hint_given = False
         self._last_call_error = {}  # fingerprint -> error message of its latest real run (None if ok)
         self._context_summary = ''
         self._continuity_snapshot = None
@@ -1528,6 +1530,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             index = end
         self._ultimos_resultados = outcomes
         self._hint_batched_reads(chamadas, outcomes)
+        self._hint_batched_edits(chamadas, outcomes)
         if outcomes:
             self._failed_tool_batches = (self._failed_tool_batches + 1
                                          if all(not item['ok'] for item in outcomes) else 0)
@@ -1559,6 +1562,28 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._last_call_error.clear()
         self._single_read_rounds = 0
         self._read_hint_given = False
+        self._single_edit_rounds = 0
+        self._edit_hint_given = False
+
+    def _add_hint(self, text):
+        envelope = tool_result.normalize(self.historico[-1]['content'])
+        if isinstance(envelope['data'], dict):
+            envelope['data'] = {**envelope['data'], 'hint': text}
+            self.historico[-1]['content'] = json.dumps(envelope, ensure_ascii=False, default=str)
+
+    def _hint_batched_edits(self, chamadas, outcomes):
+        """After a second one-change round in a row, suggest sending independent changes together, once per turn.
+
+        Measured on cross_module_refactor: five independent edits went out as five rounds,
+        11-20 s each, where one response could carry them all.
+        """
+        single = (len(chamadas) == 1 and chamadas[0][0] == 'file_ops' and isinstance(chamadas[0][1], dict)
+                  and chamadas[0][1].get('action') in {'edit', 'write'} and bool(outcomes) and outcomes[0]['ok'])
+        self._single_edit_rounds = self._single_edit_rounds + 1 if single else 0
+        if self._single_edit_rounds == 2 and not self._edit_hint_given and self.historico:
+            self._edit_hint_given = True
+            self._add_hint('You are making one change per turn, and every turn is a full model round. Send the '
+                           'remaining independent edits/writes (and the test command) in the same response.')
 
     def _hint_batched_reads(self, chamadas, outcomes):
         """After a second one-file read round in a row, suggest paths=[...] once per turn.
@@ -1572,12 +1597,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._single_read_rounds = self._single_read_rounds + 1 if single else 0
         if self._single_read_rounds == 2 and not self._read_hint_given and self.historico:
             self._read_hint_given = True
-            envelope = tool_result.normalize(self.historico[-1]['content'])
-            if isinstance(envelope['data'], dict):
-                envelope['data'] = {**envelope['data'], 'hint': (
-                    'You are reading one file per turn, and every turn is a full model round. Read the '
-                    'remaining files you need in ONE call: file_ops action=read, path=".", paths=[...] (globs work).')}
-                self.historico[-1]['content'] = json.dumps(envelope, ensure_ascii=False, default=str)
+            self._add_hint('You are reading one file per turn, and every turn is a full model round. Read the '
+                           'remaining files you need in ONE call: file_ops action=read, path=".", paths=[...] (globs work).')
 
     def _remember_call_outcome(self, nome, args, outcome):
         if nome in _REPEATABLE_TOOLS or not isinstance(args, dict):

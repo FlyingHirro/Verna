@@ -83,8 +83,10 @@ class AgentPowerTests(unittest.TestCase):
     def test_invalid_plan_does_not_replace_valid_state(self):
         self.core._executar_uma_chamada('update_plan', {'plan': [{'step': 'Inspect', 'status': 'pending'}]})
         before = copy.deepcopy(self.core._plan)
+        # Duplicate steps are invalid. (Two in_progress steps became valid on 2026-12-01:
+        # refusing them cost a round and taught the model to work one step per round.)
         result = self.core._run_recorded_tool('update_plan', {}, lambda: self.core._executar_uma_chamada(
-            'update_plan', {'plan': [{'step': 'A', 'status': 'in_progress'}, {'step': 'B', 'status': 'in_progress'}]}))
+            'update_plan', {'plan': [{'step': 'A', 'status': 'in_progress'}, {'step': 'A', 'status': 'pending'}]}))
         self.assertFalse(tool_result.normalize(result)['ok'])
         self.assertEqual(self.core._plan, before)
 

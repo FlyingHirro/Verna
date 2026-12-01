@@ -4,7 +4,8 @@ import copy
 SCHEMA = {'type': 'function', 'function': {
     'name': 'update_plan',
     'description': ('Record or revise a short plan for a substantial task. Supply the whole plan, '
-                    'mark finished steps completed and at most one step in_progress. Plans survive '
+                    'mark finished steps completed and the ones under way in_progress (independent steps may run '
+                    'together). Send it in the same response as the work it describes. Plans survive '
                     'context compaction and explicit task continuation; persistent chats also retain '
                     'task checkpoints across restart. Progress is not verification; finish '
                     'pending steps or explain an incomplete result before ending the task.'),
@@ -28,8 +29,6 @@ def validate(args):
             raise ValueError('Plan steps must contain text.')
     if len({item['step'] for item in plan}) != len(plan):
         raise ValueError('Plan steps must be distinct.')
-    if sum(item['status'] == 'in_progress' for item in plan) > 1:
-        raise ValueError('Only one plan step may be in_progress.')
     return {'plan': plan, 'explanation': args.get('explanation', '').strip()}
 
 

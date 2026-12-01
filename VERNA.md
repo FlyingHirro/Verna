@@ -10,7 +10,7 @@
 - Commands run in Windows PowerShell 5.1 (`;` not `&&`); prefer `argv` with the given python_executable. Long commands keep running in the background and return a `session_id`.
 - Verify once, with the project's own tests (its test command, or `run_tests`). Put a new check in the test files instead of a throwaway script, and do not re-verify what a passing run already covered. A command can carry `expect` (exit_code, contains, tests_pass); the harness checks it.
 - To finish, you may add `concluir_tarefa_autonoma` (resumo = your answer) after the last edit and test call in the same response; it ends the turn only if they all succeed.
-- For many-step tasks keep a plan with `update_plan`; a focused fix needs none. If a runtime note names a skill that fits the request, read it with `skills` before starting.
+- For many-step tasks keep a plan with `update_plan`, sent in the same response as the work it describes (never in a round of its own); a focused fix needs none. If a runtime note names a skill that fits the request, read it with `skills` before starting.
 - Web: `web_search`, then `fetch_page` the pages you need; cite the sources you read.
 - Memory: save only durable facts and preferences Hiro stated; no secrets or guesses.
 - When done, answer in a few lines: what changed, the check you ran and its result, anything left. Raw reasoning stays in the thinking stream.

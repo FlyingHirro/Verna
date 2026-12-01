@@ -135,10 +135,34 @@ def _json_argv(command):
     return None
 
 
+_QUOTED_PROGRAM = re.compile(r'''^\s*(["'])([^"']*(?:[\\/][^"']*|\.(?:exe|cmd|bat|com|ps1)))\1(?=\s|$)''', re.I)
+
+
+def _call_quoted_program(command):
+    """PowerShell reads `"C:/x/python.exe" -m pytest` as a string followed by junk; `&` runs it."""
+    if _QUOTED_PROGRAM.match(command) and not command.lstrip().startswith('&'):
+        return '& ' + command.lstrip()
+    return command
+
+
+def _same_command(command, argv):
+    """`python -m x` and ['C:/venv/python.exe', '-m', 'x'] are one command; anything else conflicts."""
+    import shlex
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+        return False
+    try:
+        tokens = shlex.split(command.replace('\\', '/'))
+    except ValueError:
+        return False
+    stem = lambda program: Path(program.replace('\\', '/')).stem.lower()  # noqa: E731
+    return bool(tokens) and stem(tokens[0]) == stem(argv[0]) and tokens[1:] == [a.replace('\\', '/') for a in argv[1:]]
+
+
 def shell_argv(command, shell='auto'):
     if shell == 'auto':
         shell = 'powershell' if os.name == 'nt' else 'sh'
     if shell in {'powershell', 'pwsh'}:
+        command = _call_quoted_program(command)
         binary = 'powershell.exe' if shell == 'powershell' else 'pwsh'
         encoding = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); $OutputEncoding = [Console]::OutputEncoding; '
         return [binary, '-NoProfile', '-NonInteractive', '-Command', encoding + command]
@@ -186,8 +210,13 @@ def run(args: dict) -> str:
     if not isinstance(command, str):
         raise ValueError('command must be text')
     command = command.strip()
+    note = None
     if command and argv is not None:
-        raise ValueError('Supply exactly one of command or argv')
+        if not _same_command(command, argv):
+            raise ValueError('Supply exactly one of command or argv')
+        # Both name the same command: run argv instead of refusing (a refusal costs a model round).
+        command, note = '', 'Both command and argv were given; ran argv and ignored command.'
+        args = {**args, 'command': ''}
     timeout = process_session.number(args, 'timeout', DEFAULT_HARD_LIMIT, 1, 1800)
     if argv is None and _json_argv(command):
         argv, command = _json_argv(command), ''
@@ -198,7 +227,11 @@ def run(args: dict) -> str:
     if argv is not None:
         if not isinstance(argv, list) or not argv or any(not isinstance(a, str) or '\0' in a for a in argv) or not argv[0]:
             raise ValueError('argv must be a nonempty array of strings without NUL characters')
-        return _execute(argv, timeout, args)
+        if note is None:
+            return _execute(argv, timeout, args)
+        report = _launch(argv, timeout, args)
+        report['note'] = note
+        return process_session.encode_report(report)
     if not command or len(command) > 100000 or '\0' in command:
         raise ValueError('command is required (maximum 100000 characters, no NUL)')
     if command == 'pip_install':
@@ -222,11 +255,16 @@ def run(args: dict) -> str:
         return _execute(COMMANDS[command], process_session.number(args, 'timeout', 10, 1, 1800), args)
     shell = args.get('shell', 'auto')
     report = _launch(shell_argv(command, shell), timeout, args)
-    if shell == 'auto' and os.name == 'nt' and _powershell_could_not_parse(report) and git_bash():
-        # Nothing ran: PowerShell refused the text while parsing. Bash syntax (&&, export)
-        # is the usual cause, so run it in the shell it was written for and say so.
-        retried = _launch(shell_argv(command, 'bash'), timeout, args)
-        retried['shell_retry'] = ('Windows PowerShell could not parse this command (nothing ran), so it ran in '
-                                  'Git Bash instead. Use shell="bash" for bash syntax.')
-        report = retried
+    report = retry_in_bash(command, shell, report, lambda argv: _launch(argv, timeout, args))
     return process_session.encode_report(report)
+
+
+def retry_in_bash(command, shell, report, launch):
+    """Nothing ran: PowerShell refused the text while parsing. Bash syntax (&&, export)
+    is the usual cause, so run it in the shell it was written for and say so."""
+    if shell != 'auto' or os.name != 'nt' or not _powershell_could_not_parse(report) or not git_bash():
+        return report
+    retried = launch(shell_argv(command, 'bash'))
+    retried['shell_retry'] = ('Windows PowerShell could not parse this command (nothing ran), so it ran in '
+                              'Git Bash instead. Use shell="bash" for bash syntax.')
+    return retried

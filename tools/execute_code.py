@@ -44,8 +44,14 @@ def run(args, foreground=True):
                 [working_dir] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
             )
         wait = min(timeout, _run_command.FOREGROUND_SECONDS) if foreground else None
-        return process_session.encode_report(process_session.launch(command, working_dir, env, timeout, args,
-                                             cleanup=temp.cleanup, origin_tool='execute_code', foreground=wait))
+        report = process_session.launch(command, working_dir, env, timeout, args,
+                                        cleanup=temp.cleanup, origin_tool='execute_code', foreground=wait)
+        if language == 'shell':
+            report = _run_command.retry_in_bash(
+                code, args.get('shell', 'auto'), report,
+                lambda argv: process_session.launch(argv, working_dir, env, timeout, args,
+                                                    origin_tool='execute_code', foreground=wait))
+        return process_session.encode_report(report)
     except BaseException:
         temp.cleanup()
         raise
