@@ -128,7 +128,7 @@ ChatScreen {
     padding: 1 2 0 2;
     scrollbar-size-vertical: 1;
     scrollbar-background: $background;
-    scrollbar-color: $panel-lighten-2;
+    scrollbar-color: $verna-faint;
     scrollbar-color-hover: $verna-muted;
     scrollbar-color-active: $primary;
 }
@@ -164,7 +164,7 @@ ToolBlock {
     margin: 0 0 1 2;
     padding: 0 1;
     background: $surface;
-    border: round $panel-lighten-2;
+    border: round $verna-faint;
 }
 
 ToolBlock.-error {
@@ -217,8 +217,8 @@ CommandHints {
     height: auto;
     max-height: 45%;
     margin: 0 0 1 0;
-    background: $panel;
-    border: round $panel-lighten-2;
+    background: $verna-sheet;
+    border: round $verna-faint;
     padding: 0 1;
 }
 
@@ -239,8 +239,8 @@ ConfirmModal, MenuModal, HelpModal {
     max-width: 96;
     height: auto;
     max-height: 90%;
-    background: $surface;
-    border: round $panel-lighten-2;
+    background: $verna-sheet;
+    border: round $verna-faint;
     padding: 1 2;
 }
 
@@ -260,7 +260,7 @@ ConfirmModal, MenuModal, HelpModal {
     max-height: 18;
     scrollbar-size-vertical: 1;
     scrollbar-background: $surface;
-    scrollbar-color: $panel-lighten-2;
+    scrollbar-color: $verna-faint;
 }
 
 .modal-preview {
@@ -271,7 +271,7 @@ ConfirmModal, MenuModal, HelpModal {
 }
 
 .modal-preview.-command, .modal-preview.-code {
-    border: round $panel-lighten-2;
+    border: round $verna-faint;
     background: $background;
 }
 
@@ -295,7 +295,7 @@ ConfirmModal, MenuModal, HelpModal {
 
 #menu-custom {
     margin-top: 1;
-    border: tall $panel-lighten-2;
+    border: tall $verna-faint;
     background: $background;
 }
 
@@ -328,7 +328,7 @@ ConfirmModal, MenuModal, HelpModal {
     margin: 1 2 0 0;
     scrollbar-size-vertical: 1;
     scrollbar-background: $surface;
-    scrollbar-color: $panel-lighten-2;
+    scrollbar-color: $verna-faint;
 }
 
 .side-section {
@@ -340,7 +340,7 @@ ConfirmModal, MenuModal, HelpModal {
 CommandOutput {
     padding: 0 0 0 2;
     margin: 0 0 1 0;
-    border-left: outer $panel-lighten-2;
+    border-left: outer $verna-faint;
 }
 
 /* --- pickers: models, effort, sessions, skills, files, themes ------------- */

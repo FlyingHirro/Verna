@@ -20,23 +20,29 @@ from App.tui.cost import cached_share
 
 # Fallbacks for the theme variables the screens read (see VernaApp.get_theme_variable_defaults).
 PALETTE = {
-    'verna-ver': '#626a7e',
-    'verna-na': '#f2f4f8',
-    'verna-muted': '#8a91a5',
-    'verna-text': '#e4e7ee',
-    'mode-chat': '#f2f4f8',
-    'mode-auto': '#9ece6a',
-    'mode-plan': '#7aa2f7',
+    'verna-ver': '#8a90a3',   # Home wordmark (removed with the logo).
+    'verna-na': '#e9e7e2',
+    'verna-text': '#e9e7e2',
+    'verna-muted': '#aaaeb9',
+    'verna-faint': '#8a90a3',
+    'verna-dock': '#1e2229',
+    'verna-sheet': '#20252e',
+    'verna-highlight': '#282e38',
+    'mode-chat': '#acbafa',
+    'mode-auto': '#8fc9ae',
+    'mode-plan': '#dcc28b',
+    'diff-add': '#a8dec0',
+    'diff-del': '#f3b8b8',
 }
 _THEME_FALLBACKS = {
-    'primary': '#f2f4f8',
-    'secondary': '#7aa2f7',
-    'success': '#9ece6a',
-    'warning': '#e0af68',
-    'error': '#f7768e',
-    'foreground': '#e4e7ee',
-    'background': '#0e1016',
-    'panel': '#1a1e29',
+    'primary': '#acbafa',
+    'secondary': '#acbafa',
+    'success': '#8fc9ae',
+    'warning': '#dcc28b',
+    'error': '#ed9d9d',
+    'foreground': '#e9e7e2',
+    'background': '#181b20',
+    'panel': '#282e38',
 }
 SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 SPIN_SECONDS = 0.08

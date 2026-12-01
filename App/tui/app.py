@@ -47,36 +47,38 @@ HISTORY_PAGES = 200  # Export reads at most this many history pages.
 IDLE_POLL_SECONDS = 1.0  # Between turns, events that arrived meanwhile (model switches) are read this often.
 clock = time.monotonic
 
-VERNA_DARK = Theme(
+VERNA_DARK = Theme(  # DESIGN.md "Grafite".
     name='verna-dark',
-    primary='#f2f4f8',  # The accent is white (it was orange).
-    secondary='#7aa2f7',
-    accent='#f2f4f8',
-    foreground='#e4e7ee',
-    background='#0e1016',
-    surface='#151821',
-    panel='#1a1e29',
-    success='#9ece6a',
-    warning='#e0af68',
-    error='#f7768e',
+    primary='#acbafa',
+    secondary='#acbafa',
+    accent='#acbafa',
+    foreground='#e9e7e2',
+    background='#181b20',
+    surface='#1e2229',
+    panel='#282e38',
+    success='#8fc9ae',
+    warning='#dcc28b',
+    error='#ed9d9d',
     dark=True,
     variables=dict(PALETTE),
 )
-VERNA_LIGHT = Theme(
+VERNA_LIGHT = Theme(  # DESIGN.md "Papel".
     name='verna-light',
-    primary='#1f2330',  # White would vanish on the light background: near-black instead.
-    secondary='#2f5bb7',
-    accent='#1f2330',
-    foreground='#1f2330',
-    background='#f7f5f0',
-    surface='#ebe7de',
-    panel='#e0dbcf',
-    success='#3d7a1f',
-    warning='#9a6a00',
-    error='#c22d48',
+    primary='#4e5ea3',
+    secondary='#4e5ea3',
+    accent='#4e5ea3',
+    foreground='#292d37',
+    background='#faf9f6',
+    surface='#f1f0ed',
+    panel='#e7e7e5',
+    success='#3d7a5a',
+    warning='#8a6512',
+    error='#ad3549',
     dark=False,
-    variables={'verna-ver': '#8a8f9c', 'verna-na': '#1f2330', 'verna-muted': '#5f6575',
-               'verna-text': '#1f2330', 'mode-chat': '#1f2330', 'mode-auto': '#3d7a1f', 'mode-plan': '#2f5bb7'},
+    variables={'verna-ver': '#666b78', 'verna-na': '#292d37', 'verna-text': '#292d37', 'verna-muted': '#5e6370',
+               'verna-faint': '#666b78', 'verna-dock': '#f1f0ed', 'verna-sheet': '#ffffff',
+               'verna-highlight': '#e7e7e5', 'mode-chat': '#4e5ea3', 'mode-auto': '#3d7a5a', 'mode-plan': '#8a6512',
+               'diff-add': '#2f7a52', 'diff-del': '#ad3549'},
 )
 VERNA_CONTRAST = Theme(
     name='verna-contrast',
@@ -91,8 +93,10 @@ VERNA_CONTRAST = Theme(
     warning='#ffd700',
     error='#ff5f5f',
     dark=True,
-    variables={'verna-ver': '#bcbcbc', 'verna-na': '#ffffff', 'verna-muted': '#d0d0d0',
-               'verna-text': '#ffffff', 'mode-chat': '#ffffff', 'mode-auto': '#5fff5f', 'mode-plan': '#5fd7ff'},
+    variables={'verna-ver': '#bcbcbc', 'verna-na': '#ffffff', 'verna-text': '#ffffff', 'verna-muted': '#d0d0d0',
+               'verna-faint': '#bcbcbc', 'verna-dock': '#0c0c0c', 'verna-sheet': '#1c1c1c',
+               'verna-highlight': '#303030', 'mode-chat': '#ffffff', 'mode-auto': '#5fff5f', 'mode-plan': '#ffd700',
+               'diff-add': '#5fff5f', 'diff-del': '#ff5f5f'},
 )
 THEMES = {theme.name: theme for theme in (VERNA_DARK, VERNA_LIGHT, VERNA_CONTRAST)}
 THEME_LABELS = {'verna-dark': 'Verna dark', 'verna-light': 'Verna light', 'verna-contrast': 'Verna high contrast'}

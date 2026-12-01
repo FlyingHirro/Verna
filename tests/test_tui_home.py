@@ -161,30 +161,13 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(panel.styles.border_left[1], Color.parse(app.theme_variables['mode-' + app.mode]))
 
-    async def test_accent_is_white_in_verna_dark(self):
-        from App.tui.app import THEMES
-        dark, light, contrast = THEMES['verna-dark'], THEMES['verna-light'], THEMES['verna-contrast']
-        white = '#f2f4f8'
-        self.assertEqual((dark.primary, dark.accent), (white, white))
-        self.assertEqual((dark.variables['verna-na'], dark.variables['mode-chat']), (white, white))
-        self.assertEqual((contrast.primary, contrast.variables['verna-na'], contrast.variables['mode-chat']),
-                         ('#ffffff', '#ffffff', '#ffffff'))
-        self.assertEqual((light.primary, light.variables['verna-na'], light.variables['mode-chat']),
-                         ('#1f2330', '#1f2330', '#1f2330'))
-        # Auto and Plan keep their colours.
-        self.assertEqual((dark.variables['mode-auto'], dark.variables['mode-plan']), ('#9ece6a', '#7aa2f7'))
-        self.assertEqual((light.variables['mode-auto'], light.variables['mode-plan']), ('#3d7a1f', '#2f5bb7'))
+    async def test_running_app_uses_grafite_accent(self):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
             await self.settle(app, pilot)
             self.assertEqual(app.theme, 'verna-dark')
-            for name in ('verna-na', 'mode-chat', 'primary', 'accent'):
-                self.assertEqual(app.theme_variables[name].lower(), white, name)
-            logo = app.screen.query_one('#logo').content
-            self.assertTrue(any(white in str(span.style).lower() for span in logo.spans))
-            self.assertFalse(any('f2a65a' in str(span.style).lower() for span in logo.spans))
-            tip = app.screen.query_one('#tip').content
-            self.assertIn(white, str(tip.spans[0].style).lower())
+            for name in ('mode-chat', 'primary', 'accent'):
+                self.assertEqual(app.theme_variables[name].lower(), '#acbafa', name)
 
     async def test_small_terminal_uses_compact_wordmark(self):
         app = self.app()
