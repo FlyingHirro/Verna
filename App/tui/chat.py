@@ -139,6 +139,9 @@ class ChatScreen(Screen):
                     transcript.answer_reset()
                 elif sub == 'context':
                     self.statusbar.set_context(data.get('used'), data.get('maximum'), data.get('rate'))
+                elif sub == 'round':
+                    self.statusbar.set_round(data)
+                # Other sub-kinds (from a newer engine) are ignored.
             elif kind == 'thought':
                 transcript.thinking(str(data.get('text') or ''))
             elif kind == 'tool':

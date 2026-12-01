@@ -27,7 +27,7 @@ from textual.theme import Theme
 from App.cli import approvals, commands
 from App.cli import reconnect as shared_reconnect
 from App.cli.client import HostLost
-from App.tui import RESTART_EXIT_CODE, side
+from App.tui import RESTART_EXIT_CODE, cost, side
 from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
 from App.tui.changes import ChangesModal, UndoModal, changed_tasks, count_files
 from App.tui.chat import ChatScreen
@@ -111,6 +111,7 @@ TUI_COMMAND_HELP = (  # The full-screen app's own slash commands: (name, argumen
     ('changes', '', 'files changed in this conversation, with diffs'),
     ('undo', '', 'restore files Verna changed'),
     ('restart', '', 'relaunch Verna so its own code changes take effect'),
+    ('cost', '', 'model rounds of this conversation: tokens, cache reuse, time, why it re-read'),
 )
 TUI_COMMANDS = tuple(name for name, _args, _what in TUI_COMMAND_HELP)
 TUI_HELP = 'Full-screen app\n' + '\n'.join(
@@ -274,6 +275,8 @@ class VernaApp(App):
         self._hook(session)
         self.turns_finished = 0
         self.context_max = None
+        self.cost_rounds = []     # This conversation's model rounds seen here (App.tui.cost), oldest first.
+        self.cost_turn = 0        # Turns sent from here; rounds are tagged with it.
         self.set_reactive(VernaApp.mode, 'auto' if getattr(options, 'autonomous', False) else 'chat')
         for theme in THEMES.values():
             self.register_theme(theme)
@@ -389,6 +392,7 @@ class VernaApp(App):
             'title': self.conversation_title or 'New conversation',
             'context': side.context_lines(self.cmd_state.get('ctx_used'),
                                           self.cmd_state.get('ctx_max') or self.context_max),
+            'cost': cost.side_lines([r for r in self.cost_rounds if r['turn'] == self.cost_turn]),
             'model': [self.model_name or '…', self.backend_name] if self.backend_name else [self.model_name or '…'],
             'effort': getattr(session, 'effort', None) or 'default',
             'permission': getattr(session, 'permission', None) or 'ask',
@@ -551,6 +555,13 @@ class VernaApp(App):
             self.action_backend(arg, from_queue=True)
         elif name == 'restart':
             self.action_restart()
+        elif name == 'cost':
+            self.call_later(self.show_cost)
+
+    async def show_cost(self) -> None:
+        """``/cost``: this conversation's model rounds as a table (never reaches the model)."""
+        await self.show_chat()
+        self.chat.transcript.command_output(cost.table(self.cost_rounds))
 
     # Command workers (threads): host calls happen here, never on the UI thread.
 
@@ -660,6 +671,7 @@ class VernaApp(App):
         if result.refresh:
             if name in ('new', 'clear', 'resume'):
                 self.changes_count = None  # Another conversation: recount below.
+                self.cost_rounds.clear()
             self.refresh_state()
             self.refresh_changes()
         self.refresh_side()
@@ -793,6 +805,7 @@ class VernaApp(App):
             body = '\n\n'.join(self.shell_context) + ('\n\n' + body if body else '')
             self.shell_context.clear()
         self.chat.begin_turn(text)
+        self.cost_turn += 1
         self._note_queued()
         deep, self.deep_next = self.deep_next, False
         self.runner.start(body, attachments=attachments, mode=mode or self.mode, deep=deep)
@@ -852,6 +865,10 @@ class VernaApp(App):
             for key, name in (('ctx_used', 'used'), ('ctx_max', 'maximum'), ('rate', 'rate')):
                 if data.get(name) is not None:
                     self.cmd_state[key] = data[name]
+            self.refresh_side()
+        elif kind == 'text' and data.get('kind') == 'round':
+            index = 1 + sum(1 for r in self.cost_rounds if r['turn'] == self.cost_turn)
+            self.cost_rounds.append(cost.from_event(data, self.cost_turn, index))
             self.refresh_side()
         elif kind in ('progress', 'tool', 'model'):
             self.refresh_side()

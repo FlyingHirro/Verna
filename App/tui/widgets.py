@@ -16,6 +16,7 @@ from textual.widget import Widget
 from textual.widgets import Markdown, TextArea
 
 from App.cli.render import _one_line, _result_error, parse_args, tool_ok
+from App.tui.cost import cached_share
 
 # Fallbacks for the theme variables the screens read (see VernaApp.get_theme_variable_defaults).
 PALETTE = {
@@ -826,8 +827,8 @@ class Transcript(VerticalScroll):
 
 
 class StatusBar(Widget):
-    """Footer: spinner + ``esc interrupt`` while busy, ``ctx used/max (pct%) · rate tok/s``,
-    ``ctrl+p commands``."""
+    """Footer: spinner + ``esc interrupt`` while busy, ``ctx used/max (pct%) · N% cached ·
+    rate tok/s`` (the cached share is the last model round's), ``ctrl+p commands``."""
 
     DEFAULT_CSS = 'StatusBar { height: 1; }'
 
@@ -839,6 +840,7 @@ class StatusBar(Widget):
         self.used = None
         self.maximum = None
         self.rate = None
+        self.cached = None  # The last model round's share of its prompt the server reused (%).
         self._frame = 0
         self._timer = None
 
@@ -874,6 +876,11 @@ class StatusBar(Widget):
             self.rate = rate
         self.refresh()
 
+    def set_round(self, data: dict) -> None:
+        """A finished model round (the core's 'round' event): show how much of it was cached."""
+        self.cached = cached_share(data)
+        self.refresh()
+
     def _parts(self, colours):
         muted, text = colours['verna-muted'], colours['foreground']
         left = Text(no_wrap=True)
@@ -896,6 +903,8 @@ class StatusBar(Widget):
             middle.append(f'ctx {used}/{maximum}', style=muted)
             if isinstance(self.used, (int, float)) and isinstance(self.maximum, (int, float)) and self.maximum > 0:
                 middle.append(f' ({round(100 * self.used / self.maximum)}%)', style=muted)
+            if self.cached is not None:
+                middle.append(f' · {self.cached}% cached', style=muted)
             if isinstance(self.rate, (int, float)):
                 middle.append(f' · {self.rate:g} tok/s', style=muted)
         right = Text(no_wrap=True)

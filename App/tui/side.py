@@ -1,6 +1,7 @@
-"""The chat screen's right column (OpenCode style): conversation title, context, model, effort,
-permission, engine, skills, plan, changes and folder. Shown when the terminal is at least
-``SIDE_MIN_WIDTH`` columns wide; Ctrl+B toggles it.
+"""The chat screen's right column (OpenCode style): conversation title, context, cost (this
+turn's model rounds, see ``App.tui.cost``), model, effort, permission, engine, skills, plan,
+changes and folder. Shown when the terminal is at least ``SIDE_MIN_WIDTH`` columns wide;
+Ctrl+B toggles it.
 
 ``SidePanel.show(info)`` takes plain values (see ``VernaApp.side_info``) and draws them with
 the theme's colours.
@@ -13,9 +14,9 @@ from textual.widgets import Static
 from App.tui.widgets import palette
 
 SIDE_MIN_WIDTH = 120
-SECTIONS = ('title', 'context', 'model', 'effort', 'permission', 'engine', 'skills', 'plan', 'changes', 'folder')
+SECTIONS = ('title', 'context', 'cost', 'model', 'effort', 'permission', 'engine', 'skills', 'plan', 'changes', 'folder')
 HEADINGS = {
-    'context': 'Context', 'model': 'Model', 'effort': 'Effort', 'permission': 'Permission',
+    'context': 'Context', 'cost': 'Cost', 'model': 'Model', 'effort': 'Effort', 'permission': 'Permission',
     'engine': 'Engine', 'skills': 'Skills', 'plan': 'Plan', 'changes': 'Changes', 'folder': 'Folder',
 }
 PLAN_MARKS = {'completed': '[x]', 'in_progress': '[>]'}

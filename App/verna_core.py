@@ -21,6 +21,7 @@ from tools.verification import VerificationState
 from tools.run_tests import take_receipt
 from tools.model_config import MODEL as MODELO, timeout as prazo
 from tools import tool_result, execution_control as execution, operation_guard, permissions, post_edit_check
+from App import cache_ledger
 from App.harness import build_system_prompt, merge_system_messages
 from App.prompt_context import messages_for_request
 from App.runtime_harness import RuntimeHarness
@@ -865,6 +866,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # What the server now holds in its cache: compaction appends to exactly this.
         self._last_wire = {'messages': wire_payload['messages'], 'tools': wire_payload.get('tools'),
                            'think': wire_payload.get('think')}
+        started = time.monotonic()
         with self._runtime_harness.stream(inference_client, wire_payload, timeout,
                 self._cancelar_autonomo, self._stream_id, 'json' if use_json else 'native') as stream:
             try:
@@ -880,6 +882,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             self._emit_text('context', used=body['prompt_eval_count'] + body['eval_count'],
                             maximum=payload.get('options', {}).get('num_ctx'),
                             **({'rate': rate} if rate else {}))
+        # Cost cockpit: this round's tokens, cache reuse and time, and why the prefix was re-read.
+        wire = cache_ledger.fingerprint(wire_payload['messages'], wire_payload.get('tools') or wire_payload.get('format'),
+                                        wire_payload.get('think'))
+        previous, previous_prompt = getattr(self, '_cache_fingerprint', (None, None))
+        self._cache_fingerprint = (wire, body.get('prompt_eval_count'))
+        self._emit_text('round', **cache_ledger.round_stats(body, time.monotonic() - started, previous, wire, previous_prompt))
         self._observar_tokens_reais(body.get('prompt_eval_count'),
                                     self._prompt_chars(wire_payload['messages'], wire_payload.get('tools')))
         if use_json and body.get("done_reason") != "cancelled":
@@ -936,7 +944,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 raise ValueError(str(parte["error"]))
             if parte.get("done"):
                 done = True
-                metadata.update({k: parte[k] for k in ("done_reason", "eval_count", "prompt_eval_count", "eval_duration") if k in parte})
+                metadata.update({k: parte[k] for k in ("done_reason", "eval_count", "prompt_eval_count", "eval_duration",
+                                                       "prompt_eval_duration", "prompt_cached_tokens") if k in parte})
             elif parte.get("progress"):
                 self._emitir_progresso(parte["progress"])
             delta = parte.get("message")
