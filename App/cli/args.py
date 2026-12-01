@@ -22,6 +22,7 @@ class Options:
     replay: bool = False
     limit: Optional[int] = None
     case: Optional[str] = None
+    ascii: bool = False
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -42,6 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--install-path", dest="install_path", action="store_true",
                    help="add the verna bin folder to the user PATH")
     p.add_argument("--version", action="store_true")
+    p.add_argument("--ascii", action="store_true", help="draw with ASCII only")
     p.add_argument("--replay", action="store_true",
                    help="replay the tasks kept with /keep against the current harness (see verna --replay --help)")
     return p

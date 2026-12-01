@@ -13,7 +13,10 @@ def run_tui(session, options, *, stdout=None, connect=None, session_factory=None
     engine owned by this process prints there); Textual draws on the console itself, and
     prints made while it runs are forwarded to that log.
     """
+    import os
+    from App.tui import glyphs
     from App.tui.app import VernaApp
+    glyphs.use_ascii(bool(getattr(options, 'ascii', False)) or glyphs.ascii_wanted(os.environ, sys.platform))
     from App.tui.keys import install_shift_enter
     install_shift_enter()  # Before the input thread starts: Shift+Enter = newline on Windows.
     engine_log = sys.stdout if stdout is not None and sys.stdout is not stdout else None
