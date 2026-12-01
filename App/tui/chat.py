@@ -142,6 +142,9 @@ class ChatScreen(Screen):
         self.show_hints()
 
     def hint_state(self) -> str:
+        card = self.app.active_card() if hasattr(self.app, 'active_card') else None
+        if card is not None:
+            return 'waiting'
         if self.interrupting:
             return 'interrupting'
         if not self.busy:
@@ -154,7 +157,13 @@ class ChatScreen(Screen):
         return 'working'
 
     def show_hints(self) -> None:
-        self.hints.show(getattr(self.app, 'mode', 'chat'), self.hint_state())
+        state = self.hint_state()
+        keys = ()
+        if state == 'waiting':
+            prompt = next(iter(self.query('#prompt')), None)
+            typing = prompt is not None and prompt.text.strip() and not self.app.active_card().has_focus
+            keys = [('tab', 'to answer')] if typing else self.app.active_card().hint_keys()
+        self.hints.show(getattr(self.app, 'mode', 'chat'), state, keys)
 
     def on_text_area_changed(self, event) -> None:
         if self.busy:
@@ -184,6 +193,9 @@ class ChatScreen(Screen):
             transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
         transcript.end_turn()
         self.plan_strip.hide()
+        prompt = next(iter(self.query('#prompt')), None)
+        if prompt is not None and self.app._custom_for is None:
+            prompt.placeholder = PLACEHOLDER  # A denial's 'say why' ends with the turn.
         self.ribbon.set_generating(False)
         self.set_busy(False)
         if self.services.running:  # A turn's commands stop with it.
@@ -298,6 +310,10 @@ class ChatScreen(Screen):
         """Esc while busy: cancel the turn (again: stop waiting for it). Off the UI thread,
         since cancelling talks to the host. Esc also closes the command autofill."""
         self.query_one(CommandHints).hide()
+        card = self.app.active_card() if hasattr(self.app, 'active_card') else None
+        if card is not None:
+            card.answer_default()
+            return
         runner = self.app.runner
         if not runner.busy:
             return

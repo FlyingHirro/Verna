@@ -266,7 +266,7 @@ CommandHints {
 
 /* --- dialogs: approvals, menus, keys ------------------------------------- */
 
-ConfirmModal, MenuModal, HelpModal {
+HelpModal {
     align: center middle;
     background: $background 70%;
 }
@@ -281,8 +281,9 @@ ConfirmModal, MenuModal, HelpModal {
     padding: 1 2;
 }
 
-#confirm-card {
-    border: round $warning 80%;
+/* An approval / menu / plan card in the transcript (its border is drawn by the card). */
+.card {
+    margin: 0 0 1 0;
 }
 
 .modal-title {

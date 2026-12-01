@@ -31,7 +31,8 @@ from App.tui import RESTART_EXIT_CODE, cost, side
 from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
 from App.tui.changes import ChangesModal, UndoModal, changed_tasks, count_files
 from App.tui.chat import ChatScreen
-from App.tui.modals import ConfirmModal, HelpModal, MenuModal, RequestModal
+from App.tui.cards import ApprovalCard, Card, MenuCard
+from App.tui.modals import HelpModal
 from App.tui.palette import VernaCommands
 from App.tui.pickers import (NEW_CONVERSATION, FileFinderModal, ListModal, PickerModal, SessionsModal,
                              SkillsModal)
@@ -285,7 +286,9 @@ class VernaApp(App):
         self.side_pref = None     # None: shown when wide enough; True / False after Ctrl+B.
         self._sending = False     # A submit is switching to the chat screen before its turn starts.
         self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
-        self._request = None      # (open RequestModal, its reply) while an approval/menu waits.
+        self._request = None      # (waiting Card, its reply) while an approval/menu waits.
+        self._local_card = None   # A card of the app's own (a plan-mode turn's), not a host request.
+        self._custom_for = None   # The menu card the next submitted line answers.
         self._expired = set()     # Request ids the host closed before their dialog opened.
         self._last_ctrl_c = 0.0
         self._quitting = False
@@ -460,6 +463,10 @@ class VernaApp(App):
 
     async def on_prompt_input_submitted(self, message) -> None:
         message.input.clear()
+        card = self._custom_for
+        if card is not None and not card.done:
+            card.answer(message.text.strip() or None)
+            return
         await self.handle_line(message.text)
 
     def run_command_line(self, line: str) -> None:
@@ -953,48 +960,95 @@ class VernaApp(App):
 
     # --- approvals and menus ---------------------------------------------------
 
-    def on_confirm_request(self, message: ConfirmRequest) -> None:
-        self.show_request(ConfirmModal(message.data), message.reply)
+    async def on_confirm_request(self, message: ConfirmRequest) -> None:
+        await self.show_request(ApprovalCard(message.data), message.reply)
 
-    def on_menu_request(self, message: MenuRequest) -> None:
-        self.show_request(MenuModal(message.data), message.reply)
-
-    def show_request(self, modal: RequestModal, reply) -> None:
-        """Open ``modal`` over whatever is on screen (other dialogs and the palette are
-        dismissed first, with their 'nothing chosen' result); its answer goes to ``reply``."""
-        if modal.request_id is not None and modal.request_id in self._expired:
-            self._expired.discard(modal.request_id)  # Closed by the host before it got here.
-            reply(modal.default)
+    async def on_menu_request(self, message: MenuRequest) -> None:
+        card = MenuCard(message.data, on_custom=self.await_custom_answer)
+        if card.empty:
+            message.reply(None)
             return
-        while isinstance(self.screen, ModalScreen) and not isinstance(self.screen, RequestModal):
-            self.screen.dismiss(None)  # A picker waiting on its result gets None, never hangs.
+        await self.show_request(card, message.reply)
 
-        def answered(answer, modal=modal):
-            if self._request is not None and self._request[0] is modal:
+    async def show_request(self, card: Card, reply) -> None:
+        """Put ``card`` in the conversation (open dialogs and the palette are dismissed first,
+        with their 'nothing chosen' result); its answer goes to ``reply``, once."""
+        if card.request_id is not None and card.request_id in self._expired:
+            self._expired.discard(card.request_id)  # Closed by the host before it got here.
+            reply(card.default)
+            return
+        while isinstance(self.screen, ModalScreen):
+            self.screen.dismiss(None)  # A picker waiting on its result gets None, never hangs.
+        if self.chat is None or self.screen is not self.chat:
+            await self.show_chat()
+
+        def answered(answer, card=card):
+            if self._request is not None and self._request[0] is card:
                 self._request = None
             reply(answer)
+            self.after_card(card, answer)
 
-        self._request = (modal, reply)
-        self.push_screen(modal, callback=answered)
+        card.on_answer = answered
+        self._request = (card, reply)
+        self.chat.transcript.add_card(card)
+        self.chat.show_hints()
+
+    def active_card(self):
+        """The newest card still waiting for an answer, if any."""
+        if self._request is not None and not self._request[0].done:
+            return self._request[0]
+        card = self._local_card
+        return card if card is not None and not card.done else None
+
+    def empty_prompt_key(self, key: str) -> bool:
+        """A key pressed in the empty prompt: the waiting card's keys answer it (True = used)."""
+        card = self.active_card()
+        return card is not None and card.handle_key(key)
+
+    def await_custom_answer(self, card) -> None:
+        """A menu's 'type your own answer…': the next submitted line answers ``card``."""
+        self._custom_for = card
+        prompt = next(iter(self.screen.query('#prompt')), None)
+        if prompt is not None:
+            prompt.placeholder = 'your answer…'
+            prompt.focus()
+
+    def after_card(self, card, answer) -> None:
+        """Back to the prompt once a card is answered (its text kept); a denial invites a reason."""
+        if self._custom_for is card:
+            self._custom_for = None
+        chat = self.chat
+        if chat is None or not chat.is_mounted:
+            return
+        prompt = next(iter(chat.query('#prompt')), None)
+        if prompt is not None:
+            from App.tui.chat import PLACEHOLDER
+            deny = isinstance(card, ApprovalCard) and answer == 'no' and not card.expired
+            prompt.placeholder = 'say why (optional)…' if deny else PLACEHOLDER
+            if self.screen is chat:
+                prompt.focus()
+        chat.show_hints()
 
     def close_request(self) -> None:
-        """Deny / cancel the open approval or menu, if any."""
+        """Deny / cancel the waiting approval or menu, if any."""
         if self._request is not None:
-            modal, reply = self._request
+            card, _reply = self._request
             self._request = None
-            reply(modal.default)
-            modal.answer_default()
+            card.answer_default()
 
     def _on_expired(self, request_id) -> None:
         self.post_message(RequestExpired(request_id))
 
     def on_request_expired(self, message: RequestExpired) -> None:
         if self._request is not None and self._request[0].request_id == message.request_id:
-            self.close_request()
-        elif message.request_id is not None:
-            self._expired.add(message.request_id)
-        if self.chat is not None and self.chat.is_mounted:
-            self.chat.transcript.status(approvals.EXPIRED_TEXT, 'warning')
+            card = self._request[0]
+            self._request = None
+            card.expire()  # The card says 'expired'; no extra note.
+        else:
+            if message.request_id is not None:
+                self._expired.add(message.request_id)
+            if self.chat is not None and self.chat.is_mounted:
+                self.chat.transcript.status(approvals.EXPIRED_TEXT, 'warning')
         self.notify(approvals.EXPIRED_TEXT, severity='warning', timeout=4)
 
     async def on_turn_finished(self, message: TurnFinished) -> None:
@@ -1396,6 +1450,10 @@ class VernaApp(App):
     def action_cycle_mode(self) -> None:
         """Tab: completes the command being typed; on an empty box it cycles the turn mode."""
         prompt = next(iter(self.screen.query('#prompt')), None)
+        card = self.active_card()
+        if card is not None and prompt is not None and prompt.text.strip():
+            card.focus()  # Typing a message while a card waits: Tab, then the card's key.
+            return
         if prompt is not None and prompt.autofill():
             return
         self.mode = MODES[(MODES.index(self.mode) + 1) % len(MODES)] if self.mode in MODES else MODES[0]
@@ -1410,8 +1468,9 @@ class VernaApp(App):
         """In a dialog: deny / close it. While busy: interrupt (as Esc). Text in the box: clear
         it. Empty box: press twice within two seconds to quit."""
         screen = self.screen
-        if isinstance(screen, RequestModal):
-            screen.answer_default()
+        card = self.active_card()
+        if card is not None and not isinstance(screen, ModalScreen):
+            card.answer_default()
             return
         if isinstance(screen, ModalScreen):
             screen.dismiss(None)

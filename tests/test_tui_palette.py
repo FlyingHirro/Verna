@@ -450,14 +450,13 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.calls[0]['text'], '/skill tdd')
 
     async def test_quit_while_busy_cancels_and_closes(self):
-        from App.tui.modals import ConfirmModal
         session = rich_session(self.folder, [ev('confirm', id='c1', name='file_ops', args={'path': 'x'})],
                                block=True)
         app = self.app(session)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             await self.type_line(pilot, 'go')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+            await self.wait_for(pilot, lambda: app.active_card() is not None)
             await pilot.press('ctrl+d')
         app.runner.join(5)
         self.assertEqual(session.answers, ['no'])
@@ -536,7 +535,6 @@ class ReviewFixTests(PaletteTests):
     del _name
 
     async def test_ctrl_q_cancels_denies_and_stops_pickers(self):
-        from App.tui.modals import ConfirmModal
         session = rich_session(self.folder, [ev('confirm', id='c1', name='file_ops', args={'path': 'x'})],
                                block=True)
         app = self.app(session)
@@ -544,7 +542,7 @@ class ReviewFixTests(PaletteTests):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             await self.type_line(pilot, 'go')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+            await self.wait_for(pilot, lambda: app.active_card() is not None)
             picker = threading.Thread(target=lambda: picked.setdefault('value', app.pick('Pick', ['a'])))
             picker.start()
             await pilot.pause(0.3)
@@ -685,7 +683,6 @@ class LifecycleFixTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_request_dismisses_picker_with_none(self):
         from App.tui.bridge import ConfirmRequest
-        from App.tui.modals import ConfirmModal
         from App.tui.pickers import PickerModal
         session = ScriptSession([])
         from App.tui.app import VernaApp
@@ -698,7 +695,7 @@ class LifecycleFixTests(unittest.IsolatedAsyncioTestCase):
             answers = []
             app.post_message(ConfirmRequest({'id': 'c1', 'name': 'file_ops', 'args': {}}, answers.append))
             deadline = time.monotonic() + 5
-            while not isinstance(app.screen, ConfirmModal) and time.monotonic() < deadline:
+            while app.active_card() is None and time.monotonic() < deadline:
                 await pilot.pause(0.02)
             self.assertEqual(results, [None])  # The picker's waiter got its answer.
             await pilot.press('n')
@@ -747,20 +744,24 @@ class FinalReviewTests(PaletteTests):
     async def test_expired_request_under_a_picker_answers_the_picker(self):
         from textual.screen import ModalScreen
         from App.tui.bridge import ConfirmRequest, RequestExpired
-        from App.tui.modals import ConfirmModal
         from App.tui.pickers import PickerModal
         app = self.app(rich_session(self.folder))
         results, answers = [], []
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app.post_message(ConfirmRequest({'id': 'c1', 'name': 'file_ops', 'args': {}}, answers.append))
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+            await self.wait_for(pilot, lambda: app.active_card() is not None)
             app.push_screen(PickerModal('Pick', ['a', 'b']), callback=results.append)
             await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))
+            card = app.active_card()
             app.post_message(RequestExpired('c1'))
+            await self.wait_for(pilot, lambda: answers)
+            self.assertEqual(answers, ['no'])  # Answered once, by the card.
+            self.assertEqual(card.plain, 'expired')
+            self.assertIsInstance(app.screen, PickerModal)  # An unrelated picker stays open.
+            await pilot.press('escape')
             await self.wait_for(pilot, lambda: not isinstance(app.screen, ModalScreen))
             self.assertEqual(results, [None])  # The picker's waiter is answered, never dropped.
-            self.assertEqual(set(answers), {'no'})  # (reply is first-answer-wins; it may be told twice.)
 
     async def test_idle_model_event_updates_mode_line_with_a_toast(self):
         session = rich_session(self.folder, [delta('ok')], block=True)

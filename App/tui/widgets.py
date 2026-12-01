@@ -361,6 +361,11 @@ class PromptInput(TextArea):
         return True
 
     async def _on_key(self, event: events.Key) -> None:
+        empty_key = getattr(self.app, 'empty_prompt_key', None)
+        if not self.text and empty_key is not None and empty_key(event.key):
+            event.stop()
+            event.prevent_default()
+            return
         hints = self.hints
         if hints is not None and hints.visible:
             if event.key == 'escape':
@@ -1002,6 +1007,11 @@ class Transcript(VerticalScroll):
             children[-1].set_steps(steps)
             return children[-1]
         return self._add(PlanChecklist(steps))
+
+    def add_card(self, card):
+        self._close_answer()
+        self.anchor()
+        return self._add(card)
 
     def receipt(self, text: str) -> Receipt:
         self._close_answer()

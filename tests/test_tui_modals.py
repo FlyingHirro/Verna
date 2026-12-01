@@ -1,4 +1,4 @@
-"""Approval and menu modals, newline keys (Shift+Enter on Windows), Ctrl+C, help."""
+"""Approval and menu cards, newline keys (Shift+Enter on Windows), Ctrl+C, help."""
 import tempfile
 import threading
 import time
@@ -60,29 +60,44 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
         from App.tui.widgets import StatusNote
         return [n.plain for n in app.chat.transcript.query(StatusNote)]
 
-    async def test_confirm_modal_header_and_keys(self):
-        from App.tui.modals import ConfirmModal
+    def card(self, app, request_id=None):
+        card = app.active_card()
+        if card is None or (request_id is not None and card.request_id != request_id):
+            return None
+        return card
+
+    async def test_approval_card_header_and_keys(self):
+        from App.tui.cards import ApprovalCard
         session = ScriptSession([confirm('c1', content='hello\nworld'), confirm('c2'), confirm('c3'),
                                  confirm('c4'), delta('done')])
         app = self.app(session)
         async with app.run_test(size=(100, 30)) as pilot:
             await self.start(app, pilot)
+            cards = []
             for n, key in enumerate(('y', 'a', 'n', 'escape')):
-                await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal)
-                                    and app.screen.data['id'] == f'c{n + 1}')
-                modal = app.screen
-                self.assertIn(HEADER, modal.header)
-                self.assertIn('[y] yes  [a] always: ', modal.hints)
-                self.assertIn('  [n] no  esc = no', modal.hints)
+                await self.wait_for(pilot, lambda: self.card(app, f'c{n + 1}') is not None)
+                card = self.card(app)
+                self.assertIsInstance(card, ApprovalCard)
+                self.assertIn(HEADER, card.header)
+                hints = '   '.join(f'{k} {label}' for k, label in card.hint_keys())
+                self.assertIn('y once   a always for ', hints)
+                self.assertTrue(hints.endswith('n no'), hints)
+                self.assertIn('waiting on you', app.screen.query_one('#hints').plain)
                 if n == 0:
-                    self.assertIn('hello', modal.preview_text)
+                    self.assertIn('hello', card.plain)
+                cards.append(card)
                 await pilot.press(key)
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             self.assertEqual(session.answers, ['yes', 'conversation', 'no', 'no'])
-            self.assertNotIsInstance(app.screen, ConfirmModal)
+            self.assertIsNone(app.active_card())
+            marks = [c.plain.split(' ')[0] for c in cards]
+            self.assertEqual(marks, ['✓', '✓', '✗', '✗'])
+            self.assertTrue(cards[0].plain.startswith('✓ allowed once: '))
+            self.assertTrue(cards[1].plain.startswith('✓ allowed for this conversation: '))
+            self.assertTrue(all('\n' not in c.plain for c in cards))
 
     async def test_confirm_preview_diff_and_command(self):
-        from App.tui.modals import ConfirmModal, preview
+        from App.tui.cards import preview
         lines = preview({'name': 'file_ops', 'args': {'edits': [{'find': 'old', 'replacement': 'new'}]}})
         self.assertIn(('add', '+new'), lines)
         self.assertIn(('remove', '-old'), lines)
@@ -92,49 +107,54 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
         app = self.app(session)
         async with app.run_test(size=(100, 30)) as pilot:
             await self.start(app, pilot)
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
-            self.assertTrue(app.screen.query_one('#confirm-preview').has_class('-command'))
+            await self.wait_for(pilot, lambda: self.card(app) is not None)
+            self.assertIn('$ pytest -q', self.card(app).plain)
             with tempfile.TemporaryDirectory() as shots:  # Never write into the working directory.
-                app.save_screenshot('confirm-modal.svg', path=shots)
+                app.save_screenshot('approval-card.svg', path=shots)
             await pilot.press('n')
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
 
-    async def test_menu_modal_choose_custom_and_escape(self):
-        from App.tui.modals import MenuModal
+    async def test_menu_card_choose_custom_and_escape(self):
         session = ScriptSession([
             ev('menu', id='m1', question='Pick a colour', options=['red', 'green']),
             ev('menu', id='m2', question='Or your own', options=['red'], allow_custom=True),
             ev('menu', id='m3', question='Never mind', options=[{'label': 'x'}]),
+            ev('menu', id='m4', question='By number', options=['one', 'two', 'three']),
         ])
         app = self.app(session)
         async with app.run_test(size=(100, 30)) as pilot:
             await self.start(app, pilot)
-            await self.wait_for(pilot, lambda: isinstance(app.screen, MenuModal) and app.screen.data['id'] == 'm1')
-            self.assertIn('Pick a colour', app.screen.question)
+            await self.wait_for(pilot, lambda: self.card(app, 'm1') is not None)
+            self.assertIn('Pick a colour', self.card(app).question)
             await pilot.press('down', 'enter')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, MenuModal) and app.screen.data['id'] == 'm2')
-            await pilot.press('down', 'enter')  # "Type your own answer…"
-            await self.wait_for(pilot, lambda: app.screen.query_one('#menu-custom').display)
+            await self.wait_for(pilot, lambda: self.card(app, 'm2') is not None)
+            await pilot.press('down', 'enter')  # "type your own answer…"
+            prompt = app.screen.query_one('#prompt')
+            await self.wait_for(pilot, lambda: 'your answer' in str(prompt.placeholder))
             await pilot.press(*'blue', 'enter')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, MenuModal) and app.screen.data['id'] == 'm3')
+            await self.wait_for(pilot, lambda: self.card(app, 'm3') is not None)
             await pilot.press('escape')
+            await self.wait_for(pilot, lambda: self.card(app, 'm4') is not None)
+            await pilot.press('3')
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
-            self.assertEqual(session.answers, ['green', 'blue', None])
+            self.assertEqual(session.answers, ['green', 'blue', None, 'three'])
+            self.assertEqual(len(session.calls), 1)  # The custom answer was not sent as a message.
 
-    async def test_expired_request_dismisses_modal(self):
-        from App.tui.modals import ConfirmModal, MenuModal
+    async def test_expired_request_collapses_card(self):
+        from App.tui.cards import Card
         session = ScriptSession([confirm('c1'), ev('menu', id='m1', question='Q', options=['a'])])
         app = self.app(session)
         toasts = capture_toasts(app)
         async with app.run_test(size=(100, 30)) as pilot:
             await self.start(app, pilot)
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+            await self.wait_for(pilot, lambda: self.card(app, 'c1') is not None)
             threading.Thread(target=session.on_expired, args=('c1',)).start()  # Reader thread.
-            await self.wait_for(pilot, lambda: isinstance(app.screen, MenuModal))
+            await self.wait_for(pilot, lambda: self.card(app, 'm1') is not None)
             threading.Thread(target=session.on_expired, args=('m1',)).start()
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             self.assertEqual(session.answers, ['no', None])
-            self.assertEqual(self.notes(app).count('That request expired.'), 2)
+            self.assertEqual([c.plain for c in app.chat.transcript.query(Card)], ['expired', 'expired'])
+            self.assertEqual(self.notes(app).count('That request expired.'), 0)  # The cards say it.
             self.assertEqual(toasts.count('That request expired.'), 2)  # Also as toasts.
 
     async def test_request_closed_before_it_opens_is_not_shown(self):
@@ -153,37 +173,101 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.notes(app).count('That request expired.'), 1)
 
     async def test_confirm_preempts_open_modal(self):
-        from textual.command import CommandPalette
-        from App.tui.modals import ConfirmModal
+        from App.tui.modals import HelpModal
         session = GatedSession([ev('gate'), confirm('c1')])
         app = self.app(session)
         async with app.run_test(size=(100, 30)) as pilot:
             await self.start(app, pilot)
             await self.wait_for(pilot, lambda: session.at_gate.is_set())
-            await pilot.press('ctrl+p')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, CommandPalette))
+            await pilot.press('f1')
+            await self.wait_for(pilot, lambda: isinstance(app.screen, HelpModal))
             session.gate.set()
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
-            self.assertFalse(any(isinstance(s, CommandPalette) for s in app.screen_stack))
+            await self.wait_for(pilot, lambda: self.card(app) is not None)
+            self.assertFalse(any(isinstance(s, HelpModal) for s in app.screen_stack))
             await pilot.press('y')
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             self.assertEqual(session.answers, ['yes'])
 
-    async def test_ctrl_c_answers_no_and_cancel_closes_modal(self):
-        from App.tui.modals import ConfirmModal
+    async def test_ctrl_c_answers_no_and_cancel_closes_card(self):
         session = ScriptSession([confirm('c1'), confirm('c2')], block=True)
         app = self.app(session)
         async with app.run_test(size=(100, 30)) as pilot:
             await self.start(app, pilot)
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
-            await pilot.press('ctrl+c')  # In an approval: no.
-            await self.wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal) and app.screen.data['id'] == 'c2')
-            app.runner.cancel()  # Cancelled while the modal is open: answered 'no'.
+            await self.wait_for(pilot, lambda: self.card(app, 'c1') is not None)
+            await pilot.press('ctrl+c')  # On a card: no.
+            await self.wait_for(pilot, lambda: self.card(app, 'c2') is not None)
+            app.runner.cancel()  # Cancelled while the card waits: answered 'no'.
             await self.wait_for(pilot, lambda: session.answers == ['no', 'no'])
-            app.runner.cancel()  # Second cancel: the turn ends; its dialog closes.
+            app.runner.cancel()  # Second cancel: the turn ends.
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
-            self.assertNotIsInstance(app.screen, ConfirmModal)
+            self.assertIsNone(app.active_card())
             self.assertIsNone(app._request)
+
+    async def test_card_keys_do_not_eat_typed_text(self):
+        session = GatedSession([ev('gate'), confirm('c1'), delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.start(app, pilot)
+            await self.wait_for(pilot, lambda: session.at_gate.is_set())
+            await pilot.press(*'hello')
+            session.gate.set()
+            await self.wait_for(pilot, lambda: self.card(app) is not None)
+            prompt = app.screen.query_one('#prompt')
+            self.assertIn('tab to answer', app.screen.query_one('#hints').plain)
+            await pilot.press('y')
+            await pilot.pause()
+            self.assertEqual(prompt.text, 'helloy')
+            self.assertEqual(session.answers, [])
+            await pilot.press('backspace', 'tab', 'y')
+            await self.wait_for(pilot, lambda: session.answers == ['yes'])
+            await pilot.pause()
+            self.assertEqual(prompt.text, 'hello')
+            self.assertIs(app.focused, prompt)
+
+    async def test_cancel_with_open_card_replies_default_once(self):
+        session = ScriptSession([confirm('c1')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.start(app, pilot)
+            await self.wait_for(pilot, lambda: self.card(app) is not None)
+            await pilot.press('escape')  # The card's default: no.
+            await self.wait_for(pilot, lambda: session.answers == ['no'])
+            await pilot.press('escape')  # Now it interrupts.
+            await self.wait_for(pilot, lambda: session.cancels >= 1)
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            self.assertEqual(session.answers, ['no'])
+            self.assertIs(app.focused, app.screen.query_one('#prompt'))
+
+    async def test_deny_asks_for_an_optional_reason(self):
+        session = ScriptSession([confirm('c1')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.start(app, pilot)
+            await self.wait_for(pilot, lambda: self.card(app) is not None)
+            await pilot.press('n')
+            prompt = app.screen.query_one('#prompt')
+            await self.wait_for(pilot, lambda: 'say why' in str(prompt.placeholder))
+            session.release.set()
+            session.cancels = 2
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            self.assertNotIn('say why', str(prompt.placeholder))
+
+    async def test_theme_switch_with_card_and_group(self):
+        from App.tui.work import ToolGroup
+        session = ScriptSession([ev('tool', name='read_file', done=False, detail='{"path": "a.py"}'),
+                                 confirm('c1')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.start(app, pilot)
+            await self.wait_for(pilot, lambda: self.card(app) is not None)
+            card, group = self.card(app), app.chat.transcript.query_one(ToolGroup)
+            before = (card.plain, group.lines[0].plain.split()[1])
+            app.theme = 'verna-light'
+            await pilot.pause()
+            self.assertEqual((card.plain, group.lines[0].plain.split()[1]), before)
+            await pilot.press('y')
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
 
     async def test_ctrl_c_while_busy_cancels_and_twice_on_empty_quits(self):
         session = ScriptSession([delta('x')], block=True)

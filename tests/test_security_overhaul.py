@@ -85,7 +85,7 @@ class GrantsAreScoped(TempProject):
         self.assertIn(str(self.project), scope)
 
     def test_the_tui_approval_hint_shows_the_scope(self):
-        from App.tui.modals import confirm_hints
+        from App.tui.cards import confirm_hints
         hints = confirm_hints({'name': 'run_command', 'args': {'command': 'npm test', 'cwd': str(self.project)}})
         self.assertIn('npm test', ''.join(label for _key, label in hints))
 
