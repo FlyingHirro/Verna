@@ -20,11 +20,30 @@ def load_harness():
     return text.strip()
 
 
-def build_system_prompt(personality, tools_directory):
-    """One system message; runtime paths are data supplied by the application."""
-    return (personality.rstrip() + '\n\n'
+def _outside_application(workspace, application):
+    if not workspace:
+        return False
+    try:
+        return not Path(workspace).resolve().is_relative_to(Path(application).resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def build_system_prompt(personality, tools_directory, workspace=None):
+    """One system message; runtime paths are data supplied by the application.
+
+    With another project active, Verna's own folders are left out: listed before the
+    working directory, they drew the model into Verna's source and into paths that mixed
+    both locations (seen on cross_module_refactor, 2026-12-01).
+    """
+    head = (personality.rstrip() + '\n\n'
             + f'[Operating instructions from {HARNESS_PATH}]\n' + load_harness()
-            + '\n[End operating instructions]\n'
+            + '\n[End operating instructions]\n')
+    if _outside_application(workspace, Path(tools_directory).parent):
+        return (head + "\nThe task's files are in the working directory given below. Verna's own source is "
+                'not part of this task; the verna-app skill has its location if Hiro asks to change Verna.'
+                + _approved_preferences())
+    return (head
             + '\nTOOLS DIRECTORY (absolute): ' + tools_directory
             + '\nAPPLICATION DIRECTORY (absolute): ' + str(Path(tools_directory).parent)
             + '\nApplication source, App/ui, tools, skills and VERNA.md may be read and edited '

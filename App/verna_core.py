@@ -646,7 +646,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if self.historico and self.historico[0].get('role') == 'system':
             current = self.historico[0]['content']
             if current.startswith(self._base_system_prompt):
-                updated = build_system_prompt(PERSONALIDADE, TOOLS_DIRECTORY)
+                updated = build_system_prompt(PERSONALIDADE, TOOLS_DIRECTORY,
+                                              self._project_folder or self._session_folder)
                 self.historico[0]['content'] = updated + current[len(self._base_system_prompt):]
                 self._base_system_prompt = updated
         self._registrar_urls_de_resultado(texto)
@@ -1478,6 +1479,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         repeated = {id(args) for nome, args in chamadas if self._is_repeat(nome, args)}
 
         def execute(nome, args):
+            if (nome == 'file_ops' and isinstance(args, dict) and isinstance(args.get('files'), list)
+                    and id(args) not in repeated):
+                return self._run_file_batch(args, run_one)
+            return run_one(nome, args)
+
+        def run_one(nome, args):
             if id(args) in repeated:
                 error = self._last_call_error.get(self._call_fingerprint(nome, args))
                 if error:
@@ -1549,6 +1556,53 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return 'Repeated tool failures without progress. ' + details
         return None
 
+    _FILE_BATCH_KEYS = ('text', 'find', 'replacement', 'edits', 'overwrite', 'expected_revision', 'encoding')
+
+    @staticmethod
+    def _file_batch_calls(args):
+        """file_ops files=[...] as plain one-file calls, each checked by the normal path."""
+        base = args.get('path') or '.'
+        calls = []
+        for entry in args['files'][:20]:
+            if not isinstance(entry, dict) or not isinstance(entry.get('path'), str) or not entry['path'].strip():
+                calls.append((None, entry))
+                continue
+            sub = {key: entry[key] for key in VernaCore._FILE_BATCH_KEYS if key in entry}
+            if 'encoding' in args and 'encoding' not in sub:
+                sub['encoding'] = args['encoding']
+            edit = any(key in entry for key in ('find', 'edits'))
+            sub['action'] = 'edit' if edit else ('append' if args.get('action') == 'append' else 'write')
+            path = entry['path']
+            sub['path'] = path if os.path.isabs(path) else os.path.join(base, path)
+            calls.append((entry['path'], sub))
+        return calls
+
+    def _run_file_batch(self, args, run_one):
+        """Several file changes in one call and one result: a round costs 11-20 s locally,
+        and five independent writes went out as five rounds even after a hint."""
+        entries, failed = [], []
+        for label, sub in self._file_batch_calls(args):
+            if label is None:
+                entries.append({'path': str(sub)[:100], 'ok': False, 'status': 'error',
+                                'error': 'each files entry needs a path'})
+                failed.append(f'{str(sub)[:60]} (missing path)')
+                continue
+            outcome = tool_result.normalize(run_one('file_ops', sub))
+            entry = {'path': label, 'ok': outcome['ok'], 'status': outcome['status']}
+            if isinstance(outcome['data'], dict):
+                entry.update({k: v for k, v in outcome['data'].items() if k not in ('path', 'error')})
+            if outcome['error']:
+                entry['error'] = str(outcome['error'].get('message', ''))[:600]
+                failed.append(f"{label} ({outcome['status']}: {entry['error'][:200]})")
+            entries.append(entry)
+        ok = not failed
+        return json.dumps({'result_version': 1, 'ok': ok, 'status': 'ok' if ok else 'error',
+                           'data': {'files': entries},
+                           'error': None if ok else {'code': 'error', 'retryable': None, 'message': (
+                               f'{len(failed)} of {len(entries)} file changes failed: ' + '; '.join(failed)
+                               + '. The others were applied.')}},
+                          ensure_ascii=False, default=str)
+
     def _overwrite_if_read(self, args):
         """A write may replace a file this conversation read, if it is unchanged since that read."""
         for path, write in operation_guard.resources('file_ops', args):
@@ -1578,12 +1632,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         11-20 s each, where one response could carry them all.
         """
         single = (len(chamadas) == 1 and chamadas[0][0] == 'file_ops' and isinstance(chamadas[0][1], dict)
-                  and chamadas[0][1].get('action') in {'edit', 'write'} and bool(outcomes) and outcomes[0]['ok'])
+                  and chamadas[0][1].get('action') in {'edit', 'write'} and 'files' not in chamadas[0][1]
+                  and bool(outcomes) and outcomes[0]['ok'])
         self._single_edit_rounds = self._single_edit_rounds + 1 if single else 0
         if self._single_edit_rounds == 2 and not self._edit_hint_given and self.historico:
             self._edit_hint_given = True
-            self._add_hint('You are making one change per turn, and every turn is a full model round. Send the '
-                           'remaining independent edits/writes (and the test command) in the same response.')
+            self._add_hint('You are changing one file per turn, and every turn is a full model round. Put the '
+                           'remaining files in ONE call: file_ops action=write, path=".", files=[{path, text} or '
+                           '{path, find, replacement}, ...], with the test command in the same response.')
 
     def _hint_batched_reads(self, chamadas, outcomes):
         """After a second one-file read round in a row, suggest paths=[...] once per turn.
