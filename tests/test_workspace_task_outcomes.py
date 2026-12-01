@@ -64,29 +64,26 @@ class DesktopTaskOutcomeTests(unittest.TestCase):
         self.assertTrue(task['response_delivered'])
         self.assertEqual(task['verification'], 'not_applicable')
 
-    def test_chat_keeps_final_text_and_flags_missing_evidence_separately(self):
+    def test_a_chat_claim_without_a_change_shows_no_files_in_the_ledger(self):
+        # Facts, not wording: nothing was written, so the ledger says so and the turn is not
+        # flagged by guessing which file the request "asked for".
         task, calls = self.run_task('Crie saida.txt.', [answer('Arquivo criado.')])
         self.assertEqual(calls, 1)
         self.assertTrue(task['response_delivered'])
         self.assertEqual(task['result'], 'Arquivo criado.')
-        self.assertEqual(task['status'], 'incomplete')
-        self.assertEqual(TaskCheckpoint(self.cid, self.root, persist=True).load(task['id'])['status'], 'paused')
-        self.assertEqual(task['verification'], 'unverified')
-        self.assertEqual(task['evidence'], [])
-
-    def test_unrelated_receipt_cannot_complete_the_requested_file(self):
+        self.assertEqual(task['status'], 'completed')
+        self.assertEqual(task['verification'], 'not_applicable')
+        self.assertEqual(task['ledger']['files_changed'], [])
+    def test_an_autonomous_ledger_names_the_file_that_was_actually_written(self):
         wrong = self.root / 'wrong.txt'
         task, calls = self.run_task('Crie saida.txt.', [
             answer(name='file_ops', args={'action': 'write', 'path': str(wrong), 'text': 'wrong'}),
             answer(name='verify_artifact', args={'path': str(wrong), 'text_equals': 'wrong'}),
             self.finish('Arquivo criado.'),
-            self.finish('O arquivo pedido ainda precisa ser criado.', 'incomplete'),
         ], autonomous=True)
-        self.assertEqual(calls, 4)
-        self.assertEqual(task['status'], 'incomplete')
-        self.assertEqual(task['verification'], 'unverified')
+        self.assertEqual(calls, 3)
+        self.assertEqual(task['ledger']['files_changed'], [str(wrong)])
         self.assertFalse((self.root / 'saida.txt').exists())
-
     def test_verified_output_with_spaces_excludes_inputs_and_preserved_files(self):
         target = self.root / 'saída final.txt'
         task, calls = self.run_task('Leia entrada.txt e crie `saída final.txt`. Preserve sentinel.txt.', [
@@ -105,32 +102,6 @@ class DesktopTaskOutcomeTests(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(task['status'], 'completed')
         self.assertEqual(task['verification'], 'not_applicable')
-
-    def test_model_receipt_cannot_override_requested_final_line_break(self):
-        task, calls = self.run_task('Create release.txt containing exactly the codename followed by " approved" and a newline.', [
-            answer(name='file_ops', args={'action': 'write', 'path': 'release.txt', 'text': r'ALPHA approved\n'}),
-            answer(name='verify_artifact', args={'path': 'release.txt', 'text_equals': r'ALPHA approved\n'}),
-            self.finish('Created release.txt.'),
-            answer(name='file_ops', args={'action': 'write', 'path': 'release.txt', 'text': 'ALPHA approved\n', 'overwrite': True}),
-            answer(name='verify_artifact', args={'path': 'release.txt', 'text_equals': 'ALPHA approved\n'}),
-            self.finish('Created release.txt.'),
-        ], autonomous=True)
-        self.assertEqual(calls, 6)
-        self.assertEqual(task['verification'], 'verified')
-        self.assertEqual((self.root / 'release.txt').read_bytes(), b'ALPHA approved\n')
-        self.assertTrue(any('Terminal newline mismatch' in message.get('content', '')
-                            for message in self.core.historico if message.get('tool_name') == 'verify_artifact'))
-
-    def test_chat_reports_missing_required_newline_without_forcing_another_turn(self):
-        task, calls = self.run_task('Crie release.txt com uma quebra de linha final.', [
-            answer(name='file_ops', args={'action': 'write', 'path': 'release.txt', 'text': r'ok\n'}),
-            answer(name='verify_artifact', args={'path': 'release.txt', 'text_equals': r'ok\n'}),
-            answer('Arquivo criado.'),
-        ])
-        self.assertEqual(calls, 3)
-        self.assertTrue(task['response_delivered'])
-        self.assertEqual(task['verification'], 'unverified')
-        self.assertIn('release.txt', task['verification_detail'])
 
     def test_literal_escaped_text_is_valid_without_an_explicit_line_break_requirement(self):
         task, _ = self.run_task(r'Write literal.txt containing the literal characters `\n`.', [

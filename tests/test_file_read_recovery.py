@@ -26,10 +26,10 @@ class FileReadRecoveryTests(unittest.TestCase):
                 while True:
                     page = json.loads(call(dict(extra, path=str(self.path), offset=offset, max_chars=997)))
                     self.assertLessEqual(len(page['text']), 997)
-                    self.assertEqual(page['offset'], offset)
+                    self.assertEqual(page.get('offset', 0), offset)  # offset 0 is omitted
                     pages.append(page['text'])
-                    if page['next_offset'] is None:
-                        self.assertFalse(page['truncated'])
+                    if page.get('next_offset') is None:  # file_ops omits default-valued fields
+                        self.assertFalse(page.get('truncated', False))
                         break
                     self.assertTrue(page['truncated'])
                     offset = page['next_offset']

@@ -420,7 +420,8 @@ class Session:
                     if cancelled or not isinstance(result, str) or not result.strip():
                         result = ''.join(parts)
                     outcome = TurnResult(result, 'cancelled' if cancelled else str(data.get('status') or 'completed'),
-                                         '' if cancelled else str(data.get('reason') or ''))
+                                         '' if cancelled else str(data.get('reason') or ''),
+                                         data.get('ledger') if isinstance(data.get('ledger'), dict) else None)
                     try:
                         on_event(item)
                     except KeyboardInterrupt:

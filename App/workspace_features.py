@@ -16,13 +16,13 @@ from App.voice_service import VoiceService
 
 
 def incomplete_reason(task):
-    """Why a finished turn counts as incomplete: the answer stopped early, or it arrived
-    but its work is unverified or its plan still has pending steps."""
+    """Why a finished turn counts as incomplete: the answer stopped early, a file change
+    failed and was left unresolved, or its plan still has pending steps."""
     if task.get('status') != 'incomplete':
         return ''
     if not task.get('response_delivered'):
         return 'cut_short'
-    return 'unverified' if task.get('verification') == 'unverified' else 'plan_pending'
+    return 'failed_changes' if (task.get('ledger') or {}).get('failed_changes') else 'plan_pending'
 
 
 class WorkspaceFeatures:
@@ -158,6 +158,7 @@ class WorkspaceFeatures:
     def _learn_from_turn(self, conversation_id, text):
         """Corrections ask for a lesson; every REVIEW_EVERY turns a periodic review runs (both in background)."""
         from App import learning
+        learning.note_activity()
         try:
             if learning.looks_like_correction(text):
                 self._extract_correction(conversation_id, text)
@@ -189,17 +190,17 @@ class WorkspaceFeatures:
         if not previous:
             return
         def work():
-            # Background lesson: wait until the turn it came from (and anything
-            # queued) is done, so it never takes the model between tool rounds.
+            # Background lesson: only once Hiro has been idle, so the side request never
+            # evicts the cached conversation between two of his messages.
             from tools import inference_queue
-            deadline = time.monotonic() + 600
             lock, stop = getattr(self, '_envio_lock', None), getattr(self, '_workspace_stop', None)
-            while time.monotonic() < deadline and ((lock is not None and lock.locked()) or inference_queue.QUEUE.active
-                                                   or inference_queue.QUEUE.waiting or getattr(self, '_task_queue', None)):
-                if stop is not None and stop.wait(2):
-                    return
-                if stop is None:
-                    time.sleep(2)
+
+            def busy():
+                return bool((lock is not None and lock.locked()) or inference_queue.QUEUE.active
+                            or inference_queue.QUEUE.waiting or getattr(self, '_task_queue', None))
+
+            if not learning.wait_until_idle(stop, busy):
+                return
             try:
                 lesson = learning.extract(previous, text)
                 item = learning.suggest(lesson, text) if lesson else None
@@ -219,6 +220,10 @@ class WorkspaceFeatures:
         control = execution.ExecutionControl(timeout=150)
         self._learning_review_control = control
         def work():
+            stop = getattr(self, '_workspace_stop', None)
+            if not learning.wait_until_idle(stop, lambda: bool(inference_queue.QUEUE.active or inference_queue.QUEUE.waiting)):
+                return
+            control.deadline = time.monotonic() + 150  # The budget starts when the review does.
             try:
                 with execution.scope(control):
                     started_at = time.time()
@@ -336,6 +341,8 @@ class WorkspaceFeatures:
                     core._confirm = lambda n, a: self._confirm_task(task_id, conversation_id, n, a)
                     core._interact = lambda a: self._interact_task(task_id, conversation_id, a)
                 self._cancel_learning_review()
+                from App import learning
+                learning.note_activity()
                 store.save('task', {**current, 'status': 'running'}, task_id)
                 self._task_event(task_id, conversation_id, 'started', 'Iniciando tarefa')
                 method = core.enviar_mensagem_autonoma if autonomous else core.enviar_mensagem
@@ -405,7 +412,9 @@ class WorkspaceFeatures:
         if channel is None or ui_request_id is None or statuses is None:
             return
         task = store.get('task', task_id) or {}
-        statuses[ui_request_id] = {'status': task.get('status'), 'reason': incomplete_reason(task)}
+        from App.evidence import short_paths
+        statuses[ui_request_id] = {'status': task.get('status'), 'reason': incomplete_reason(task),
+                                   'ledger': short_paths(task.get('ledger'), getattr(channel, 'folder', None))}
 
     def _workspace_tool(self, conversation_id, name, value, done=False):
         core = self._cores.get(conversation_id)

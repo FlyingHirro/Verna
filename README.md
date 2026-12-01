@@ -77,7 +77,7 @@ Optional extras:
 
 | File | Adds |
 |---|---|
-| `requirements-dev.txt` | pyright, used for post-edit checks and development |
+| `requirements-dev.txt` | pyright, for development and as the post-edit fallback when Ruff is missing |
 | `requirements-mcp.txt` | the MCP client SDK |
 | `requirements-discord.txt` | discord.py for the Discord bot |
 
@@ -277,8 +277,12 @@ turn in the same conversation.
     skill.
   - `!command` runs in the folder and sends its output with the next message.
 - Approvals show the tool, action, target and preview. Press `y` for yes, `a`
-  to always allow it in this conversation, or `n` / Esc for no. Commands typed while a turn runs wait in a queue (read-only ones run
-  at once).
+  to always allow exactly what the hint names (for example ``python -m pytest``
+  in that folder, or pages on one site), or `n` / Esc for no. Commands typed
+  while a turn runs wait in a queue (read-only ones run at once).
+- After a turn that changed files or ran checks, a dim line states the facts:
+  files changed, tests passed or failed (and whether on the current files),
+  failed commands or changes.
 - Themes: `verna-dark` (default), `verna-light`, `verna-contrast`. The choice is
   saved in `cli-tui.json`.
 
@@ -449,9 +453,15 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
    a message. The engine creates a task and puts it on the serial queue.
 2. **Prompt.**
    - `App/harness.py` builds one system message from the personality,
-     `VERNA.md` (loaded from the app folder, UTF-8, at most 40000 characters;
+     `VERNA.md` (loaded from the app folder, UTF-8, at most 40000 characters,
+     kept under 4000 by a test because guide length measurably costs speed;
      a missing or oversized guide fails the turn explicitly), explicit project
      instructions and approved preferences.
+   - The project's own instruction files (`App/project_rules.py`): from the
+     repository root down to the session folder, each folder's `VERNA.md`
+     (lessons written by `session-closure`) and its `AGENTS.md`, or `CLAUDE.md`
+     where there is no AGENTS.md. One user-role block at a fixed place, at most
+     12000 characters, unchanged until a file changes.
    - Project references, memories, retrieved chats, checkpoints and summaries
      go in as user-role **data**, never as instructions.
    - The history is kept stable before the variable data so llama.cpp can reuse
@@ -484,8 +494,10 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
      re-indenting the replacement to fit. A miss reports an already-applied
      edit, or the closest numbered lines and the first line that differs.
      Reads show LF; on CRLF or mixed files each edited line keeps its own
-     ending. Reads page 16000 characters by default (40000 max). A write may
-     replace a file read in this conversation if it is unchanged since then.
+     ending. Reads page 16000 characters by default (40000 max) and return the
+     text, where to continue and a short revision, nothing else. A write may
+     replace a file read earlier in the conversation if it is unchanged since;
+     a file changed outside since that read is a conflict (reread it).
    - When the model releases a finished skill, its text stays in the sent
      history (no re-read) and is the first thing dropped when history is trimmed.
    - The third identical consecutive call in a turn is not run again (polling
@@ -497,8 +509,14 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
      two one-file read rounds in a row, the result suggests this once per turn.
    - Up to four independent reads run in parallel. Mutations, browser calls and
      generated tools run in order.
-   - Commands run in owned process trees (a kill-on-close Job Object), with
-     optional read/write resource leases.
+   - Commands run in owned process trees (a kill-on-close Job Object). Shell
+     text runs in Windows PowerShell 5.1; text PowerShell cannot parse (nothing
+     ran, usually bash syntax) is re-run in Git Bash and the result says so. A
+     command still running after 2 minutes moves to the background (hard limit
+     30 minutes) and returns a session id; background sessions hold no file
+     lease, so files stay readable and editable. Commands that declare
+     `resources` keep exactly those leases. `pip_install` installs into the
+     project's own `.venv`, never into the interpreter Verna runs on.
 6. **Permissions.** `tools/registry.py` (`requer_confirmacao`) marks risky calls,
    and `tools/permissions.py` applies the level (table below). Approvals go to
    the client that owns the task. A declined call is final, and the same call
@@ -506,28 +524,55 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
 7. **Results.** Every result is
    `{result_version: 1, ok, status, data, error}`. `error`, `blocked`,
    `declined`, `cancelled`, `timeout`, `conflict` and `incomplete` are not
-   success. Each call is written to the action log.
+   success. Each call is written to the action log. A failed result carries
+   its output once (in `data`) and a short reason in `error.message`.
 8. **Completion gates.**
    - Normal chat allows up to 40 tool rounds. A premature final answer gets
      repair prompts.
-   - Unresolved failed mutations mark the answer incomplete.
+   - Every turn ends with an evidence ledger (`App/evidence.py`) built from
+     facts only: files changed since the turn's first change, test and artifact
+     receipts (and whether they cover the current files), commands and their
+     failures, failed changes. Nothing is inferred from the request's or the
+     answer's wording. A turn is incomplete only when it stopped early, left a
+     failed change unresolved, or left plan steps open.
    - In autonomous mode, changed source needs current test receipts from
      `run_tests`. Documents, binaries and deletions need `verify_artifact`
-     receipts tied to SHA-256.
+     receipts tied to SHA-256. The autonomous rules travel with the autonomous
+     request, and the completion tool is offered in every mode, so switching
+     Chat and Auto keeps the cached prompt.
 
 ### Permission levels
 
 | Level | Behaviour |
 |---|---|
 | Read-only | Anything that writes or executes is refused without a dialog |
-| Ask (default) | `write_file`, deletes, commands, code and downloads ask. `file_ops` edits inside the active project run freely |
+| Ask (default) | `write_file`, deletes, commands, code, `run_tests` and downloads ask. `file_ops` edits inside the active project run freely |
 | Trusted project | File changes and commands inside the active project (or the terminal's session folder) run without a dialog |
 | Full access | No dialogs |
 
-At every level except read-only, edits to Verna's own source, `VERNA.md`,
-skills and config still ask. "Allow in this conversation" covers one
-tool+action. Discord never gets approvals: calls that need confirmation are
-declined. The global level is changed only in **Configurações → Permissões**.
+At every level except read-only, changes to Verna's own source, `VERNA.md`,
+skills and config still ask: file tools by target path, and commands or code
+that run in the Verna folder or name it, even at full access and with a grant.
+Below full access, reading secrets asks at every level: Verna's data folder,
+`~/.ssh`, `~/.aws` and similar stores, browser profiles, `.env` files and
+key/credential files (and list/glob/grep rooted at the home folder).
+
+Once untrusted content or secrets are in the conversation (a web page, search
+results, MCP output, a file outside the project, a secret read), it is *tainted*:
+fetching or opening a URL nobody showed it (not in the user's message, a search
+result or a page already read) asks, since a composed URL can carry data out, and
+clipboard writes ask. Before that, nothing could have instructed the model.
+
+`request_access` (in project and terminal sessions): the model lists, once, the
+commands (program + subcommand), extra write folders and sites a task needs; the
+user approves the list in one dialog and calls inside it run without asking for
+the rest of the conversation. Code execution, deletions, secrets and Verna's own
+files are never covered.
+"Allow in this conversation" covers what the approval hint names: the command's
+program and subcommand in that folder (chained shell text only verbatim), any
+code of that language in that folder, one site's pages, or writes in one folder.
+Discord never gets approvals: calls that need confirmation are declined. The
+global level is changed only in **Configurações → Permissões**.
 
 ### Undo (Changes)
 
@@ -548,7 +593,7 @@ After a successful edit of a `.py`, `.js/.mjs/.cjs` or `.json` file,
 
 | File type | Checker |
 |---|---|
-| Python | pyright from `requirements-dev.txt`, else from PATH |
+| Python | Ruff (syntax errors, undefined names; milliseconds), from `requirements.txt`; pyright only when Ruff is missing |
 | JavaScript | `node --check` |
 | JSON | a JSON parse |
 
@@ -605,8 +650,11 @@ checker (15 s limit) reports `unavailable` / `timeout` and never fails the edit.
 `App/learning.py` suggests lessons from two sources:
 
 - After a message that looks like a correction.
-- Every 10 completed turns, in a background review. The review is skipped when
-  the model is busy.
+- Every 10 completed turns, in a background review.
+
+Both ask the model with a different prompt, which can evict the cached
+conversation on a single-conversation server, so they run only after 10 minutes
+without activity (and never while anything is generating).
 
 A suggestion can be a **fact** (saved to memory), a **preference** (added to the
 "approved preferences" block of the system prompt), or a **skill** (written to

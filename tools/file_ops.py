@@ -6,7 +6,7 @@ import math
 from tools.toolkit_support import schema, prop, result, path_arg
 from tools.directory_listing import list_directory
 from tools.text_reader import READ_PROPERTIES, read_text_page
-from tools.file_editing import MAX_EDIT_BYTES, digest, edit_text, write_text, revision
+from tools.file_editing import MAX_EDIT_BYTES, edit_text, write_text, revision
 from tools.repository_search import search
 from tools import write_file
 
@@ -15,14 +15,14 @@ MAX_READ_FILES_SCHEMA = 20
 SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion always requires confirmation; other mutations require it outside the active project folder and for Verna's own source. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
     "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv"]),
     "path": prop(), "destination": prop(),
-    "lf_lines": prop("array", items=prop(), description="Write/append one LF after each array item. For a file ending in a newline, supply its lines here instead of text. Do not include newline escapes in the items."),
+    "lf_lines": prop("array", items=prop(), description="Rarely needed: write/append one LF after each item, for an exact LF line contract. Use text for ordinary files (quoting every line costs tokens)."),
     "text": prop(description=r"Write/append the decoded JSON string as text (up to 10 MB). In JSON arguments, \n adds a real LF byte (0A); \\n writes the two characters backslash and n. Include a final line break when requested."),
     "find": prop(description="Edit only: source text to replace, copied exactly from a read. A unique near-copy (curly quotes, trailing spaces, shifted indentation, pasted line numbers) still matches and is reported. For searching use action=grep with regex instead."), "replacement": prop(),
     "expected_count": prop("integer", minimum=1, description="For edit: required literal match count; default 1. For a batch this is the default per entry; an entry's expected_count overrides it."),
     "edits": prop("array", description="For edit: 1..100 sequential literal edits committed together only if every match count passes. Use instead of top-level find/replacement.", minItems=1, maxItems=100,
                   items={"type": "object", "properties": {"find": prop(minLength=1), "replacement": prop(),
                          "expected_count": prop("integer", minimum=1)}, "required": ["find", "replacement"], "additionalProperties": False}),
-    "expected_sha256": prop(description="Optional for edit/write/append: exact full 64-character SHA-256 from a recent read. Prefer short expected_revision or omit this optional hash when using the core read guard. Never shorten or reconstruct it.", pattern="^[0-9a-fA-F]{64}$"),
+    "expected_sha256": prop(description="Rarely needed: the full SHA-256 of the file's bytes. Reads do not show it; use expected_revision, or omit both (edits are already checked against your last read).", pattern="^[0-9a-fA-F]{64}$"),
     "expected_revision": prop(description="Optional for edit/write/append: copy the short revision returned by a recent file_ops read to reject stale content. References expire after app restart or cache eviction; reread if unknown.", pattern="^r[0-9a-f]{10}$"),
     "dry_run": prop("boolean", description="For edit: validate every edit and return a diff without changing the file."),
     "overwrite": prop("boolean"), "recursive": prop("boolean"),
@@ -55,32 +55,41 @@ SCHEMA['function']['parameters']['anyOf'] = [
 ]
 
 
-EDIT_HINT = ('For ordinary edits, use action=edit with find/replacement or edits. '
-             'The core already checks for changes since this read; optional preconditions may be omitted. '
-             'For an explicit precondition, copy this short revision into expected_revision. '
-             'Only use expected_sha256 when copying its entire 64-character value exactly.')
 MAX_READ_FILES = 20
 _GLOB_CHARS = set('*?[')
 
 
 def _read_one(path, args):
-    """One file's page plus its revision guard and line-ending report."""
+    """One file's page plus its revision guard and line-ending report.
+
+    Only what the model needs: the text, where to continue, and the short revision an
+    edit can cite. Hashes, byte counts and default-valued fields are left out: on a slow
+    local model every token of a tool result is re-read on the following rounds.
+    """
     before = path.stat()
     page = read_text_page(path, args)
     if before.st_size <= MAX_EDIT_BYTES:
         raw = path.read_bytes()
         after = path.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) == (after.st_size, after.st_mtime_ns, after.st_ino):
-            page['sha256'] = digest(raw)
             page['revision'] = revision(path, raw)
             crlf = raw.count(b'\r\n')
             if crlf:
                 lf = raw.count(b'\n') - crlf
-                page['line_endings'] = (('CRLF' if not lf else f'mixed ({crlf} CRLF, {lf} LF)')
-                                        + '; shown here as \\n. Write \\n in edits: each line keeps its own ending.')
+                page['line_endings'] = ('CRLF' if not lf else f'mixed ({crlf} CRLF, {lf} LF)') + ' (shown and edited as \\n)'
         else:
             page['changed_during_read'] = True
             page['continuation'] = 'File changed during this read; reread before editing.'
+    return _lean(page)
+
+
+def _lean(page):
+    """Drop fields whose value is the default (offset 0, not truncated, no continuation)."""
+    page = {key: value for key, value in page.items()
+            if not (key == 'offset' and value == 0) and value is not None and value is not False
+            and key != 'size_bytes'}
+    if page.get('truncated'):
+        page['continuation'] = page.get('continuation') or f"more: read again with offset={page.get('next_offset')}"
     return page
 
 
@@ -148,13 +157,11 @@ def read_many(base, args):
         grown = _read_one(files[index], {**options, 'max_chars': sizes[index] + extra})
         spare -= len(grown['text']) - sizes[index]
         pages[index] = grown
-    report = {'files': pages, 'files_read': sum('error' not in p for p in pages), 'budget_chars': budget}
+    report = {'files': pages}
     if omitted:
         report['omitted'] = [str(p) for p in omitted]
     if any(p.get('truncated') for p in pages):
         report['continuation'] = 'For a truncated file, read it again with path=<that file> and offset=its next_offset.'
-    if any('revision' in p for p in pages):
-        report['edit_hint'] = EDIT_HINT
     return report
 
 
@@ -183,10 +190,7 @@ def run(args):
     if action == "read" and "paths" in args:
         return result(read_many(path, args))
     if action == "read":
-        page = _read_one(path, args)
-        if 'revision' in page:
-            page['edit_hint'] = EDIT_HINT
-        return result(page)
+        return result(_read_one(path, args))
     if action in {"write", "append"}:
         return result(write_text(path, args, append=action == "append"))
     if action == "edit":

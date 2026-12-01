@@ -33,7 +33,10 @@ class InteractiveMenuTests(unittest.TestCase):
         callback.assert_called_once_with({'question': 'Qual horário?', 'options': [], 'allow_custom': True})
         self.assertEqual(json.loads(result)['answer'], 'Amanhã às 9h')
         self.assertIn('interactive_menu', core.historico[0]['content'])
-        self.assertIn('open-ended', core.historico[0]['content'])
+        # The how-to lives in the tool's own description, not in the always-on guide.
+        from tools.registry import TOOLS
+        menu = next(t for t in TOOLS if t['function']['name'] == 'interactive_menu')['function']['description']
+        self.assertIn('open-ended', menu)
 
     def test_model_tool_call_and_user_answer_complete_the_regular_chat_loop(self):
         callback = Mock(return_value={'cancelled': False, 'answer': 'Loja virtual', 'timed_out': False})

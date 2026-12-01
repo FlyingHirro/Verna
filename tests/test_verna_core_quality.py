@@ -12,14 +12,19 @@ class CoreQualityTests(unittest.TestCase):
     def core(self):
         return VernaCore(None, persistir=False)
 
-    def test_page_fetch_accepts_unseen_url_without_search(self):
+    def test_page_fetch_of_an_unseen_url_runs_once_approved(self):
+        # A URL nobody showed the conversation can carry data out, so it asks (review S2).
+        from tools import permissions
         for name in ('fetch_page', 'fetch_page_js'):
-            with self.subTest(tool=name):
-                core = self.core()
+            with self.subTest(tool=name), permissions.pinned('ask'):
+                asked = []
+                core = VernaCore(None, persistir=False, confirm=lambda n, a: asked.append(n) or True)
+                core._tainted = True  # untrusted content already in the conversation
                 args = {'url': 'https://example.com/direct-page'}
                 self.assertFalse(core._url_e_conhecida(args['url']))
                 with patch('App.verna_core.dispatch', return_value='Page content') as dispatch:
                     result = core._executar_uma_chamada(name, args)
+                self.assertEqual(asked, [name])
                 self.assertEqual(tool_result.normalize(result)['status'], 'ok')
                 self.assertEqual(tool_result.text(result), 'Page content')
                 dispatch.assert_called_once_with(name, args)

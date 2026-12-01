@@ -175,7 +175,13 @@ def _alias(name, available):
     """(tool, fixed arguments) another harness's tool name stands for, or None."""
     key = _key(name)
     if key in {_key(alias) for alias in _SHELL_ALIASES} and 'run_command' in available:
-        return 'run_command', {}
+        # The shell the model named is the syntax it wrote: bash text fails in PowerShell.
+        shells = {'bash': 'bash', 'sh': 'bash', 'powershell': 'powershell', 'pwsh': 'pwsh', 'cmd': 'cmd'}
+        shell = shells.get(key)
+        if shell == 'bash':
+            from tools.run_command import git_bash
+            shell = 'bash' if git_bash() else None
+        return 'run_command', ({'shell': shell} if shell else {})
     for alias, action in _FILE_OPS_ALIASES.items():
         if key == _key(alias) and 'file_ops' in available:
             return 'file_ops', {'action': action}

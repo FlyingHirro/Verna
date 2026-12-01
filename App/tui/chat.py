@@ -18,7 +18,7 @@ from App.tui.side import SidePanel
 
 INCOMPLETE_TEXT = {
     'cut_short': 'The answer was cut short.',
-    'unverified': "Finished, but the result isn't verified.",
+    'failed_changes': 'Finished, but some file changes failed.',
     'plan_pending': 'Finished with plan steps still pending.',
     '': 'Finished, but Verna marked the task incomplete.',
 }
@@ -117,6 +117,11 @@ class ChatScreen(Screen):
             transcript.status(INCOMPLETE_TEXT.get(getattr(result, 'reason', ''), INCOMPLETE_TEXT['']), 'warning')
         elif status == 'error':
             transcript.status('The request failed.' + (f' {result.text}' if result.text else ''), 'error')
+        if status in ('completed', 'incomplete'):
+            from App.evidence import ledger_line
+            line = ledger_line(getattr(result, 'ledger', None))
+            if line:
+                transcript.status(line)
 
     def turn_event(self, event: dict) -> None:
         kind = event.get('kind')

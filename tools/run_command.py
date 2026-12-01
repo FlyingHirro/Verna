@@ -1,4 +1,5 @@
 """Confirmed shell/argv execution with turn-owned sessions and bounded output."""
+import json
 import sys
 import re
 import os
@@ -9,11 +10,13 @@ from tools.toolkit_support import result
 
 COMMANDS = {
     "list_processes": ["tasklist"],
-    "disk_space": ["wmic", "logicaldisk", "get", "size,freespace,caption"],
     "ip_config": ["ipconfig"],
-    "system_uptime": ["net", "stats", "srv"],
     "gpu_status": ["nvidia-smi"],  # harmless no-op message on AMD systems without it
 }
+# A command still running after this many seconds keeps running in the background
+# (the result carries its session_id) instead of being killed. ``timeout`` is the hard limit.
+FOREGROUND_SECONDS = 120
+DEFAULT_HARD_LIMIT = 1800
 
 # pip install accepts package specs here, not arbitrary pip options/commands.
 _PACKAGE_SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,.-]+\])?(?:[<>=!~]+[A-Za-z0-9.*+_-]+)?$")
@@ -33,10 +36,12 @@ SCHEMA = {
         "name": "run_command",
         "description": (
             "Run a shell command or an argv array locally with filesystem/network access; requires confirmation. "
-            "Use cwd for the working directory. Set yield_time_ms to return early with a session_id; "
-            "then use process_session to poll/send stdin/terminate. Omit yield_time_ms to wait for completion. "
-            "Check running, exit_code and timed_out. Output pages include offsets for recovery. "
-            f"Legacy presets remain available: {', '.join(COMMANDS.keys())}, pip_install."
+            "Shell text runs in Windows PowerShell 5.1 by default: `&&` is not a separator there (use `;`, "
+            "or shell='bash' for Git Bash). Prefer argv for programs. Use cwd for the working directory. "
+            "A command still running after 2 minutes keeps running in the background and returns its session_id "
+            "(files stay editable); use process_session to poll or terminate it. Set yield_time_ms to return "
+            "sooner (dev servers, watchers). Check running, exit_code and timed_out. "
+            "pip_install installs packages into the project's own .venv."
         ),
         "parameters": {
             "type": "object",
@@ -52,11 +57,13 @@ SCHEMA = {
                 },
                 "argv": {"type":"array", "items":{"type":"string"}, "minItems":1,
                          "description":"Execute this argument array directly, without shell interpretation."},
-                "shell": {"type":"string", "enum":["auto", "powershell", "pwsh", "cmd", "bash", "sh"]},
+                "shell": {"type":"string", "enum":["auto", "powershell", "pwsh", "cmd", "bash", "sh"],
+                          "description":"auto = Windows PowerShell 5.1; bash/sh = Git Bash."},
                 "cwd": {"type":"string", "description":"Working directory; defaults to the active project."},
                 "env": {"type":"object", "additionalProperties":{"type":"string"},
                         "description":"Environment overrides; inherited environment is preserved."},
-                "timeout": {"type":"number", "minimum":1, "maximum":1800},
+                "timeout": {"type":"number", "minimum":1, "maximum":1800,
+                            "description":"Hard limit in seconds (default 1800); the command is killed after it."},
                 "yield_time_ms": {"type":"integer", "minimum":0, "maximum":10000},
                 "max_output_chars": {"type":"integer", "minimum":256, "maximum":64000, "default":32000},
                 "expected_exit_codes": {"type":"array", "items":{"type":"integer"}, "minItems":1, "maxItems":32,
@@ -66,6 +73,60 @@ SCHEMA = {
         },
     },
 }
+
+
+def project_python(folder):
+    """The interpreter of the project's own virtual environment, or None."""
+    base = Path(folder).expanduser()
+    for name in ('.venv', 'venv', 'env'):
+        for candidate in (base / name / 'Scripts' / 'python.exe', base / name / 'bin' / 'python'):
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def git_bash():
+    """Git for Windows' bash, never the WSL launcher in System32 (another filesystem)."""
+    candidates = []
+    git = shutil.which('git')
+    if git:
+        root = Path(git).resolve().parents[1]
+        candidates += [root / 'bin' / 'bash.exe', root / 'usr' / 'bin' / 'bash.exe']
+    for base in (os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)'), os.environ.get('LOCALAPPDATA')):
+        if base:
+            candidates += [Path(base) / 'Git' / 'bin' / 'bash.exe', Path(base) / 'Programs' / 'Git' / 'bin' / 'bash.exe']
+    found = shutil.which('bash')
+    if found:
+        candidates.append(Path(found))
+    for candidate in candidates:
+        lowered = str(candidate).lower()
+        if candidate.is_file() and 'system32' not in lowered and 'windowsapps' not in lowered:
+            return candidate
+    return None
+
+
+_POWERSHELL_PARSE_ERROR = ('is not a valid statement separator', 'Missing expression after',
+                           'Unexpected token', 'The string is missing the terminator')
+
+
+def _powershell_could_not_parse(report):
+    """PowerShell rejected the text before running any of it (so retrying elsewhere is safe)."""
+    stderr = str(report.get('stderr') or '')
+    return (not report.get('running') and report.get('exit_code') not in (None, 0)
+            and 'ParserError' in stderr and any(mark in stderr for mark in _POWERSHELL_PARSE_ERROR))
+
+
+def _json_argv(command):
+    """A command string that is really a JSON argv array, e.g. '["python", "-m", "pytest"]'."""
+    if not command.startswith('['):
+        return None
+    try:
+        value = json.loads(command)
+    except ValueError:
+        return None
+    if isinstance(value, list) and value and all(isinstance(item, str) and item for item in value):
+        return value
+    return None
 
 
 def shell_argv(command, shell='auto'):
@@ -80,10 +141,10 @@ def shell_argv(command, shell='auto'):
             raise ValueError('cmd is available only on Windows')
         return [os.environ.get('COMSPEC', 'cmd.exe'), '/d', '/s', '/c', command]
     if shell in {'sh', 'bash'}:
-        binary = shutil.which(shell)
+        binary = git_bash() if os.name == 'nt' else shutil.which(shell)
         if binary is None:
-            raise ValueError(f'{shell} is not installed')
-        return [binary, '-c', command]
+            raise ValueError(f'{shell} is not installed (Git for Windows provides it)')
+        return [str(binary), '-c', command]
     raise ValueError('Unsupported shell; use auto, powershell, pwsh, cmd, bash or sh')
 
 
@@ -103,10 +164,14 @@ def execution_options(args):
     return cwd, env
 
 
-def _execute(argv, timeout, args=None):
+def _launch(argv, timeout, args=None):
     args = args or {}
     cwd, env = execution_options(args)
-    return process_session.encode_report(process_session.launch(argv, cwd, env, timeout, args))
+    return process_session.launch(argv, cwd, env, timeout, args, foreground=min(timeout, FOREGROUND_SECONDS))
+
+
+def _execute(argv, timeout, args=None):
+    return process_session.encode_report(_launch(argv, timeout, args))
 
 
 def run(args: dict) -> str:
@@ -117,7 +182,10 @@ def run(args: dict) -> str:
     command = command.strip()
     if command and argv is not None:
         raise ValueError('Supply exactly one of command or argv')
-    timeout = process_session.number(args, 'timeout', 30, 1, 1800)
+    timeout = process_session.number(args, 'timeout', DEFAULT_HARD_LIMIT, 1, 1800)
+    if argv is None and _json_argv(command):
+        argv, command = _json_argv(command), ''
+        args = {**args, 'argv': argv, 'command': ''}
     if argv is not None:
         if not isinstance(argv, list) or not argv or any(not isinstance(a, str) or '\0' in a for a in argv) or not argv[0]:
             raise ValueError('argv must be a nonempty array of strings without NUL characters')
@@ -130,10 +198,26 @@ def run(args: dict) -> str:
             return 'Error: pip_install requires package names.'
         if any(not _PACKAGE_SPEC.fullmatch(package) for package in packages):
             return 'Error: invalid package spec; pass names/version constraints only, no pip options.'
-        return _execute([sys.executable, '-m', 'pip', 'install', *packages],
+        folder = args.get('cwd') or os.getcwd()
+        python = project_python(folder)
+        if python is None:
+            return result({'status': 'error', 'error': (
+                f'No project virtual environment in {folder} (.venv, venv or env). pip_install never installs '
+                'into the interpreter Verna runs on. Create one first, e.g. run_command argv '
+                '["python", "-m", "venv", ".venv"], then retry.')})
+        return _execute([str(python), '-m', 'pip', 'install', *packages],
                         process_session.number(args, 'timeout', 300, 1, 1800), args)
     if command == 'gpu_status' and shutil.which('nvidia-smi') is None:
         return result({'status':'incomplete', 'error':'nvidia-smi is unavailable on this system. Use gpu_stats for Windows GPU counters; NVIDIA tooling is not required.'})
     if command in COMMANDS:
         return _execute(COMMANDS[command], process_session.number(args, 'timeout', 10, 1, 1800), args)
-    return _execute(shell_argv(command, args.get('shell', 'auto')), timeout, args)
+    shell = args.get('shell', 'auto')
+    report = _launch(shell_argv(command, shell), timeout, args)
+    if shell == 'auto' and os.name == 'nt' and _powershell_could_not_parse(report) and git_bash():
+        # Nothing ran: PowerShell refused the text while parsing. Bash syntax (&&, export)
+        # is the usual cause, so run it in the shell it was written for and say so.
+        retried = _launch(shell_argv(command, 'bash'), timeout, args)
+        retried['shell_retry'] = ('Windows PowerShell could not parse this command (nothing ran), so it ran in '
+                                  'Git Bash instead. Use shell="bash" for bash syntax.')
+        report = retried
+    return process_session.encode_report(report)

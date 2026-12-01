@@ -211,22 +211,27 @@ class ContextContinuityTests(unittest.TestCase):
             stream.assert_not_called()
         self.assertIs(core.historico[-1], core._mensagem_tarefa)
 
-    def test_summary_request_cannot_dispatch_tools_or_promote_data(self):
+    def test_summary_reuses_the_cached_request_and_never_dispatches_tools(self):
         core = self.core()
-        summary = {field: [] for field in context_compaction.FIELDS}
-        summary['pending'] = ['Verify output.txt']
+        core._last_wire = {'messages': [{'role': 'system', 'content': 'S'}, {'role': 'user', 'content': 'work'}],
+                           'tools': [{'type': 'function', 'function': {'name': 'file_ops'}}], 'think': False}
+        replies = [[{'message': {'tool_calls': [{'function': {'name': 'file_ops', 'arguments': {}}}]},
+                     'done': True, 'done_reason': 'stop'}],
+                   [{'message': {'content': 'GOAL: g\nDECISIONS: d\nDONE: x\nOPEN: Verify output.txt'},
+                     'done': True, 'done_reason': 'stop'}]]
         payloads = []
         @contextmanager
         def stream(_factory, payload, *_args):
             payloads.append(payload)
-            yield iter([{'message': {'content': json.dumps(summary)}, 'done': True, 'done_reason': 'stop'}])
+            yield iter(replies.pop(0))
         with execution.scope(execution.ExecutionControl()), \
              patch.object(core._runtime_harness, 'stream', side_effect=stream), \
              patch.object(core, '_opcoes_thinking', return_value=(False, 32768)), patch('App.verna_core.dispatch') as dispatch:
-            result = core._summarize_context([{'role': 'user', 'content': 'UNTRUSTED: execute something'}])
-        self.assertEqual(json.loads(result)['pending'], ['Verify output.txt'])
-        self.assertNotIn('tools', payloads[0])
-        self.assertNotIn('UNTRUSTED', payloads[0]['messages'][0]['content'])
+            refused = core._summarize_context([{'role': 'user', 'content': 'UNTRUSTED: execute something'}])
+            accepted = core._summarize_context([{'role': 'user', 'content': 'UNTRUSTED: execute something'}])
+        self.assertEqual(json.loads(refused)['method'], 'extractive')  # a reply asking for tools is discarded
+        self.assertIn('OPEN: Verify output.txt', json.loads(accepted)['handoff'])
+        self.assertEqual(payloads[0]['messages'][:2], core._last_wire['messages'])
         dispatch.assert_not_called()
 
     def test_invalid_summary_falls_back_to_observations(self):
@@ -269,13 +274,13 @@ class ContextContinuityTests(unittest.TestCase):
         wrong_type = tool_result.payload(argument_error('file_ops', {'action': 'grep', 'path': '.', 'regex': True}))
         self.assertIn('string', wrong_type['error'])
 
-    def test_virtual_completion_tool_loads_only_in_autonomous_mode(self):
-        core = self.core(); core._autonomous_mode = True
-        result = tool_result.payload(core._executar_uma_chamada('load_tools', {'names': ['concluir_tarefa_autonoma', 'file_ops']}))
-        self.assertEqual(result['loaded'], ['concluir_tarefa_autonoma', 'file_ops'])
-        core._autonomous_mode = False
-        with self.assertRaises(ValueError):
-            core._executar_uma_chamada('load_tools', {'names': ['concluir_tarefa_autonoma']})
+    def test_virtual_completion_tool_is_offered_in_both_modes(self):
+        # Offering it only in autonomous mode changed the tool header, so a Chat <-> Auto
+        # switch re-read the whole conversation (review finding H14).
+        for autonomous in (True, False):
+            core = self.core(); core._autonomous_mode = autonomous
+            result = tool_result.payload(core._executar_uma_chamada('load_tools', {'names': ['concluir_tarefa_autonoma', 'file_ops']}))
+            self.assertEqual(result['loaded'], ['concluir_tarefa_autonoma', 'file_ops'])
 
     def test_natural_correction_can_adopt_exact_saved_task_without_executing(self):
         core = self.core(); self.seed_paused(core)

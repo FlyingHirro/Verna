@@ -26,13 +26,14 @@ class RepositoryFileToolsTests(unittest.TestCase):
 
     def test_batch_edits_commit_together_with_real_diff_and_hashes(self):
         self.path.write_text('value = 1\nprint(value)\n', encoding='utf-8')
-        read = self.call('read')
-        report = self.call('edit', expected_sha256=read['sha256'], edits=[
+        self.call('read')
+        before = hashlib.sha256(self.path.read_bytes()).hexdigest()  # reads no longer echo the hash
+        report = self.call('edit', expected_sha256=before, edits=[
             {'find': 'value = 1', 'replacement': 'value = 2'},
             {'find': 'print(value)', 'replacement': 'print(value * 2)'}])
         self.assertEqual(self.path.read_text(), 'value = 2\nprint(value * 2)\n')
         self.assertEqual(report['edits_applied'], 2)
-        self.assertEqual(report['before_sha256'], read['sha256'])
+        self.assertEqual(report['before_sha256'], before)
         self.assertEqual(report['sha256'], hashlib.sha256(self.path.read_bytes()).hexdigest())
         self.assertIn('-value = 1', report['diff'])
         self.assertIn('+value = 2', report['diff'])
@@ -76,7 +77,7 @@ class RepositoryFileToolsTests(unittest.TestCase):
         self.path.write_bytes(b'one')
         preview = self.call('edit', find='one', replacement='two', dry_run=True)
         self.call('edit', find='one', replacement='two', expected_revision=preview['revision'])
-        checksum = self.call('read')['sha256']
+        self.call('read'); checksum = hashlib.sha256(self.path.read_bytes()).hexdigest()
         self.call('write', text='three', overwrite=True, expected_sha256=checksum)
         self.assertEqual(self.path.read_bytes(), b'three')
         with self.assertRaisesRegex(ValueError, 'omit this optional hash'):
@@ -127,7 +128,7 @@ class RepositoryFileToolsTests(unittest.TestCase):
 
     def test_stale_read_rejected_for_edit_write_and_append(self):
         self.path.write_bytes(b'initial')
-        checksum = self.call('read')['sha256']
+        self.call('read'); checksum = hashlib.sha256(self.path.read_bytes()).hexdigest()
         self.path.write_bytes(b'external change')
         for action, args in [('edit', {'find': 'external', 'replacement': 'model'}),
                              ('write', {'text': 'model', 'overwrite': True}),

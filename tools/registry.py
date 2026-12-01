@@ -93,13 +93,17 @@ def requer_confirmacao(name, args=None, workspace=None):
     folder, used to let routine file edits inside it run without a dialog.
     """
     args = args or {}
+    from tools.sensitive import sensitive_read
+    if sensitive_read(name, args, workspace):
+        return True
     if name == 'mcp':
         return args.get('action') in {'list_tools', 'call_tool'}
     if name == 'desktop':
         return args.get('action') not in {'screenshot', 'observe', 'windows', 'elements'}
     if name == 'process_session':
         return args.get('action') in {'write', 'terminate', 'resize'}
-    if name in {"execute_code", "desktop_open", "open_app", "run_command", "write_file",
+    # run_tests executes whatever test code exists, including tests the model just wrote.
+    if name in {"execute_code", "desktop_open", "open_app", "run_command", "run_tests", "write_file",
                 "download_file", "download_via_click"}:
         return True
     if name == "file_ops":

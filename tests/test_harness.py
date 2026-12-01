@@ -19,7 +19,7 @@ class HarnessTests(unittest.TestCase):
         core = VernaCore(None, persistir=False)
         self.assertIn('You are Verna', PERSONALIDADE)
         self.assertIn('HUMOR & EXPRESSION', PERSONALIDADE)
-        for instruction in ('create-tool', 'run_tests', 'conversation_history', 'task_progress'):
+        for instruction in ('run_tests', 'file_ops', 'load_tools', 'verna-app'):
             self.assertNotIn(instruction, PERSONALIDADE)
             self.assertIn(instruction, harness.load_harness())
         system = core.historico[0]['content']
@@ -35,6 +35,12 @@ class HarnessTests(unittest.TestCase):
         for moved in ('Terminal CLI (`verna`', 'Discord: optional', 'Android 8+'):
             self.assertNotIn(moved, text)
 
+    def test_guide_stays_short_because_length_costs_speed(self):
+        # 2026-12 ablation: the same harness with a 1.6k guide instead of a 12.3k one took
+        # half the time and 56% fewer output tokens on the same tasks, with no failures.
+        # Domain guidance belongs in tool descriptions and skills, not in this always-on text.
+        self.assertLessEqual(len(harness.load_harness()), 4000)
+
     def test_application_skills_hold_moved_sections_and_auto_suggest(self):
         from tools import skills
         app, integrations = skills.read('verna-app'), skills.read('verna-integrations')
@@ -49,7 +55,7 @@ class HarnessTests(unittest.TestCase):
     def test_harness_path_does_not_depend_on_cwd_or_project_file(self):
         with patch('os.getcwd', return_value='Z:/unrelated-project'):
             self.assertEqual(harness.HARNESS_PATH, Path(__file__).resolve().parents[1] / 'VERNA.md')
-            self.assertIn('# Verna operating harness', harness.load_harness())
+            self.assertIn('# Verna operating rules', harness.load_harness())
 
     def test_missing_empty_invalid_or_oversized_harness_is_an_explicit_error(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -137,7 +143,10 @@ class HarnessTests(unittest.TestCase):
         messages = request.call_args.args[0]['messages']
         self.assertIn(harness.load_harness(), messages[0]['content'])
         self.assertTrue(any(m.get('content') == PREFIXO_AUTONOMO + 'Check the fixture' for m in messages))
-        self.assertLess(len(PREFIXO_AUTONOMO), 80)
+        # Autonomous rules travel with the autonomous request, never in the always-on guide.
+        self.assertIn('concluir_tarefa_autonoma', PREFIXO_AUTONOMO)
+        self.assertNotIn('concluir_tarefa_autonoma', harness.load_harness())
+        self.assertLess(len(PREFIXO_AUTONOMO), 500)
 
 
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)

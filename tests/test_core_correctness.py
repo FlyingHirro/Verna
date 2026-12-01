@@ -1,4 +1,4 @@
-"""Delivery checks and text-written tool calls stay correct."""
+"""Text-written tool calls stay correct."""
 import json
 import unittest
 from unittest.mock import patch
@@ -6,20 +6,6 @@ from unittest.mock import patch
 from App.verna_core import DEEP_RESEARCH_NOTE, VernaCore
 from tools.registry import TOOLS
 
-
-class DeliveryPathTests(unittest.TestCase):
-    def test_framework_names_and_domains_are_not_requested_files(self):
-        paths = VernaCore._delivery_paths
-        self.assertEqual(paths('a Node.js script using Vue.js for example.com, e.g. a demo'), [])
-        self.assertEqual(paths('save report.md and app.js'), ['report.md', 'app.js'])
-        self.assertEqual(paths('write `Node.js` exactly'), ['Node.js'])  # Quoted stays explicit.
-        self.assertEqual(paths(r'create C:\work\site.com'), [r'C:\work\site.com'])
-
-    def test_creating_a_node_script_is_not_a_missing_file(self):
-        core = VernaCore(None, persistir=False)
-        core._task_state = {'original_request': 'Create a Node.js script that prints hello'}
-        requested, targets, _ = core._delivery_requirements()
-        self.assertNotIn('Node.js', targets)
 
 class ManualCallTests(unittest.TestCase):
     def test_json_shown_in_an_answer_is_not_executed(self):

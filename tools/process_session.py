@@ -283,7 +283,14 @@ def terminate_sessions(control=None):
 close_sessions = terminate_sessions
 
 
-def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command'):
+def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command', foreground=None):
+    """Start a command and wait for it: until it ends, ``yield_time_ms``, or ``foreground`` seconds.
+
+    A command still running after that wait keeps running as a background session (the
+    report says ``running`` and ``backgrounded``); ``timeout`` stays its hard limit. A session
+    in the background holds no file lease, so the model can keep reading and editing files
+    while a dev server or watcher runs.
+    """
     execution.check()
     if type(args.get('tty', False)) is not bool:
         raise ValueError('tty must be a boolean.')
@@ -322,13 +329,43 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
             _sessions.pop(session.id, None)
             release_command_lease(session.lease_token)
             raise
+    if yield_ms is not None:
+        wait = yield_ms / 1000
+    elif foreground is not None and foreground < timeout:
+        wait = foreground
+    else:
+        wait = timeout + 10
     try:
-        session.wait(timeout + 10 if yield_ms is None else yield_ms / 1000)
-        return session.report(args)
+        session.wait(wait)
+        report = session.report(args)
     except BaseException:
         session.stop.set()
         session.finished.wait(3)
         raise
+    if report['running']:
+        _to_background(session)
+        if yield_ms is None:
+            report['backgrounded'] = True
+            report['note'] = (f'Still running after {round(wait)} s; it keeps running in the background '
+                              f'(hard limit {round(timeout)} s). Files stay editable. Poll or terminate it with '
+                              'process_session.')
+    return report
+
+
+def _to_background(session):
+    """A command left running between tool calls stops holding the implicit file lease.
+
+    Commands that declared ``resources`` keep exactly what they declared (that is how
+    readers and writers coordinate). An undeclared command's lease is the whole
+    filesystem, which would block every read and edit while a dev server runs.
+    """
+    if 'resources' in session.origin['args']:
+        return
+    from tools.operation_guard import release_command_lease
+    with _lock:
+        token, session.lease_token = session.lease_token, None
+    if token is not None:
+        release_command_lease(token)
 
 
 def run(args):

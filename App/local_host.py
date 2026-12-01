@@ -781,17 +781,17 @@ class LocalHost:
                     channel=client.channel, working_folder=client.folder, origin=self.owner)
                 # The task record knows how this request ended (also an early cancel or an
                 # internal error, where the core's outcome is still the previous turn's).
-                status, reason = self._request_status(request_id)
+                status, reason, ledger = self._request_status(request_id)
                 if status is None:
                     outcome = getattr(getattr(self.engine, '_cores', {}).get(cid), '_turn_outcome', None)
                     status = outcome.get('status') if isinstance(outcome, dict) and outcome.get('status') else 'completed'
             except Exception:
-                status, reason, result = 'error', '', 'The request failed. Check the Verna app for details.'
+                status, reason, ledger, result = 'error', '', None, 'The request failed. Check the Verna app for details.'
             with self.condition:
                 client.running = None
                 self.deliver(client, 'finished', {'request_id': request_id, 'conversation_id': cid,
                                                   'result': str(result if result is not None else '')[:200000],
-                                                  'status': status, 'reason': reason or ''})
+                                                  'status': status, 'reason': reason or '', 'ledger': ledger})
 
         threading.Thread(target=run, name='verna-host-turn', daemon=True).start()
         threading.Thread(target=self._watch_request, args=(client, request_id), name='verna-host-watch',
@@ -799,13 +799,16 @@ class LocalHost:
         return 202, {'request_id': request_id, 'conversation_id': cid}
 
     def _request_status(self, request_id):
-        """(final status, incomplete reason) of the task that ran ``request_id`` as the engine recorded it, else (None, '')."""
+        """(final status, incomplete reason, ledger) of the task that ran ``request_id``, else (None, '', None)."""
         statuses = getattr(self.engine, '_request_statuses', None)
         if not isinstance(statuses, dict):
-            return None, ''
+            return None, '', None
         entry = statuses.pop(request_id, None)
-        status, reason = (entry.get('status'), entry.get('reason') or '') if isinstance(entry, dict) else (entry, '')
-        return (status, reason) if status in FINAL_STATUSES else (None, '')
+        if isinstance(entry, dict):
+            status, reason, ledger = entry.get('status'), entry.get('reason') or '', entry.get('ledger')
+        else:
+            status, reason, ledger = entry, '', None
+        return (status, reason, ledger) if status in FINAL_STATUSES else (None, '', None)
 
     def set_model(self, data):
         backend, preset = self._backend()

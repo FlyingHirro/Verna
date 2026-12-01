@@ -72,7 +72,8 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
                                     and app.screen.data['id'] == f'c{n + 1}')
                 modal = app.screen
                 self.assertIn(HEADER, modal.header)
-                self.assertIn('[y] yes  [a] always this conversation  [n] no  esc = no', modal.hints)
+                self.assertIn('[y] yes  [a] always: ', modal.hints)
+                self.assertIn('  [n] no  esc = no', modal.hints)
                 if n == 0:
                     self.assertIn('hello', modal.preview_text)
                 await pilot.press(key)

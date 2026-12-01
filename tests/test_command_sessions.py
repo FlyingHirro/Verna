@@ -165,14 +165,15 @@ class CommandSessionTests(unittest.TestCase):
         self.assertFalse(outcome['ok'])
         self.assertNotIn(identity, process_session.pending_outcomes())
 
-    def test_lifetime_lease_survives_start_call_and_allows_session_operations(self):
+    def test_a_yielded_undeclared_command_leaves_files_usable_and_stays_controllable(self):
+        # The review found a backgrounded dev server blocked every read and edit; an
+        # undeclared command gives up its implicit whole-filesystem lease once it yields.
         with operation_guard.guard('run_command', {'cwd': str(self.root)}, {}):
             value = self.command("import time;time.sleep(30)", yield_time_ms=0)
         for name, args in [('file_ops', {'action': 'read', 'path': str(self.root / 'x')}),
-                           ('run_command', {'cwd': str(self.root)})]:
-            with self.subTest(name=name), self.assertRaisesRegex(operation_guard.FileConflict, 'poll or terminate'):
-                with operation_guard.guard(name, args, {}):
-                    self.fail('Running command lease was lost')
+                           ('file_ops', {'action': 'write', 'path': str(self.root / 'x')})]:
+            with self.subTest(name=name), operation_guard.guard(name, args, {}):
+                pass
         with operation_guard.guard('process_session', {'action': 'terminate'}, {}):
             stopped = tool_result.normalize(process_session.run({'session_id': value['session_id'],
                 'action': 'terminate', 'yield_time_ms': 0}))

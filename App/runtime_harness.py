@@ -140,10 +140,12 @@ class RuntimeHarness:
             owner._checkpoint_dirty = False
             owner._turn_outcome = {}
             owner._completion_evidence = {}
+            owner._turn_actions = []
             owner.historico[:] = [m for m in owner.historico if not m.get('_plan_context')]
             if not owner._desktop_task_id:
                 owner._cancelar_autonomo.clear()
-            owner._observed_files = {}
+            # Read stamps live for the whole conversation: a file read in an earlier turn may
+            # be replaced while unchanged, and an outside change since that read is a conflict.
             owner._verification = None
             owner._failed_attempts = {}
             owner._failed_mutations = {}

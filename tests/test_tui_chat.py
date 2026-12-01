@@ -335,7 +335,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_incomplete_turn_names_its_reason(self):
         from App.tui.widgets import StatusNote
-        for reason, text in (('unverified', "Finished, but the result isn't verified."),
+        for reason, text in (('failed_changes', 'Finished, but some file changes failed.'),
                              ('plan_pending', 'Finished with plan steps still pending.'),
                              ('cut_short', 'The answer was cut short.')):
             session = ScriptSession([], result=TurnResult('answer', 'incomplete', reason))
@@ -345,6 +345,19 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
                 await self.send(app, pilot, 'x')
                 notes = [n.plain for n in self.transcript(app).query(StatusNote)]
                 self.assertIn(text, notes)
+
+    async def test_a_finished_turn_shows_its_evidence_ledger_not_a_warning(self):
+        from App.tui.widgets import StatusNote
+        ledger = {'files_changed': ['calc.py'], 'checks': [{'kind': 'tests', 'passed': True, 'tests_run': 3,
+                                                            'current': True}],
+                  'uncovered': [], 'commands': 0, 'failed_commands': 0, 'failed_changes': 0}
+        session = ScriptSession([], result=TurnResult('Fixed.', 'completed', '', ledger))
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'x')
+            notes = [n.plain for n in self.transcript(app).query(StatusNote)]
+            self.assertIn('1 file changed · tests passed (3) on the current files', notes)
 
 
 class TurnRunnerTests(unittest.TestCase):

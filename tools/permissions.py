@@ -16,7 +16,10 @@ conversation" grants are remembered per (tool, action) by the caller.
 """
 import contextlib
 import os
+import re
+import shlex
 import threading
+from urllib.parse import urlsplit
 
 from tools import capabilities
 from tools.registry import requer_confirmacao, _file_write_needs_confirmation, _real, _inside, APP_ROOT, \
@@ -75,27 +78,129 @@ def pinned(level):
             _cached = previous
 
 
+_SHELL_CHAINING = re.compile(r'[;&|<>`\r\n]|\$\(')
+_INTERPRETERS = {'python', 'python3', 'py', 'pythonw'}
+_FETCH_TOOLS = {'fetch_page', 'fetch_page_js', 'browser'}
+_FILE_MUTATIONS = {'write', 'append', 'edit', 'move', 'rename', 'delete', 'mkdir'}
+
+
+def _folder(value):
+    return os.path.normcase(os.path.abspath(os.path.expanduser(value))) if isinstance(value, str) and value.strip() else ''
+
+
+def command_identity(args):
+    """What one approval of a command covers: its program and subcommand.
+
+    ``python -m pytest -q`` and ``python -m pytest tests/x.py`` share ``python -m pytest``;
+    ``Remove-Item x`` is never covered by approving ``dir``. Chained or redirected shell text
+    can hide any command, so it is only ever covered verbatim.
+    """
+    argv = args.get('argv')
+    if isinstance(argv, list) and argv and all(isinstance(item, str) for item in argv):
+        tokens = list(argv)
+    else:
+        text = str(args.get('command') or '').strip()
+        if not text or _SHELL_CHAINING.search(text):
+            return text
+        try:
+            tokens = shlex.split(text, posix=False)
+        except ValueError:
+            return text
+    if not tokens:
+        return ''
+    program = re.sub(r'\.(exe|cmd|bat|ps1)$', '', os.path.basename(tokens[0].strip('"\'')).lower())
+    rest = [token.strip('"\'') for token in tokens[1:]]
+    if program in _INTERPRETERS:
+        program = 'python'
+        if rest[:1] == ['-m'] and len(rest) > 1:
+            return f'python -m {rest[1]}'
+    first = next((token for token in rest if not _is_flag(token)), None)
+    return f'{program} {first}' if first else program
+
+
+def _is_flag(token):
+    """-x, --long, and Windows switches such as /b, /s, /Q:A."""
+    return token.startswith('-') or bool(re.fullmatch(r'/[A-Za-z?]{1,3}(:.*)?', token))
+
+
+def _site(url):
+    try:
+        return (urlsplit(str(url)).hostname or '').lower()
+    except ValueError:
+        return ''
+
+
 def grant_key(name, args):
+    """The identity an 'allow in this conversation' answer is remembered under."""
     args = args if isinstance(args, dict) else {}
+    if name == 'run_command':
+        return name, command_identity(args), _folder(args.get('cwd'))
+    if name == 'execute_code':
+        return name, str(args.get('language') or ''), _folder(args.get('cwd'))
+    if name in _FETCH_TOOLS and args.get('url'):
+        return 'fetch', _site(args['url'])
+    if name in {'file_ops', 'write_file'} and (name == 'write_file' or args.get('action') in _FILE_MUTATIONS):
+        path = args.get('path')
+        return name, str(args.get('action') or 'write'), _folder(os.path.dirname(path)) if isinstance(path, str) else ''
     return name, str(args.get('action', args.get('acao', '')) or '')
 
 
-def _touches_app_source(name, args):
-    """Whether a file mutation targets Verna's own source/config/instructions."""
-    if name == 'file_ops':
-        keys = ('path', 'destination')
-    elif name == 'write_file':
-        keys = ('path',)
-    else:
+def grant_scope(name, args):
+    """Plain words for what 'always' would approve, shown on the approval."""
+    args = args if isinstance(args, dict) else {}
+    key = grant_key(name, args)
+
+    def shown(value):
+        return os.path.abspath(os.path.expanduser(value)) if isinstance(value, str) and value.strip() else 'this folder'
+
+    if name == 'run_command':
+        return f'`{key[1]}` in {shown(args.get("cwd"))}'
+    if name == 'execute_code':
+        return f'any {key[1] or "script"} code in {shown(args.get("cwd"))}'
+    if key[0] == 'fetch':
+        return f'pages on {key[1] or "this site"}'
+    if name in {'file_ops', 'write_file'} and len(key) == 3:
+        path = args.get('path')
+        return f'{key[1]} files in {shown(os.path.dirname(path)) if isinstance(path, str) else "this folder"}'
+    return f'{name} {key[1]}'.strip()
+
+
+def _mentions_app_root(text):
+    if not isinstance(text, str) or not text:
         return False
+    lowered = os.path.normcase(text.replace('/', os.sep))
+    root = os.path.normcase(os.path.abspath(APP_ROOT))
+    return root in lowered
+
+
+def _touches_app_source(name, args):
+    """Whether a call can change Verna's own source, config or instructions.
+
+    File tools are checked by target path. Anything that executes code is checked by
+    where it runs and by whether its text names the application folder: running in
+    that folder, a relative path is enough to rewrite the agent's own rules.
+    """
     app_root = _real(APP_ROOT)
-    for key in keys:
-        value = args.get(key)
-        if isinstance(value, str) and value.strip():
-            target = _real(value)
-            if _inside(target, app_root) and not any(
-                    _inside(target, os.path.join(app_root, folder)) for folder in _APP_SCRATCH_DIRS):
-                return True
+
+    def in_app(value):
+        if not isinstance(value, str) or not value.strip():
+            return False
+        target = _real(value)
+        return _inside(target, app_root) and not any(
+            _inside(target, os.path.join(app_root, folder)) for folder in _APP_SCRATCH_DIRS)
+
+    if name == 'file_ops':
+        return any(in_app(args.get(key)) for key in ('path', 'destination'))
+    if name == 'write_file':
+        return in_app(args.get('path'))
+    if name in _EXECUTION_TOOLS or name == 'run_tests':
+        where = args.get('project') if name == 'run_tests' else args.get('cwd')
+        if name == 'process_session':
+            where = _session_cwd(args, None)
+        argv = args.get('argv')
+        text = ' '.join(str(part) for part in argv) if isinstance(argv, list) else ''
+        return (in_app(where) or _mentions_app_root(args.get('command')) or _mentions_app_root(args.get('code'))
+                or _mentions_app_root(text))
     return False
 
 
@@ -137,8 +242,11 @@ def _inside_project(name, args, workspace):
     if name == 'write_file':
         path = args.get('path')
         return isinstance(path, str) and path.strip() and not _file_write_needs_confirmation(path, workspace)
-    if name in _EXECUTION_TOOLS:
-        cwd = _session_cwd(args, workspace) if name == 'process_session' else (args.get('cwd') or workspace)
+    if name in _EXECUTION_TOOLS or name == 'run_tests':
+        if name == 'process_session':
+            cwd = _session_cwd(args, workspace)
+        else:
+            cwd = (args.get('project') if name == 'run_tests' else args.get('cwd')) or workspace
         if not isinstance(cwd, str):
             return False
         real = _real(cwd, workspace)
@@ -156,6 +264,9 @@ def decide(name, args=None, workspace=None, level=None, grants=()):
     """Return ALLOW, CONFIRM or DENY for one tool call."""
     args = args if isinstance(args, dict) else {}
     level = level if level in LEVELS else get_level()
+    from tools.sensitive import sensitive_read
+    if sensitive_read(name, args, workspace) and level != FULL_ACCESS:
+        return CONFIRM  # Reading secrets is not writing, but it is never silent.
     if level == READ_ONLY:
         return DENY if capabilities.required(name, args) - _READ_ONLY_CAPABILITIES else ALLOW
     if not requer_confirmacao(name, args, workspace):
@@ -169,6 +280,76 @@ def decide(name, args=None, workspace=None, level=None, grants=()):
     if level == TRUSTED_PROJECT and _inside_project(name, args, workspace):
         return ALLOW
     return CONFIRM
+
+
+def unseen_egress(name, args, seen, level=None, grants=(), tainted=True):
+    """Whether a fetch or browser navigation goes to a URL nobody has shown this conversation.
+
+    ``seen(url)`` says whether the URL came from the user, a search result or a page already
+    read. Once untrusted content or secrets are in the conversation (``tainted``), a URL the
+    model composed itself can carry data out (``?d=<secret>``), so it asks, unless the site
+    was granted or the level is full access. Before that, nothing could have instructed it.
+    """
+    args = args if isinstance(args, dict) else {}
+    url = args.get('url')
+    if not tainted or name not in _FETCH_TOOLS or not isinstance(url, str) or not url.strip():
+        return False
+    if name == 'browser' and args.get('action') not in {'open', 'navigate', 'new_tab'}:
+        return False
+    level = level if level in LEVELS else get_level()
+    if level == FULL_ACCESS or grant_key(name, args) in grants:
+        return False
+    return not seen(url)
+
+
+# Results that bring text nobody vetted into the conversation.
+UNTRUSTED_SOURCES = frozenset({'fetch_page', 'fetch_page_js', 'web_search', 'image_search', 'browser', 'mcp',
+                               'gmail_manager', 'download_file', 'download_via_click', 'analyze_video'})
+_READERS = {'file_ops', 'read_pdf', 'analyze_image', 'analyze_video', 'compare_field_across_files'}
+
+
+def taints(name, args, workspace=None):
+    """Whether a successful call puts untrusted content or secrets into the conversation."""
+    args = args if isinstance(args, dict) else {}
+    from tools.sensitive import sensitive_read
+    if name in UNTRUSTED_SOURCES or sensitive_read(name, args, workspace):
+        return True
+    if name in _READERS and (name != 'file_ops' or args.get('action') in {'read', 'grep', 'csv'}):
+        path = args.get('path')
+        return isinstance(path, str) and bool(path.strip()) and not (
+            workspace and _inside(_real(path, workspace), _real(workspace)))
+    return False
+
+
+def new_envelope():
+    return {'commands': set(), 'write_roots': [], 'sites': set()}
+
+
+def envelope_covers(name, args, envelope, workspace=None):
+    """Whether a call falls inside the access the user approved once for this conversation.
+
+    Commands are matched by program and subcommand (``python -m pytest``), run in the
+    workspace or an approved folder; writes by approved folder; fetches by site. Code
+    execution is never covered (it can do anything), nor is Verna's own source.
+    """
+    args = args if isinstance(args, dict) else {}
+    if not envelope or _touches_app_source(name, args):
+        return False
+    roots = [_real(root) for root in envelope.get('write_roots', ())]
+    places = roots + ([_real(workspace)] if workspace else [])
+    if name == 'run_command':
+        cwd = args.get('cwd') or workspace
+        return (command_identity(args) in envelope.get('commands', ()) and isinstance(cwd, str)
+                and any(_inside(_real(cwd, workspace), place) for place in places))
+    if name == 'run_tests':
+        return 'run_tests' in envelope.get('commands', ())
+    if name in {'file_ops', 'write_file'} and (name == 'write_file' or args.get('action') in _FILE_MUTATIONS - {'delete'}):
+        keys = ('path', 'destination') if args.get('action') in {'move', 'rename'} else ('path',)
+        return all(isinstance(args.get(key), str) and any(_inside(_real(args[key], workspace), root) for root in roots)
+                   for key in keys)
+    if name in _FETCH_TOOLS and args.get('url'):
+        return _site(args['url']) in envelope.get('sites', ())
+    return False
 
 
 def denial_message(name):

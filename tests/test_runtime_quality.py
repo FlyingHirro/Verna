@@ -140,6 +140,8 @@ class ConfigurationTests(unittest.TestCase):
     def test_tool_creation_uses_long_generation_deadline_in_both_modes(self):
         for method in ('enviar_mensagem', 'enviar_mensagem_autonoma'):
             core = VernaCore(None, persistir=False)
+            # Tool creation means the create-tool skill is active, not that a message mentions a tool.
+            core._active_skills['create-tool'] = {'name': 'create-tool', 'description': '', 'content': ''}
             response = {'message': {'role':'assistant','content':'READY'}}
             if method.endswith('autonoma'):
                 response['message'].update(content='', tool_calls=[{'function':{'name':'concluir_tarefa_autonoma','arguments':{'resumo':'READY'}}}])

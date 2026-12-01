@@ -4,21 +4,23 @@ tools/conversation_store.py (helper interno, não é uma tool exposta ao modelo)
 Persistência de múltiplas conversas pra UI (verna_core.py / verna_ui_bridge.py),
 mesmo padrão SQLite do notes.py/reminders.py/page_cache.py.
 
-Duas tabelas:
+Tabelas principais:
   conversations(id, titulo, criado_em, atualizado_em)
   mensagens(id, conversation_id, role, content, criado_em)
+  working_history(conversation_id, message_count, saved_at, data)
 
-Só mensagens 'user' e 'assistant' são salvas — mensagens de tool/tool_calls
-intermediárias não são persistidas, então reabrir uma conversa antiga
-reconstrói o histórico como uma sequência normal de turnos (sem o contexto
-de ferramentas da sessão original, que de qualquer forma não aparece como
-bolha de chat na UI).
+``mensagens`` guarda só os turnos 'user' e 'assistant' (o que a UI mostra).
+``working_history`` guarda as mensagens de trabalho do modelo (chamadas e
+resultados de ferramentas incluídos) depois de cada turno, para que reabrir a
+conversa depois de reiniciar continue de onde parou; vale só enquanto o
+transcript tiver o mesmo número de mensagens (senão volta ao texto).
 
 Não é descoberto pelo tools/registry.py como tool porque não define
 SCHEMA/run nem SCHEMAS/DISPATCH.
 """
 
 import os
+import json
 import re
 import sqlite3
 import time
@@ -88,6 +90,11 @@ def _prepare(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS conversation_branches (
         child_id INTEGER PRIMARY KEY,source_conversation_id INTEGER NOT NULL,source_message_id INTEGER NOT NULL,
         source_title TEXT NOT NULL,FOREIGN KEY(child_id) REFERENCES conversations(id) ON DELETE CASCADE)''')
+    # The model's working messages (tool calls and results included) for resuming a
+    # conversation after a restart; valid only while the transcript has message_count messages.
+    conn.execute('''CREATE TABLE IF NOT EXISTS working_history (
+        conversation_id INTEGER PRIMARY KEY, message_count INTEGER NOT NULL, saved_at REAL NOT NULL,
+        data TEXT NOT NULL, FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE)''')
     conn.execute('CREATE INDEX IF NOT EXISTS messages_conversation_id ON mensagens(conversation_id,id)')
     conn.execute('CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(atualizado_em DESC,id DESC)')
     _ensure_search(conn)
@@ -447,6 +454,28 @@ def renomear_conversa(conversation_id, titulo):
             "UPDATE conversations SET titulo = ? WHERE id = ?", (titulo, conversation_id)
         )
         return cursor.rowcount > 0
+
+
+def save_working_history(conversation_id, messages, message_count):
+    """Keep the working messages of a conversation as they were after its latest turn."""
+    data = json.dumps(messages, ensure_ascii=False, default=str)
+    with _conectar() as conn:
+        conn.execute('INSERT OR REPLACE INTO working_history(conversation_id, message_count, saved_at, data) '
+                     'VALUES (?, ?, ?, ?)', (conversation_id, int(message_count), time.time(), data))
+
+
+def load_working_history(conversation_id):
+    """(messages, message_count) saved for this conversation, or None."""
+    with _conectar() as conn:
+        row = conn.execute('SELECT data, message_count FROM working_history WHERE conversation_id = ?',
+                           (conversation_id,)).fetchone()
+    if row is None:
+        return None
+    try:
+        messages = json.loads(row[0])
+    except ValueError:
+        return None
+    return (messages, row[1]) if isinstance(messages, list) else None
 
 
 def excluir_conversa(conversation_id):

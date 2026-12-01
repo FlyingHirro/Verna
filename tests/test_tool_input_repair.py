@@ -70,10 +70,13 @@ class ArgumentRepairTests(unittest.TestCase):
 
 class ToolAliasTests(unittest.TestCase):
     def test_shell_names_from_other_harnesses_run_as_run_command(self):
-        for name in ('bash', 'Bash', 'shell', 'powershell'):
+        from tools.run_command import git_bash
+        bash = {'shell': 'bash'} if git_bash() else {}
+        # The shell a model names is the syntax it wrote, so the call keeps that shell.
+        for name, shell in (('bash', bash), ('Bash', bash), ('shell', {}), ('powershell', {'shell': 'powershell'})):
             with self.subTest(name=name):
                 result = fix(name, {'command': 'dir'})
-                self.assertEqual((result.name, result.args), ('run_command', {'command': 'dir'}))
+                self.assertEqual((result.name, result.args), ('run_command', {'command': 'dir', **shell}))
                 self.assertIn('run_command', result.notes[0])
 
     def test_file_tool_names_map_to_file_ops_actions(self):

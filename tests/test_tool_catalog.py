@@ -44,8 +44,9 @@ class ToolCatalogTests(unittest.TestCase):
             for _ in range(3):
                 result = tool_result.payload(self.core._executar_uma_chamada('load_tools', {}))
                 choices = {o['name']: o for o in result['available_tools']}
+                # The completion tool is offered in every mode so Chat <-> Auto keeps the cached prompt.
                 self.assertEqual(set(choices), {s['function']['name'] for s in TOOLS}
-                                 - {'load_tools', 'interactive_menu'})
+                                 - {'load_tools', 'interactive_menu'} | {'concluir_tarefa_autonoma'})
                 self.assertTrue(choices['execute_code']['loaded'])
                 self.assertTrue(choices['file_ops']['loaded'])
                 self.assertFalse(choices['calculate']['loaded'])
@@ -55,7 +56,8 @@ class ToolCatalogTests(unittest.TestCase):
         result = tool_result.payload(core._executar_uma_chamada('load_tools', {}))
         self.assertEqual([o['name'] for o in result['available_tools']], ['calculate'])
         result = json.loads(tool_catalog.run({}))
-        self.assertEqual({o['name'] for o in result['available_tools']}, set(choices) | {'interactive_menu'})
+        self.assertEqual({o['name'] for o in result['available_tools']},
+                         set(choices) - {'concluir_tarefa_autonoma'} | {'interactive_menu'})  # registry tools only
 
     def test_default_code_schema_is_available_immediately_without_dispatch(self):
         code = next(s for s in TOOLS if s['function']['name'] == 'execute_code')
@@ -142,7 +144,8 @@ class ToolCatalogTests(unittest.TestCase):
             answer = self.core.enviar_mensagem('Use calculate to compute 193 * 27 - 41.')
         self.assertEqual(answer, '5170')
         dispatch.assert_called_once_with('calculate', {'expression': '193 * 27 - 41'})
-        self.assertEqual([s['function']['name'] for s in seen[0]], ['load_tools', 'execute_code', 'file_ops', 'skills'])
+        self.assertEqual([s['function']['name'] for s in seen[0]],
+                         ['load_tools', 'execute_code', 'file_ops', 'skills', 'concluir_tarefa_autonoma'])
         self.assertIn(next(s for s in TOOLS if s['function']['name'] == 'calculate'), seen[2])
 
     def test_working_folder_preloads_command_and_test_tools(self):

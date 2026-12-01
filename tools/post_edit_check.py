@@ -1,6 +1,7 @@
 """One-shot checks after file edits: report only the errors an edit introduced.
 
-pyright for Python, ``node --check`` for JavaScript and a JSON parse. A missing,
+Ruff for Python (syntax errors and undefined names in milliseconds; pyright when Ruff
+is missing), ``node --check`` for JavaScript and a JSON parse. A missing,
 failing or slow checker never fails the edit; it reports ``unavailable`` or
 ``timeout`` instead. Errors are compared by (rule, message), ignoring line numbers,
 against a baseline taken before the edit, so pre-existing errors are only counted.
@@ -23,11 +24,33 @@ from tools.owned_process import owned_process
 
 TIMEOUT = 15.0
 MAX_NEW = 10
-_CHECKERS = {'.py': 'pyright', '.js': 'node', '.mjs': 'node', '.cjs': 'node', '.json': 'json'}
+_CHECKERS = {'.py': 'python', '.js': 'node', '.mjs': 'node', '.cjs': 'node', '.json': 'json'}
+# Errors that are bugs in any codebase: syntax, undefined names, invalid comparisons.
+_RUFF_RULES = 'E9,F63,F7,F82'
 
 
 def checker_for(path):
     return _CHECKERS.get(Path(path).suffix.lower())
+
+
+def _ruff_path():
+    return shutil.which('ruff', path=str(Path(sys.executable).parent)) or shutil.which('ruff')
+
+
+def _ruff(path, timeout):
+    exe = _ruff_path()
+    if not exe:
+        return None
+    done = _run([exe, 'check', '--no-cache', '--isolated', '--output-format', 'json', '--select', _RUFF_RULES,
+                 str(path)], path, timeout)
+    return [{'line': (item.get('location') or {}).get('row', 1), 'rule': item.get('code') or 'syntax',
+             'message': item.get('message', '')} for item in json.loads(done.stdout or '[]')]
+
+
+def _python(path, timeout):
+    """Ruff after every edit (fast); pyright only where Ruff is not installed."""
+    errors = _ruff(path, timeout)
+    return errors if errors is not None else _pyright(path, timeout)
 
 
 def _pyright_path():
@@ -100,7 +123,7 @@ def run_check(path, timeout=TIMEOUT):
     path = Path(path).absolute()
     checker = checker_for(path)
     try:
-        errors = {'pyright': _pyright, 'node': _node, 'json': _json}[checker](path, timeout)
+        errors = {'python': _python, 'pyright': _pyright, 'node': _node, 'json': _json}[checker](path, timeout)
     except subprocess.TimeoutExpired:
         return {'checker': checker, 'status': 'timeout', 'errors': []}
     except Exception:  # Unparsable output, missing file, unknown type: no check ran.

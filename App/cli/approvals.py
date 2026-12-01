@@ -18,6 +18,13 @@ def _preview(name, args):
     args = args or {}
     out = []
     edits = args.get('edits')
+    if name == 'request_access':
+        out.extend(('', 'run: ' + str(item)) for item in args.get('commands') or [])
+        out.extend(('', 'write in: ' + str(item)) for item in args.get('write_folders') or [])
+        out.extend(('', 'fetch: ' + str(item)) for item in args.get('sites') or [])
+        if args.get('reason'):
+            out.append(('', 'why: ' + str(args['reason'])))
+        return out
     if edits:
         for e in edits:
             old = str(e.get('find', e.get('old', '')))
@@ -27,10 +34,12 @@ def _preview(name, args):
                 style = 'ansigreen' if line.startswith('+') and not line.startswith('+++') else \
                     'ansired' if line.startswith('-') and not line.startswith('---') else ''
                 out.append((style, line))
-    elif args.get('content') is not None:
-        out.extend(('', l) for l in _head(args['content']))
-    elif name == 'run_command' or args.get('command'):
-        out.append(('', '$ ' + str(args.get('command', ''))))
+    elif args.get('content') is not None or (name == 'file_ops' and args.get('text') is not None):
+        out.extend(('', l) for l in _head(args['content'] if args.get('content') is not None else args['text']))
+    elif name == 'run_command' or args.get('command') or args.get('argv'):
+        argv = args.get('argv')
+        text = ' '.join(str(part) for part in argv) if isinstance(argv, list) and not args.get('command') else args.get('command', '')
+        out.append(('', '$ ' + str(text)))
     elif name == 'execute_code' or args.get('code'):
         out.extend(('', l) for l in _head(args.get('code', '')))
     return out
@@ -48,6 +57,8 @@ def confirm_header(event):
     """'Verna wants to run: <tool> (<action>) -> <target>' for a confirm event's data."""
     name = event.get('nome') or event.get('name') or 'tool'
     args = event.get('args') if isinstance(event.get('args'), dict) else {}
+    if name == 'request_access':
+        return 'Verna asks once for access for this task (calls inside it will not ask again):'
     action = args.get('action') or args.get('operation') or ''
     target = _target(args)
     return f'Verna wants to run: {name}' + (f' ({action})' if action else '') + (f' -> {target}' if target else '')

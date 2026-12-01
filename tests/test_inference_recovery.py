@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import httpx
-from App.verna_core import VernaCore, _pedido_cria_tool, NUM_PREDICT_CREATE_TOOL
+from App.verna_core import VernaCore, NUM_PREDICT_CREATE_TOOL
 from tools import inference_support, tool_protocol, execution_control as execution
 
 
@@ -91,17 +91,13 @@ class RecoveryTests(unittest.TestCase):
             self.core._consultar_com_recuperacao(self.payload, 10)
         self.assertEqual(seen, [4096, 8192])
 
-    def test_update_requests_use_code_generation_settings(self):
-        for prompt in ('Update your Spotify tool, so that you can access my private playlists. If needed, search for the documentation',
-                       'Fix the Spotify tool', 'Atualize a ferramenta Spotify', 'corrigir ferramenta',
-                       'The tool needs an update'):
-            self.assertTrue(_pedido_cria_tool(prompt), prompt)
-        self.assertFalse(_pedido_cria_tool('Play a song on Spotify'))
+    def test_an_active_create_tool_skill_uses_code_generation_settings(self):
         metadata = {'thinking_values': [False, 'low', 'medium', 'high'], 'thinking_default': True, 'context': 8192}
         for method in ('enviar_mensagem', 'enviar_mensagem_autonoma'):
             for level, expected in (('ligado', True), ('desligado', False), ('baixo', 'low')):
                 with self.subTest(method=method, level=level):
                     core = VernaCore(None, persistir=False, nivel_thinking=level)
+                    core._active_skills['create-tool'] = {'name': 'create-tool', 'description': '', 'content': ''}
                     with patch('tools.inference_backend.metadata', return_value=metadata), \
                          patch.object(core, '_preparar_toolkit'), \
                          patch.object(core, '_consultar_com_recuperacao', side_effect=execution.OperationStopped('timeout')) as request:

@@ -232,8 +232,8 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(tasks['r1']['status'], 'cancelled')
         self.assertEqual(tasks['r2']['status'], 'error')
         # The host learns how each terminal request ended; desktop requests are not kept.
-        self.assertEqual(self.engine._request_statuses, {'r1': {'status': 'cancelled', 'reason': ''},
-                                                         'r2': {'status': 'error', 'reason': ''}})
+        self.assertEqual(self.engine._request_statuses, {'r1': {'status': 'cancelled', 'reason': '', 'ledger': None},
+                                                         'r2': {'status': 'error', 'reason': '', 'ledger': None}})
 
     def test_queued_task_cancelled_leaves_the_queue_without_waiting(self):
         self.engine._task_queue[:] = ['running-task']  # Another request holds the engine.

@@ -64,11 +64,39 @@ def normalize(value, status=None):
     if status not in STATUSES:
         raise ValueError('Unknown tool result status')
     error = None if status == 'ok' else {
-        'code': status, 'message': str(value.get('error', value) if isinstance(value, dict) else value),
+        'code': status, 'message': failure_message(value, status),
         # Unknown external effects must be checked before retrying a timed-out operation.
         'retryable': False if status in {'blocked', 'declined', 'cancelled'} else None,
     }
     return {'result_version': 1, 'ok': status == 'ok', 'status': status, 'data': value, 'error': error}
+
+
+def _last_line(text):
+    lines = [line.strip() for line in str(text or '').splitlines() if line.strip()]
+    return lines[-1][:300] if lines else ''
+
+
+def failure_message(value, status):
+    """A short reason for a failed result; the full payload already travels in ``data``.
+
+    Stringifying the whole payload here sent every failing command's output twice
+    (once as JSON, once as a Python repr), doubling the context cost of test runs.
+    """
+    if not isinstance(value, dict):
+        return str(value)
+    if value.get('error') not in (None, ''):
+        return str(value['error'])[:2000]
+    parts = []
+    if value.get('timed_out'):
+        parts.append('timed out')
+    if value.get('cancelled'):
+        parts.append('cancelled')
+    if value.get('exit_code') not in (None, 0):
+        parts.append(f"exit code {value['exit_code']}")
+    detail = _last_line(value.get('stderr')) or _last_line(value.get('stdout'))
+    if detail:
+        parts.append(detail)
+    return ': '.join(parts) if parts else f'{status}; see data'
 
 
 def dumps(value, status=None):

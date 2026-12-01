@@ -24,7 +24,7 @@ SCHEMA = schema('run_tests', 'Run saved Python unittest or Node.js tests. Tracks
     'project': prop(description="Project directory containing the implementation. Use '.' for the current project."),
     'start_dir': prop(description="Test directory relative to project. Default 'tests'. Use '.' when test*.py files are in the project root."),
     'pattern': prop(description='Test filename glob, default test*.py.'),
-    'timeout': prop('number', minimum=1, maximum=300),
+    'timeout': prop('number', minimum=1, maximum=1800, description='Seconds; default 600.'),
 }, ['project'])
 
 
@@ -115,7 +115,7 @@ Path({str(receipt)!r}).write_text(json.dumps(counts),encoding='utf-8')
 raise SystemExit(run.returncode)
 '''
         execution = json.loads(execute({'language': 'python', 'code': code, 'cwd': str(project),
-                                        'timeout': args.get('timeout', 60)}))
+                                        'timeout': args.get('timeout', 600)}, foreground=None))
         counts = json.loads(receipt.read_text(encoding='utf-8')) if receipt.exists() else {'tests_run': 0}
     after = python_snapshot(project)
     passed = (execution['exit_code'] == 0 and not execution['timed_out'] and before == after

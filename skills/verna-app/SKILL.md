@@ -146,8 +146,8 @@ conversation or task removes its undo records.
 Enter sends, Shift+Enter adds newline; drop/paste/+ imports up to 25 MB/file. Screen
 capture previews before explicit attachment. @ selects tools for one request and
 activates skills until released (chip ✕, /skill off); typed text can suggest a skill;
-UI vendors are local. Post-edit checks (file edits report only new errors) use pyright from
-requirements-dev.txt, else PATH, else report 'unavailable'. Interrupt/Ctrl+S saves partial text, discards incomplete calls
+UI vendors are local. Post-edit checks (file edits report only new errors) use Ruff for Python
+(requirements.txt), pyright only when Ruff is missing, else report 'unavailable'. Interrupt/Ctrl+S saves partial text, discards incomplete calls
 and cancels accepted unexecuted calls, without undoing effects. Next generation
 waits for transport cleanup. Context meters use server counts, retaining the last
 measurement if absent. Voice records up to two minutes, transcribes locally with

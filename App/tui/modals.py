@@ -66,6 +66,18 @@ def preview(data: dict) -> list:
     return [(_STYLE_KINDS.get(style) or kind, line) for style, line in approvals._preview(name, args)]
 
 
+def confirm_hints(data: dict) -> tuple:
+    """The approval's key hints, with [a] naming exactly what 'always' would approve."""
+    from tools.permissions import grant_scope
+    name, args = _tool(data)
+    try:
+        scope = grant_scope(name, args)
+    except Exception:  # A hint must never break an approval.
+        scope = ''
+    always = f' always: {scope}  ' if scope else CONFIRM_HINTS[1][1]
+    return (CONFIRM_HINTS[0], ('[a]', always), *CONFIRM_HINTS[2:])
+
+
 def hint_text(hints, colours) -> Text:
     text = Text()
     for key, label in hints:
@@ -115,7 +127,7 @@ class ConfirmModal(RequestModal):
 
     @property
     def hints(self) -> str:
-        return ''.join(key + label for key, label in CONFIRM_HINTS)
+        return ''.join(key + label for key, label in confirm_hints(self.data))
 
     @property
     def preview_text(self) -> str:
@@ -134,7 +146,7 @@ class ConfirmModal(RequestModal):
                     body.append(line + ('\n' if n < len(lines) - 1 else ''), style=tones.get(kind, colours['foreground']))
                 with VerticalScroll(id='confirm-scroll', classes='modal-scroll'):
                     yield Static(body, id='confirm-preview', classes='modal-preview -' + preview_kind(self.data))
-            yield Static(hint_text(CONFIRM_HINTS, colours), id='confirm-hints', classes='modal-hints')
+            yield Static(hint_text(confirm_hints(self.data), colours), id='confirm-hints', classes='modal-hints')
 
     def action_choose(self, answer: str) -> None:
         self.dismiss(answer)

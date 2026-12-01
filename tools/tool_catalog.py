@@ -100,7 +100,7 @@ def schemas_for_request(schemas, loaded):
         name = function['name']
         if name == 'load_tools':
             continue
-        if name in loaded or name in DEFAULT_TOOLS or name == 'concluir_tarefa_autonoma':
+        if name in loaded or name in DEFAULT_TOOLS or name in {'concluir_tarefa_autonoma', 'request_access'}:
             selected.append(item)
     return [loader, *selected]
 

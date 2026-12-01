@@ -224,7 +224,7 @@ class AgentPowerTests(unittest.TestCase):
             self.assertTrue(tool_result.normalize(corrected)['ok'], corrected)
             self.assertIsNone(self.core._completion_error())
 
-    def test_running_command_allows_browser_state_but_leases_files_until_terminated(self):
+    def test_running_command_leaves_browser_state_and_files_usable_until_terminated(self):
         control = execution.ExecutionControl()
         args = {'argv': [sys.executable, '-c', 'import time; time.sleep(30)'],
                 'cwd': str(self.root), 'yield_time_ms': 0}
@@ -233,9 +233,9 @@ class AgentPowerTests(unittest.TestCase):
             started = tool_result.payload(self.core._executar_uma_chamada('run_command', args))
             with operation_guard.guard('browser', {'action': 'inspect', 'session': 'fixture'}, {}) as verify:
                 verify()
-            with self.assertRaises(operation_guard.FileConflict):
-                with operation_guard.guard('file_ops', {'action': 'read', 'path': str(self.root/'note.txt')}, {}):
-                    self.fail('Read overlapped an arbitrary running command')
+            # A yielded command (a dev server, a watcher) must not block reading project files.
+            with operation_guard.guard('file_ops', {'action': 'read', 'path': str(self.root/'note.txt')}, {}):
+                pass
             stopped = self.core._executar_uma_chamada('process_session',
                 {'action': 'terminate', 'session_id': started['session_id'], 'yield_time_ms': 0})
             self.assertTrue(tool_result.normalize(stopped)['ok'], stopped)

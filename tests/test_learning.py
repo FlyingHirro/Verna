@@ -18,6 +18,10 @@ class Isolated(unittest.TestCase):
                                         else str(Path(self.tmp.name) / name))
             patcher.start()
             self.addCleanup(patcher.stop)
+        # Background learning normally waits for 10 idle minutes (see test_learning_idle).
+        idle = mock.patch.object(learning, 'IDLE_SECONDS', 0)
+        idle.start()
+        self.addCleanup(idle.stop)
 
 
 class DetectionTests(unittest.TestCase):

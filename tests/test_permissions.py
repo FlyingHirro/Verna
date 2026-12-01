@@ -67,9 +67,10 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(decide('file_ops', {'action': 'edit', 'path': self.app_file}, None, 'read_only'), DENY)
 
     def test_conversation_grant_skips_dialog_for_same_tool_and_action_only(self):
-        grants = {('run_command', '')}
-        self.assertEqual(self.d('ask', 'run_command', {'argv': ['dir']}, grants), ALLOW)
-        file_grant = {('file_ops', 'write')}
+        grants = {permissions.grant_key('run_command', {'argv': ['dir'], 'cwd': self.project})}
+        self.assertEqual(self.d('ask', 'run_command', {'argv': ['dir'], 'cwd': self.project}, grants), ALLOW)
+        self.assertEqual(self.d('ask', 'run_command', {'argv': ['del', 'x'], 'cwd': self.project}, grants), CONFIRM)
+        file_grant = {permissions.grant_key('file_ops', {'action': 'write', 'path': os.path.join(self.outside, 'b')})}
         self.assertEqual(self.d('ask', 'file_ops', {'action': 'write', 'path': os.path.join(self.outside, 'a')}, file_grant),
                          ALLOW)
         self.assertEqual(self.d('ask', 'file_ops', {'action': 'delete', 'path': os.path.join(self.outside, 'a')}, file_grant),
@@ -136,9 +137,11 @@ class CoreIntegrationTests(unittest.TestCase):
         core = self.core('ask', answer='conversation')
         with mock.patch('App.verna_core.dispatch', return_value='{"ok": true}') as dispatch:
             core._executar_operacao('run_command', {'argv': ['dir']}, lambda: None)
+            core._executar_operacao('run_command', {'argv': ['dir', '/b']}, lambda: None)
             core._executar_operacao('run_command', {'argv': ['echo', 'hi']}, lambda: None)
-        self.assertEqual(self.calls, ['run_command'])
-        self.assertEqual(dispatch.call_count, 2)
+        # The grant covers `dir` (any flags), never a different command.
+        self.assertEqual(self.calls, ['run_command', 'run_command'])
+        self.assertEqual(dispatch.call_count, 3)
 
     def test_plain_approval_does_not_remember(self):
         core = self.core('ask', answer=True)

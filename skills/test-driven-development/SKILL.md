@@ -1,6 +1,6 @@
 ---
 name: test-driven-development
-description: Use when implementing any feature or bugfix, before writing implementation code
+description: Use when Hiro asks for test-first work, or a bug needs a failing regression test before the fix.
 ---
 
 # Test-Driven Development (TDD)

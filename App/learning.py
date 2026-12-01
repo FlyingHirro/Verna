@@ -191,6 +191,31 @@ def remove_preference(preference_id):
 # -- periodic review ---------------------------------------------------------
 
 REVIEW_EVERY = 10
+# Learning asks the model with a different prompt. On a single-conversation server that can
+# evict the cached chat, so it runs only after Hiro has been quiet this long.
+IDLE_SECONDS = 600
+_last_activity = time.monotonic()
+
+
+def note_activity():
+    """A turn started or ended: background learning waits for quiet again."""
+    global _last_activity
+    _last_activity = time.monotonic()
+
+
+def wait_until_idle(stop=None, busy=lambda: False, limit=6 * 3600):
+    """Block until no activity for IDLE_SECONDS and nothing is busy; False if stopped or past limit."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        quiet = time.monotonic() - _last_activity
+        if quiet >= IDLE_SECONDS and not busy():
+            return True
+        pause = min(2.0, max(0.05, IDLE_SECONDS - quiet)) if quiet < IDLE_SECONDS else 2.0
+        if stop is not None and stop.wait(pause):
+            return False
+        if stop is None:
+            time.sleep(pause)
+    return False
 SKILL_MIN_TOOL_CALLS = 5
 MAX_REVIEW_SUGGESTIONS = 2
 TURNS_ID = 'learning_turns'

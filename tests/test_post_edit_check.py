@@ -28,7 +28,7 @@ class _TempDir(unittest.TestCase):
 class CheckerTests(_TempDir):
     def test_checker_selection(self):
         self.assertEqual([checker_for(Path(n)) for n in ('a.py', 'b.mjs', 'c.json', 'd.md')],
-                         ['pyright', 'node', 'json', None])
+                         ['python', 'node', 'json', None])
 
     @unittest.skipUnless(PYRIGHT, 'pyright not installed')
     def test_python_undefined_name_is_an_error_with_line(self):
@@ -47,9 +47,11 @@ class CheckerTests(_TempDir):
         self.assertEqual((report['status'], report['errors'][0]['line']), ('ok', 3))
 
     def test_missing_checker_and_timeout_never_raise(self):
-        with patch('tools.post_edit_check._pyright_path', return_value=None):
+        with patch('tools.post_edit_check._ruff_path', return_value=None), \
+             patch('tools.post_edit_check._pyright_path', return_value=None):
             self.assertEqual(run_check(self.write('m.py', 'x=1\n'))['status'], 'unavailable')
-        with patch('tools.post_edit_check._pyright_path', return_value='pyright'), \
+        with patch('tools.post_edit_check._ruff_path', return_value=None), \
+             patch('tools.post_edit_check._pyright_path', return_value='pyright'), \
              patch('tools.post_edit_check._run', side_effect=subprocess.TimeoutExpired('pyright', 15)):
             self.assertEqual(run_check(self.write('m.py', 'x=1\n'))['status'], 'timeout')
 
