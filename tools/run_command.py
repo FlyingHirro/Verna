@@ -22,6 +22,10 @@ DEFAULT_HARD_LIMIT = 1800
 _PACKAGE_SPEC = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,.-]+\])?(?:[<>=!~]+[A-Za-z0-9.*+_-]+)?$")
 
 EXECUTION_PROPERTIES = {
+    'expect': {'type': 'object', 'additionalProperties': False,
+               'description': 'Checked by the harness instead of a separate verification step; unmet = failure.',
+               'properties': {'exit_code': {'type': 'integer'}, 'contains': {'type': 'string'},
+                              'not_contains': {'type': 'string'}, 'tests_pass': {'type': 'boolean'}}},
     'tty': {'type': 'boolean', 'description': 'Use a real Windows ConPTY terminal. stdout is merged UTF-8 VT output; stderr is included there. Default false (pipes).'},
     'rows': {'type': 'integer', 'minimum': 2, 'maximum': 300},
     'cols': {'type': 'integer', 'minimum': 10, 'maximum': 500},

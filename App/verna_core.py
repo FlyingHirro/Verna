@@ -142,12 +142,11 @@ SCHEMA_CONCLUIR_AUTONOMO = {
     "function": {
         "name": "concluir_tarefa_autonoma",
         "description": (
-            "Finish the autonomous task with an honest outcome. Use status='completed' "
-            "only for verified completed work; Python changes require passing run_tests "
-            "on the current code and tests of the actual changed implementation. "
-            "If blocked or unable to verify, use status='incomplete' and explain what "
-            "remains. A plain-text message does not stop the loop. Include observed "
-            "test results and unresolved requirements in the summary."
+            "Finish the task with an honest outcome (resumo = your final answer). In a regular chat you "
+            "may put it after your last calls in the SAME response, e.g. an edit plus a test command with "
+            "expect: it ends the turn only if every call succeeds, saving a round. Autonomous mode: "
+            "status='completed' only for verified work (passing tests on the current code); otherwise "
+            "status='incomplete' explaining what remains. A plain-text message does not stop an autonomous loop."
         ),
         "parameters": {
             "type": "object",
@@ -1652,7 +1651,16 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             paths = [p for p, write in operation_guard.resources(nome, args)
                      if write and p != '*' and not p.startswith('browser:')]
             before = {p: operation_guard.stamp(p) for p in paths}
+            from tools.test_receipts import test_runner
+            runner = test_runner(args) if nome == 'run_command' else None
+            cwd = args.get('cwd')
+            tested_before = (self._snapshot_folder(cwd) if runner else None)
             result = tool_result.normalize(self._executar_operacao(nome, args, verify))
+            data = result['data']
+            if nome in {'run_command', 'execute_code'} and isinstance(data, dict) and not data.get('running'):
+                result = self._apply_expect(args.get('expect'), result)
+                if runner and tested_before is not None:
+                    self._record_test_receipt(runner, cwd, data, tested_before)
             effects = []
             for path, old in before.items():
                 now = operation_guard.stamp(path)
@@ -1665,6 +1673,46 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if result['error']:
                     result['error']['retryable'] = False
             return tool_result.dumps(result)
+
+    def _snapshot_folder(self, folder):
+        """File hashes of a project folder for a test receipt (never the home folder or a drive root)."""
+        if not isinstance(folder, str) or not self._watchable_folder(folder):
+            return None
+        from tools.verification import project_snapshot
+        try:
+            return project_snapshot(folder)
+        except OSError:
+            return None
+
+    def _record_test_receipt(self, runner, folder, report, before):
+        """A finished test command becomes a receipt the ledger and the autonomous gate trust."""
+        from tools.test_receipts import receipt
+        after = self._snapshot_folder(folder)
+        if after is None:
+            return
+        evidence = receipt(runner, str(Path(folder).resolve()), report, before, after)
+        report['receipt'] = {key: evidence[key] for key in ('runner', 'passed', 'tests_run', 'failures')}
+        with self._tool_state_lock:
+            if self._verification is None:
+                self._verification = VerificationState(self._working_folder())
+            self._verification.receipt = evidence
+
+    @staticmethod
+    def _apply_expect(expect, result):
+        """Check a call's `expect` clause; an unmet expectation makes the result a failure."""
+        if not isinstance(expect, dict) or not expect:
+            return result
+        from tools.test_receipts import check_expect
+        met, unmet = check_expect(expect, result['data'])
+        result['data']['expect'] = {'met': met, **({'unmet': unmet} if unmet else {})}
+        if not met:
+            result.update(ok=False, status='error',
+                          error={'code': 'error', 'message': 'expectation not met: ' + '; '.join(unmet),
+                                 'retryable': None})
+        elif not result['ok'] and 'exit_code' in expect:
+            # The declared exit code was met (e.g. a check expected to exit 1): that is success.
+            result.update(ok=True, status='ok', error=None)
+        return result
 
     def _executar_operacao(self, nome, args, verify):
         if self._tool_allowlist is not None and nome not in self._tool_allowlist:
@@ -1924,8 +1972,29 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 finished = self._chat_completion_call(tool_calls)
                 if finished is not None:
                     return self._finalizar(finished)
-                tool_calls = [c for c in tool_calls if c["function"]["name"] != "concluir_tarefa_autonoma"]
-                mensagem = {**mensagem, 'tool_calls': tool_calls}
+                speculative = [c for c in tool_calls if c["function"]["name"] == "concluir_tarefa_autonoma"]
+                if speculative:
+                    # Speculative finish: the other calls run first; if they all succeed, the
+                    # completion's summary is the answer and the turn needs no further round.
+                    self._append_tool_request(mensagem)
+                    others = [c for c in tool_calls if c not in speculative]
+                    chamadas = [(c["function"]["name"], c["function"].get("arguments", {})) for c in others]
+                    stalled = self._executar_chamadas(chamadas) if chamadas else None
+                    outcomes = getattr(self, '_ultimos_resultados', []) if chamadas else []
+                    accepted = stalled is None and all(item.get('ok') for item in outcomes)
+                    answer = self._chat_completion_call(speculative[-1:]) if accepted else None
+                    for final in speculative:
+                        self.historico.append({'role': 'tool', 'tool_name': 'concluir_tarefa_autonoma',
+                                               'tool_call_id': final.get('id'),
+                                               'content': 'Completion accepted.' if answer else
+                                               'Not finished: a call in this batch failed. Review its result.'})
+                    if stalled:
+                        self._task_exhausted = True
+                        return self._finalizar('Tarefa incompleta: ' + stalled)
+                    if answer is not None:
+                        return self._finalizar(answer)
+                    progrediu = self._rodada_progrediu(chamadas, feitas) if chamadas else False
+                    continue
             if tool_calls:
                 nomes_chamados = {c["function"]["name"] for c in tool_calls}
                 buscas_consecutivas = buscas_consecutivas + 1 if nomes_chamados == {"web_search"} else 0

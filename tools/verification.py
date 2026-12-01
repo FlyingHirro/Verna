@@ -169,7 +169,12 @@ class VerificationState:
             source_only=lambda values:{p:v for p,v in values.items() if Path(p).suffix.lower() in TEST_REQUIRED_EXTENSIONS}
             if source_only(snapshot)!=source_only(_snapshot(project,snapshots)):
                 return 'Source or tests changed after verification. Run run_tests again.'
-            covered.update(p for p in receipt.get('tested_files',[]) if snapshot.get(p)==current.get(p))
+            if receipt.get('universal'):
+                # A project's own test command (pytest, npm test, cargo test...) covers every file
+                # in the project that is unchanged since it ran; it cannot say which ones it exercised.
+                covered.update(p for p in changed if Path(p).is_relative_to(project) and snapshot.get(p)==current.get(p))
+            else:
+                covered.update(p for p in receipt.get('tested_files',[]) if snapshot.get(p)==current.get(p))
         if any(not any(Path(p).is_relative_to(root) for root in projects) for p in changed):
             return 'Verification must cover the changed project.'
         untested = [p for p in changed if p in current and p not in covered]

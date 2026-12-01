@@ -145,7 +145,8 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(any(m.get('content') == PREFIXO_AUTONOMO + 'Check the fixture' for m in messages))
         # Autonomous rules travel with the autonomous request, never in the always-on guide.
         self.assertIn('concluir_tarefa_autonoma', PREFIXO_AUTONOMO)
-        self.assertNotIn('concluir_tarefa_autonoma', harness.load_harness())
+        self.assertIn('status=completed only for verified work', PREFIXO_AUTONOMO)
+        self.assertNotIn('status=completed', harness.load_harness())
         self.assertLess(len(PREFIXO_AUTONOMO), 500)
 
 
