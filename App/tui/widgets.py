@@ -728,9 +728,7 @@ class ToolBlock(Block):
 
 
 class PlanChecklist(Block):
-    """``update_plan`` steps: [x] completed, [>] in progress, [ ] pending."""
-
-    MARKS = {'completed': '[x]', 'in_progress': '[>]'}
+    """``update_plan`` steps: ● completed, ◐ in progress, ○ pending."""
 
     def __init__(self, steps, **kwargs):
         super().__init__(**kwargs)
@@ -753,13 +751,13 @@ class PlanChecklist(Block):
         for index, (step, status) in enumerate(self.steps):
             if index:
                 text.append('\n')
-            mark = self.MARKS.get(status, '[ ]')
+            from App.tui.glyphs import g
             if status == 'completed':
-                text.append(f'{mark} {step}', style=colours['verna-muted'])
+                text.append(f"{g('done')} {step}", style=colours['verna-muted'])
             elif status == 'in_progress':
-                text.append(f'{mark} {step}', style=f"bold {colours['primary']}")
+                text.append(f"{g('spinner')[0]} {step}", style=f"bold {colours['foreground']}")
             else:
-                text.append(f'{mark} {step}', style=colours['foreground'])
+                text.append(f"{g('pending')} {step}", style=colours['verna-faint'])
         return text
 
 

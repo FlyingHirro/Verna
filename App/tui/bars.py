@@ -69,6 +69,69 @@ def hint_parts(mode: str, state: str, screen: str, keys=()) -> tuple:
     return mode, note, HOME_KEYS if screen == 'home' else CHAT_KEYS
 
 
+def _step_mark(status) -> str:
+    if status == 'completed':
+        return g('done')
+    if status == 'in_progress':
+        return g('spinner')[0]
+    return g('pending')
+
+
+def strip_text(steps, width: int) -> str:
+    """'plan  ● A   ◐ B   ○ C' with '2/4' right-aligned, exactly ``width`` columns. Too long:
+    the done steps become 'N done', then the line is cut with '…'."""
+    done = sum(1 for _step, status in steps if status == 'completed')
+    right = f'{done}/{len(steps)}'
+    avail = max(1, width - len(right) - 2)
+    items = [f'{_step_mark(status)} {step}' for step, status in steps]
+    left = 'plan  ' + '   '.join(items)
+    if len(left) > avail and done:
+        rest = [f'{_step_mark(status)} {step}' for step, status in steps if status != 'completed']
+        left = 'plan  ' + '   '.join([f'{done} done', *rest])
+    if len(left) > avail:
+        left = left[:avail - 1] + '…'
+    return left + ' ' * (width - len(left) - len(right)) + right
+
+
+class PlanStrip(Widget):
+    """One line above the prompt while a plan runs: its steps and how many are done."""
+
+    DEFAULT_CSS = 'PlanStrip { height: 1; }'
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.steps = []
+
+    def show(self, steps) -> None:
+        self.steps = list(steps or [])
+        self.display = bool(self.steps)
+        self.refresh()
+
+    def hide(self) -> None:
+        self.display = False
+
+    @property
+    def plain(self) -> str:
+        return strip_text(self.steps, max(20, self.size.width - 4))
+
+    def render(self):
+        colours = palette(self.app)
+        text = Text(no_wrap=True, overflow='crop')
+        plain = self.plain
+        text.append(plain[:4], style=colours['verna-faint'])
+        body = plain[4:]
+        text.append(body, style=colours['foreground'])
+        done = g('done')
+        for index, char in enumerate(plain):
+            if char == done:
+                text.stylize(colours['success'], index, index + 1)
+            elif char == g('pending'):
+                text.stylize(colours['verna-faint'], index, index + 1)
+            elif char == g('spinner')[0]:
+                text.stylize(colours['primary'], index, index + 1)
+        return text
+
+
 class Ribbon(Widget):
     """Top line plus its rule: conversation title at the left; model · backend, the context meter
     and the last round's cached share (the live rate while tokens stream) at the right."""

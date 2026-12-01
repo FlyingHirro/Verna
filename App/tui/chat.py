@@ -13,7 +13,7 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from App.cli.render import parse_args, tool_ok, tool_summary
-from App.tui.bars import HintLine, Ribbon
+from App.tui.bars import HintLine, PlanStrip, Ribbon
 from App.tui.cost import cached_share
 from App.tui.screens import show_sigil
 from App.tui.side import Services, SidePanel
@@ -58,6 +58,7 @@ class ChatScreen(Screen):
         with Horizontal(id='chat-body'):
             with Vertical(id='chat-main'):
                 yield Transcript(id='transcript')
+                yield PlanStrip(id='plan-strip')
                 yield CommandHints(id='command-hints')
                 with Vertical(id='dock'):
                     with Horizontal(id='prompt-row'):
@@ -74,6 +75,17 @@ class ChatScreen(Screen):
     @property
     def ribbon(self) -> Ribbon:
         return self.query_one('#ribbon', Ribbon)
+
+    @property
+    def plan_strip(self) -> PlanStrip:
+        return self.query_one('#plan-strip', PlanStrip)
+
+    def show_plan(self, steps) -> None:
+        """Steps from update_plan / a progress event: the transcript's checklist, and the strip
+        above the prompt while the turn runs."""
+        checklist = self.transcript.plan(steps)
+        if self.busy:
+            self.plan_strip.show(checklist.steps)
 
     @property
     def hints(self) -> HintLine:
@@ -171,6 +183,7 @@ class ChatScreen(Screen):
         if not self._answered and result.text and status in ('completed', 'incomplete'):
             transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
         transcript.end_turn()
+        self.plan_strip.hide()
         self.ribbon.set_generating(False)
         self.set_busy(False)
         if self.services.running:  # A turn's commands stop with it.
@@ -228,7 +241,7 @@ class ChatScreen(Screen):
                 self.task_event(data)
             elif kind == 'progress':
                 if isinstance(data.get('steps'), list):
-                    transcript.plan(data['steps'])
+                    self.show_plan(data['steps'])
                 elif data.get('text'):
                     transcript.status(str(data['text']))
             elif kind == 'model':
@@ -258,7 +271,7 @@ class ChatScreen(Screen):
         args = parse_args(detail)
         if is_plan_tool(name) and args is not None and isinstance(args.get('plan'), list):
             self._started.setdefault(key, []).append((time.monotonic(), 'plan'))
-            transcript.plan(args['plan'])
+            self.show_plan(args['plan'])
             return
         summary = tool_summary(name, detail)
         self._started.setdefault(key, []).append((time.monotonic(), summary))
