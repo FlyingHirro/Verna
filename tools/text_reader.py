@@ -13,7 +13,47 @@ READ_PROPERTIES = {
     'start_line': {'type': 'integer', 'minimum': 1,
                    'description': 'Start at this 1-based line (e.g. a grep match). Do not combine with offset.'},
     'encoding': {'type': 'string', 'description': 'Default utf-8-sig.'},
+    'numbered': {'type': 'boolean', 'description': 'Read: show N| line numbers (for lines edits).'},
 }
+NUMBER_WIDTH = 4
+
+
+def numbered_line(number, content, width=NUMBER_WIDTH):
+    """'  12| code': the one line-number format reads and edit conflicts show."""
+    return f'{number:>{width}}| {content}'
+
+
+def number_page(text, first_line, budget, more):
+    """(numbered text, raw characters it covers) for a page starting on first_line.
+
+    The numbered text fits budget and ends on a whole line, so next_offset always
+    lands on a line start; only a single line longer than the page is cut.
+    """
+    rows = text.split('\n')
+    ended_with_break = rows[-1] == ''
+    if ended_with_break:
+        rows.pop()
+    width = max(NUMBER_WIDTH, len(str(first_line + len(rows))))
+    out, size, used = [], 0, 0
+    for index, content in enumerate(rows):
+        newline = index < len(rows) - 1 or ended_with_break
+        if not newline and more and out:
+            break  # The read cut this last line short; the next page starts on it.
+        piece = numbered_line(first_line + index, content, width) + ('\n' if newline else '')
+        if size + len(piece) > budget:
+            if not out:  # One line longer than the page: show what fits and continue mid-line.
+                cut = max(1, budget - len(numbered_line(first_line + index, '', width)))
+                if cut >= len(content):
+                    out.append(piece)
+                    used = len(content) + newline
+                else:
+                    out.append(numbered_line(first_line + index, content[:cut], width))
+                    used = cut
+            break
+        out.append(piece)
+        size += len(piece)
+        used += len(content) + newline
+    return ''.join(out), used
 
 
 def _integer(args, name, default, minimum):
@@ -47,8 +87,14 @@ def read_text_page(path, args):
         more = bool(source.read(1))
         size = path.stat().st_size
     execution_control.check()
+    if args.get('numbered'):
+        shown, used = number_page(text, line, maximum, more)
+        more = more or used < len(text)
+        text, next_offset = shown, skipped + used
+    else:
+        next_offset = skipped + len(text)
     page = {'path': str(path), 'text': text, 'offset': skipped,
-            'next_offset': skipped + len(text) if more else None,
+            'next_offset': next_offset if more else None,
             'truncated': more, 'size_bytes': size,
             'continuation': 'Call this tool with the same path and offset=next_offset.' if more else None}
     if '\ufffd' in text and 'encoding' not in args:

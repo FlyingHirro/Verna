@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 import secrets
 
-from tools import edit_matching, execution_control
+from tools import edit_matching, execution_control, symbol_edit
 
 MAX_EDIT_BYTES = 10_000_000
 SHARING_RETRY_DELAYS = (.025, .05, .1, .2, .4)
@@ -35,19 +35,67 @@ def revision(path, raw):
     return token
 
 
+class EditConflict(ValueError):
+    """A lines edit against a stale revision; details carry the current lines and a fresh revision."""
+
+    def __init__(self, message, details):
+        super().__init__(message)
+        self.details = details
+
+
+def _revision_state(path, raw, expected):
+    """None when expected names exactly these bytes of this file, else 'unknown', 'other_file' or 'changed'."""
+    with _revision_lock:
+        record = _revisions.get(expected)
+    if record is None:
+        return 'unknown'
+    if record[0] != os.path.normcase(str(Path(path).resolve())):
+        return 'other_file'
+    if raw is None or digest(raw) != record[1]:
+        return 'changed'
+    return None
+
+
 def _check_revision(path, raw, expected):
     if expected is None:
         return
     if not isinstance(expected, str):
         raise ValueError('expected_revision must be the short revision string returned by file_ops read. Reread the file.')
-    with _revision_lock:
-        record = _revisions.get(expected)
-    if record is None:
+    state = _revision_state(path, raw, expected)
+    if state == 'unknown':
         raise ValueError('Unknown or expired expected_revision. Reread the file and copy its revision exactly; do not guess or repair it.')
-    if record[0] != os.path.normcase(str(Path(path).resolve())):
+    if state == 'other_file':
         raise ValueError('expected_revision belongs to a different file. Reread this target file.')
-    if raw is None or digest(raw) != record[1]:
+    if state == 'changed':
         raise ValueError('File changed since expected_revision was read; reread it before editing. File unchanged.')
+
+
+_LINE_CONFLICTS = {'unknown': 'expected_revision is unknown or expired',
+                   'other_file': 'expected_revision belongs to a different file',
+                   'changed': 'The file changed since expected_revision was read'}
+
+
+def _check_line_revision(path, raw, text, edits, expected):
+    """Line numbers are only meaningful against the exact content they were read from.
+
+    A stale revision is answered with the current lines around each range and a
+    fresh revision, so the model can retry at once instead of spending a read round.
+    """
+    if expected is None:
+        raise ValueError('lines edits need expected_revision: copy the revision from your latest read or edit of '
+                         'this file (read with numbered=true to see line numbers). File unchanged.')
+    if not isinstance(expected, str):
+        raise ValueError('expected_revision must be the short revision string returned by file_ops read. Reread the file.')
+    state = _revision_state(path, raw, expected)
+    if state is None:
+        return
+    fresh = revision(path, raw)
+    lines = symbol_edit.split_lines(text)
+    listing = symbol_edit.numbered(lines, symbol_edit.context_windows([e['lines'] for e in edits if 'lines' in e]))
+    message = (f'{_LINE_CONFLICTS[state]}; line numbers may have moved. File unchanged. current_lines shows the file '
+               f'now; retry with expected_revision={fresh}.')
+    raise EditConflict(message, {'error': message, 'path': str(path), 'revision': fresh,
+                                 'line_count': len(lines), 'current_lines': listing})
 
 
 def _check_expected(raw, expected):
@@ -176,6 +224,33 @@ def _diff(before, after, path):
     return ''.join(chunks), truncated
 
 
+def _edit_entries(args):
+    """(entries, anchored): anchored entries name lines or a symbol instead of find text.
+
+    Line numbers refer to the file as read while find entries apply to the text
+    left by the entries before them, so one batch never mixes the two.
+    """
+    edits = args.get('edits')
+    if edits is not None:
+        if any(key in args for key in ('find', 'replacement', 'lines', 'symbol')):
+            raise ValueError('Use edits or top-level find/replacement (or lines/symbol), not both')
+        if not isinstance(edits, list) or not 1 <= len(edits) <= 100:
+            raise ValueError('edits must contain 1..100 edit objects')
+    else:
+        edits = [args]
+    kinds = set()
+    for number, edit in enumerate(edits, 1):
+        present = [key for key in ('find', 'lines', 'symbol') if key in edit] if isinstance(edit, dict) else []
+        if len(present) > 1:
+            raise ValueError(f'Edit {number}: give one of find, lines or symbol, not {" and ".join(present)}; '
+                             'file unchanged')
+        kinds.add(present[0] if present else 'find')
+    if 'find' in kinds and len(kinds) > 1:
+        raise ValueError('Do not mix find entries with lines/symbol entries in one edit: line numbers refer to the '
+                         'file as read, find text to the result of earlier entries. Use two edit calls. File unchanged.')
+    return edits, 'find' not in kinds
+
+
 def edit_text(path, args):
     path = Path(path)
     execution_control.check()
@@ -185,7 +260,10 @@ def edit_text(path, args):
     if len(raw) > MAX_EDIT_BYTES:
         raise ValueError('edit limited to 10 MB')
     _check_expected(raw, args.get('expected_sha256'))
-    _check_revision(path, raw, args.get('expected_revision'))
+    edits, anchored = _edit_entries(args)
+    by_lines = anchored and any('lines' in edit for edit in edits)
+    if not by_lines:
+        _check_revision(path, raw, args.get('expected_revision'))
     encoding = args.get('encoding', 'utf-8-sig')
     output_encoding = 'utf-8' if encoding == 'utf-8-sig' and not raw.startswith(b'\xef\xbb\xbf') else encoding
     try:
@@ -193,17 +271,17 @@ def edit_text(path, args):
     except UnicodeDecodeError as exc:
         raise ValueError(f'File is not valid {encoding} (byte {exc.start}); file unchanged. If it uses a legacy '
                          "encoding, read and edit it with encoding='cp1252' (or 'latin-1').") from None
-    edits = args.get('edits')
-    if edits is not None:
-        if 'find' in args or 'replacement' in args:
-            raise ValueError('Use edits or top-level find/replacement, not both')
-        if not isinstance(edits, list) or not 1 <= len(edits) <= 100:
-            raise ValueError('edits must contain 1..100 edit objects')
-    else:
-        edits = [args]
     replacements = 0
     relaxed = []
-    for number, edit in enumerate(edits, 1):
+    if anchored:
+        if by_lines:
+            _check_line_revision(path, raw, text, edits, args.get('expected_revision'))
+        text = symbol_edit.apply(text, edits, path.suffix, fresh_revision=lambda: revision(path, raw))
+        replacements = len(edits)
+        edits_to_match = []
+    else:
+        edits_to_match = edits
+    for number, edit in enumerate(edits_to_match, 1):
         execution_control.check()
         if not isinstance(edit, dict) or not isinstance(edit.get('find'), str) or not edit['find']:
             raise ValueError(f'Edit {number}: find must be a nonempty string; file unchanged')
