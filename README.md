@@ -493,7 +493,13 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
      array, a missing `execute_code` language inferred from the code) before
      permissions and validation, and tells the model the right form. The full
      schema is validated before dispatch.
-   - `file_ops` edits try the exact text first. If it is absent,
+   - Edits that need no old text (`tools/symbol_edit.py`): `symbol="Class.method"`
+     replaces a Python definition (decorators included, re-indented to fit) with
+     the full new one; `lines=[a, b]` replaces lines from a `numbered: true` read
+     and requires that read's `expected_revision` (a stale one answers with the
+     current numbered lines and a fresh revision). Batches apply bottom-up, all or
+     nothing. On a ~20 tok/s local model this skips decoding the `find` half.
+   - `file_ops` find/replacement edits try the exact text first. If it is absent,
      `tools/edit_matching.py` accepts a unique near-copy (typographic quotes,
      trailing whitespace, a constant indentation shift, pasted line numbers),
      re-indenting the replacement to fit. A miss reports an already-applied
