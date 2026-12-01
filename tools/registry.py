@@ -15,8 +15,10 @@ tools/generated/ and are always registered as confirmation-required.
 import importlib
 import importlib.util
 import hashlib
+import json
 import os
 import pkgutil
+import sys
 import traceback
 import types
 import threading
@@ -220,53 +222,154 @@ def refresh_generated_tools():
     return changes
 
 
-def _discover():
+# Schemas of the built-in tools, keyed by the hash of every tools/*.py source (like a .pyc):
+# a warm start registers them without importing matplotlib, playwright, httpx, pypdf...
+_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), '__pycache__', 'verna-tool-schemas.json')
+_CACHE_VERSION = 1
+
+
+def _fingerprint(sources):
+    """One hash over {relative path: bytes}; any edit, addition or removal changes it."""
+    digest = hashlib.sha256(f'{_CACHE_VERSION}|{sys.version}'.encode())
+    for name in sorted(sources):
+        digest.update(name.encode() + b'\0' + hashlib.sha256(sources[name]).digest())
+    return digest.hexdigest()
+
+
+def _tool_sources():
+    root = os.path.dirname(os.path.abspath(__file__))
+    sources = {}
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in {'__pycache__', 'generated'}]
+        for name in names:
+            if name.endswith('.py'):
+                path = os.path.join(folder, name)
+                with open(path, 'rb') as source:
+                    sources[os.path.relpath(path, root).replace(os.sep, '/')] = source.read()
+    return sources
+
+
+class _LazyTool:
+    """Stands in for a built-in tool's run() until its first call imports the module."""
+
+    def __init__(self, module_name, name, pattern):
+        self.module_name, self.name, self.pattern = module_name, name, pattern
+
+    def resolve(self):
+        module = importlib.import_module(f'tools.{self.module_name}')
+        fn = module.run if self.pattern == 'run' else module.DISPATCH[self.name]
+        if _DISPATCH.get(self.name) is self:
+            _DISPATCH[self.name] = fn
+        return fn
+
+    def __call__(self, args):
+        return self.resolve()(args)
+
+
+def _module_entries(module_name, module):
+    """[(schema, run function, pattern)] a tool module defines (empty for helper modules)."""
+    schema, run_fn = getattr(module, "SCHEMA", None), getattr(module, "run", None)
+    if schema is not None and run_fn is not None:
+        return [(schema, run_fn, 'run')]  # Pattern A: one tool per file.
+    schemas, dispatch_map = getattr(module, "SCHEMAS", None), getattr(module, "DISPATCH", None)
+    entries = []
+    if schemas is not None and dispatch_map is not None:  # Pattern B: SCHEMAS + DISPATCH.
+        for s in schemas:
+            try:
+                name = s["function"]["name"]
+            except (KeyError, TypeError):
+                print(f"[registry] tools/{module_name}.py has a malformed schema in SCHEMAS, skipping it")
+                continue
+            fn = dispatch_map.get(name)
+            if fn is None:
+                print(f"[registry] tools/{module_name}.py: no DISPATCH entry for '{name}', skipping it")
+                continue
+            entries.append((s, fn, 'dispatch'))
+    return entries
+
+
+def _load_cache(fingerprint):
+    try:
+        with open(_CACHE_PATH, encoding='utf-8') as source:
+            cache = json.load(source)
+    except (OSError, ValueError):
+        return None
+    return cache if cache.get('fingerprint') == fingerprint and isinstance(cache.get('modules'), list) else None
+
+
+class _LazyGenerated:
+    """A generated tool whose source is unchanged since its schema was cached; run on first call."""
+
+    def __init__(self, path, name):
+        self.path, self.name = path, name
+
+    def __call__(self, args):
+        _schema, run_fn, _digest = _importar_tool_gerada(self.path)
+        if _DISPATCH.get(self.name) is self:
+            _DISPATCH[self.name] = run_fn
+        return run_fn(args)
+
+
+def _registrar_gerada_preguicosa(caminho, known, digest):
+    schema = known.get('schema')
+    try:
+        name = schema['function']['name']
+    except (KeyError, TypeError):
+        return False
+    if name in _DISPATCH:
+        return False
+    _registrar(schema, _LazyGenerated(caminho, name), os.path.basename(caminho), requer_confirmacao=True)
+    _GENERATED_SOURCES[os.path.abspath(caminho)] = (digest, name)
+    return True
+
+
+def _write_cache(fingerprint, modules, generated=None):
+    try:
+        os.makedirs(os.path.dirname(_CACHE_PATH), exist_ok=True)
+        temporary = _CACHE_PATH + '.tmp'
+        with open(temporary, 'w', encoding='utf-8') as target:
+            json.dump({'fingerprint': fingerprint, 'modules': modules, 'generated': generated or {}},
+                      target, ensure_ascii=False)
+        os.replace(temporary, _CACHE_PATH)
+    except OSError:
+        pass  # A read-only install just keeps importing every tool at start.
+
+
+def _discover(use_cache=True):
     TOOLS.clear()
     _DISPATCH.clear()
     _TOOLS_REQUEREM_CONFIRMACAO.clear()
     _GENERATED_SOURCES.clear()
 
-    for _, module_name, _ in pkgutil.iter_modules(tools.__path__):
-        if module_name in ("registry",):
-            continue
+    fingerprint = _fingerprint(_tool_sources())
+    cache = _load_cache(fingerprint) if use_cache else None
+    cached = cache.get('modules') if cache else None
+    generated_cache = (cache or {}).get('generated') or {}
+    modules = cached
+    if cached is not None:
+        for entry in cached:
+            for schema, pattern in zip(entry['schemas'], entry['patterns']):
+                _registrar(schema, _LazyTool(entry['module'], schema['function']['name'], pattern), entry['module'])
+    else:
+        modules = []
+        for _, module_name, _ in pkgutil.iter_modules(tools.__path__):
+            if module_name in ("registry",):
+                continue
+            try:
+                module = importlib.import_module(f"tools.{module_name}")
+            except Exception:
+                print(f"[registry] failed to load tools/{module_name}.py:")
+                traceback.print_exc()
+                continue
+            entries = _module_entries(module_name, module)
+            for schema, fn, _pattern in entries:
+                _registrar(schema, fn, module_name)
+            if entries:
+                modules.append({'module': module_name, 'schemas': [e[0] for e in entries],
+                                'patterns': [e[2] for e in entries]})
+        cache = None  # rewritten below with the generated tools
 
-        try:
-            module = importlib.import_module(f"tools.{module_name}")
-        except Exception:
-            print(f"[registry] failed to load tools/{module_name}.py:")
-            traceback.print_exc()
-            continue
-
-        # Pattern A: single tool per file -> SCHEMA + run()
-        schema = getattr(module, "SCHEMA", None)
-        run_fn = getattr(module, "run", None)
-
-        if schema is not None and run_fn is not None:
-            _registrar(schema, run_fn, module_name)
-            continue
-
-        # Pattern B: multiple tools per file -> SCHEMAS (list) + DISPATCH (dict)
-        schemas = getattr(module, "SCHEMAS", None)
-        dispatch_map = getattr(module, "DISPATCH", None)
-
-        if schemas is not None and dispatch_map is not None:
-            for s in schemas:
-                try:
-                    name = s["function"]["name"]
-                except (KeyError, TypeError):
-                    print(f"[registry] tools/{module_name}.py has a malformed schema in SCHEMAS, skipping it")
-                    continue
-
-                fn = dispatch_map.get(name)
-                if fn is None:
-                    print(f"[registry] tools/{module_name}.py: no DISPATCH entry for '{name}', skipping it")
-                    continue
-
-                _registrar(s, fn, module_name)
-            continue
-
-        # Not a tool file (e.g. a shared helper module) — skip silently.
-
+    generated = {}
     pasta_geradas = GENERATED_DIR
     if os.path.isdir(pasta_geradas):
         for nome_arquivo in sorted(os.listdir(pasta_geradas)):
@@ -274,10 +377,21 @@ def _discover():
                 continue
             caminho = os.path.join(pasta_geradas, nome_arquivo)
             try:
+                with open(caminho, 'rb') as arquivo:
+                    digest = hashlib.sha256(arquivo.read()).hexdigest()
+                known = generated_cache.get(nome_arquivo)
+                if known and known.get('digest') == digest and _registrar_gerada_preguicosa(caminho, known, digest):
+                    generated[nome_arquivo] = known
+                    continue
                 carregar_tool_gerada(caminho)
+                name = _GENERATED_SOURCES[os.path.abspath(caminho)][1]
+                schema = next(s for s in TOOLS if s['function']['name'] == name)
+                generated[nome_arquivo] = {'digest': digest, 'schema': schema}
             except Exception:
                 print(f"[registry] failed to load generated tool {nome_arquivo}:")
                 traceback.print_exc()
+    if cache is None or generated != generated_cache:
+        _write_cache(fingerprint, modules or [], generated)
 
 
 def argument_error(name, args):
