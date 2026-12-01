@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Verna TUI: sketch</title>
+<style>
+  :root {
+    --bg: #181b20; --panel: #1e2229; --panel2: #282e38; --sheet: #20252e;
+    --text: #e9e7e2; --muted: #aaaeb9; --faint: #8a90a3; --accent: #acbafa;
+    --ok: #8fc9ae; --warn: #dcc28b; --err: #ed9d9d; --add: #a8dec0; --del: #f3b8b8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #111317; color: var(--text);
+         font: 15px/1.55 Georgia, "Palatino Linotype", serif; }
+  main { max-width: 1060px; margin: 0 auto; padding: 56px 28px 96px; }
+  h1 { font-weight: 400; font-size: 2.6rem; letter-spacing: -0.04em; margin: 0 0 .3em; }
+  h2 { font-weight: 400; font-size: 1.55rem; letter-spacing: -0.03em; margin: 64px 0 .2em; }
+  h2 small { font-size: .95rem; color: var(--faint); letter-spacing: 0; margin-left: .5em; }
+  p, li { color: var(--muted); max-width: 70ch; }
+  .lede { font-size: 1.1rem; }
+  ol.principles { padding-left: 1.2em; }
+  ol.principles b { color: var(--text); font-weight: 400; }
+  ul.notes { margin: 14px 0 0; padding-left: 1.2em; }
+  ul.notes li { margin: 3px 0; }
+  ul.notes code, p code { font: 13px "Cascadia Mono", Consolas, monospace; color: var(--accent); }
+
+  /* ---- the terminal ---- */
+  .term { font: 13.5px/1.5 "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+          background: var(--bg); color: var(--text); width: 100ch; max-width: 100%;
+          border-radius: 10px; overflow: hidden; margin-top: 18px;
+          box-shadow: 0 0 0 1px #ffffff12, 0 24px 60px -20px #000c; }
+  .l { display: block; white-space: pre; padding: 0 2ch; min-height: 1.5em; overflow: hidden; }
+  .sp { display: none; }
+  .right { float: right; }
+  .gut { display: inline-block; width: 6ch; text-align: right; }
+  .col { display: inline-block; }
+  .dock  { background: var(--panel); }
+  .sheet { background: var(--sheet); }
+  .rule  { color: var(--faint); }
+  .m { color: var(--muted); } .f { color: var(--faint); } .a { color: var(--accent); }
+  .g { color: var(--ok); } .y { color: var(--warn); } .r { color: var(--err); }
+  .ad { color: var(--add); } .de { color: var(--del); }
+  .b { font-weight: 700; } .i { font-style: italic; }
+  .addbg { background: #a8dec014; } .delbg { background: #f3b8b814; }
+  .cur { background: var(--text); color: var(--bg); }
+  .key { color: var(--text); background: var(--panel2); border-radius: 3px; }
+
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .sw { font: 12px "Cascadia Mono", Consolas, monospace; color: var(--muted); }
+  .sw i { display: block; width: 92px; height: 34px; border-radius: 6px; margin-bottom: 4px;
+          box-shadow: 0 0 0 1px #ffffff14; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Verna in the terminal, redrawn</h1>
+<p class="lede">A sketch, nothing built. The current TUI follows OpenCode: a big centred wordmark,
+a right-hand sidebar of stacked facts, and a bordered input with a coloured bar. This takes the
+terminal app in its own direction, borrowing the desktop app's Grafite palette so both feel
+like the same Verna.</p>
+
+<ol class="principles">
+  <li><b>One column, with a margin.</b> The sidebar goes away, and a narrow gutter on the left says who is
+      speaking and holds a rail that ties a turn's work together. The transcript gets the full width.</li>
+  <li><b>Facts sit where they apply.</b> What the sidebar showed moves to where it's used: context
+      and cache in the top ribbon, a turn's cost in a receipt line under that turn, the plan pinned
+      above the prompt while it runs.</li>
+  <li><b>Work folds away.</b> While Verna works, each step is a line in a tree. Once the turn is
+      done the tree collapses to one summary line you can open again.</li>
+  <li><b>Approvals happen in the transcript.</b> They show up as a card where the
+      request came up, answered with one key.</li>
+  <li><b>Hints only for what you can do now.</b> The bottom line changes with the state: idle,
+      working, waiting on you.</li>
+  <li><b>One finder, one sheet.</b> Commands, files and past conversations come from a single
+      search, and anything that isn't the conversation slides up from the bottom.</li>
+  <li><b>Some personality.</b> The home screen opens with a line from Verna and your recent work
+      instead of a logo.</li>
+</ol>
+
+<!-- =============================================================== HOME -->
+<h2>1 · Home <small>launch, no conversation yet</small></h2>
+<div class="term">
+  <div class="l"></div>
+  <div class="l"><span class="a">◆</span> <span class="b">verna</span><span class="sp"></span><span class="m">QFN · Strata</span></div>
+  <div class="l"></div>
+  <div class="l"></div>
+  <div class="l"></div>
+  <div class="l">     <span class="i">Back again. The tests won't fail on their own, I suppose.</span></div>
+  <div class="l"></div>
+  <div class="l dock"></div>
+  <div class="l dock">     <span class="a">›</span> <span class="cur"> </span><span class="f">What are we doing?</span></div>
+  <div class="l dock"></div>
+  <div class="l">     <span class="a b">chat</span><span class="f">  tab to switch</span><span class="sp"></span><span class="m">@ file   ! shell   / command</span>     </div>
+  <div class="l"></div>
+  <div class="l"></div>
+  <div class="l">     <span class="f">pick up where you left off</span></div>
+  <div class="l">     <span class="key">1</span>  Harness overhaul follow-ups<span class="sp"></span><span class="m">2h ago · 12 turns</span>     </div>
+  <div class="l">     <span class="key">2</span>  /restart waits for the new process<span class="sp"></span><span class="m">5h ago ·  4 turns</span>     </div>
+  <div class="l">     <span class="key">3</span>  Trim the files schema for a 4k window<span class="sp"></span><span class="m">yesterday ·  9 turns</span>     </div>
+  <div class="l">     <span class="f">   all conversations  ctrl+l</span></div>
+  <div class="l"></div>
+  <div class="l"></div>
+  <div class="l"><span class="m">~\Desktop\Verna</span>  <span class="f">main</span> <span class="g">✓</span><span class="sp"></span><span class="f">1–3 resume   f1 keys</span></div>
+</div>
+<ul class="notes">
+  <li>The block-letter wordmark goes. A small <code>◆ verna</code> mark is enough; the opening line
+      changes every launch and has Verna's voice.</li>
+  <li>Recent conversations in this folder, one key each. Today resuming is <code>verna -c</code>
+      or <code>ctrl+l</code> and a picker.</li>
+  <li>The prompt is a band with a mode sigil (<code>›</code> chat, <code>»</code> auto,
+      <code>◇</code> plan) instead of a box with a coloured left border.</li>
+</ul>
+
+<!-- =============================================================== WORKING -->
+<h2>2 · Working <small>a turn in progress, auto mode</small></h2>
+<div class="term">
+  <div class="l"><span class="b">Harness overhaul follow-ups</span><span class="sp"></span><span class="m">QFN · Strata   </span><span class="a">▰▰▰▰</span><span class="f">▱▱▱▱▱▱</span><span class="m"> 41%   92% cached</span></div>
+  <div class="l rule">────────────────────────────────────────────────────────────────────────────────────────────────</div>
+  <div class="l"></div>
+  <div class="l"><span class="gut m">you</span>  Make /restart wait for the new process instead of handing the terminal back.</div>
+  <div class="l"></div>
+  <div class="l"><span class="gut a">verna</span>  <span class="f">∴ thought for 6s</span>  <span class="f">ctrl+t to read</span></div>
+  <div class="l"><span class="gut"></span>  The old process exits with 82 and verna_cli relaunches with execv, which detaches</div>
+  <div class="l"><span class="gut"></span>  your shell. I'll have the parent wait on the child instead.</div>
+  <div class="l"></div>
+  <div class="l"><span class="gut"></span>  <span class="f">├</span> <span class="col m" style="width:7ch">read</span><span class="col" style="width:58ch">App/tui/__init__.py, App/verna_cli.py</span><span class="sp"></span><span class="f">0.3s</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">├</span> <span class="col m" style="width:7ch">search</span><span class="col" style="width:58ch">RESTART_EXIT_CODE <span class="f">→ 4 hits in 3 files</span></span><span class="sp"></span><span class="f">0.1s</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">├</span> <span class="col m" style="width:7ch">edit</span><span class="col" style="width:58ch">App/verna_cli.py  <span class="ad">+14</span> <span class="de">−3</span></span><span class="sp"></span><span class="f">0.2s</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">│</span>   <span class="f"> 88 </span><span class="de delbg"> -      os.execv(sys.executable, args)                    </span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">│</span>   <span class="f"> 88 </span><span class="ad addbg"> +      child = subprocess.Popen(args)                    </span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">│</span>   <span class="f"> 89 </span><span class="ad addbg"> +      sys.exit(child.wait())                            </span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">│</span>   <span class="f">      … 11 more lines   ctrl+o</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">├</span> <span class="col r" style="width:7ch">run ✗</span><span class="col" style="width:58ch">pytest tests/test_cli.py -q  <span class="r">1 failed</span></span><span class="sp"></span><span class="f">4.1s</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">│</span>   <span class="r">test_restart_waits: AssertionError: exit code 0 != 82</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">├</span> <span class="col m" style="width:7ch">edit</span><span class="col" style="width:58ch">App/verna_cli.py  <span class="ad">+1</span> <span class="de">−1</span>  <span class="f">pass the child's exit code through</span></span><span class="sp"></span><span class="f">0.1s</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">└</span> <span class="col m" style="width:7ch">run</span><span class="col" style="width:58ch">pytest tests/test_cli.py -q  <span class="f">38 passed so far</span></span><span class="sp"></span><span class="a">◐ 12s</span></div>
+  <div class="l"></div>
+  <div class="l"></div>
+  <div class="l sheet"><span class="f">plan </span> <span class="g">●</span> <span class="m">Find the exit path</span>   <span class="g">●</span> <span class="m">Wait on the child</span>   <span class="a">◐</span> Run the tests   <span class="f">○ Update the docs</span><span class="sp"></span><span class="f">2/4</span></div>
+  <div class="l dock"></div>
+  <div class="l dock"><span class="g">»</span> also update the README section on /restart<span class="cur"> </span></div>
+  <div class="l dock"></div>
+  <div class="l"><span class="g b">auto</span><span class="f">  sends when this turn ends</span><span class="sp"></span><span class="m">esc stop   ctrl+t thinking   ctrl+o expand</span></div>
+</div>
+<ul class="notes">
+  <li>The gutter labels (<code>you</code>, <code>verna</code>) replace the bordered user box. Who
+      said what is clear at a glance, and the text keeps one left edge.</li>
+  <li>Tool steps form a tree under the answer that produced them: verb, target, time on the right.
+      An edit shows a short inline diff; a running command shows its latest result and a spinner.</li>
+  <li>Reasoning is one dim line (<code>∴ thought for 6s</code>); <code>ctrl+t</code> opens it in place.
+      A failed step turns red, keeps its last error line visible, and the fix follows right under it,
+      so you can follow the recovery without opening anything.</li>
+  <li>The plan is a one-line strip pinned above the prompt. You see progress without scrolling, and
+      it's gone when the turn ends.</li>
+  <li>The top ribbon holds what the sidebar had: title, model, backend, context meter, cache.</li>
+</ul>
+
+<!-- =============================================================== DONE + APPROVAL -->
+<h2>3 · Done, and waiting on you <small>the tree folds; an approval comes up inline</small></h2>
+<div class="term">
+  <div class="l"><span class="b">Harness overhaul follow-ups</span><span class="sp"></span><span class="m">QFN · Strata   </span><span class="a">▰▰▰▰▰</span><span class="f">▱▱▱▱▱</span><span class="m"> 47%   88% cached</span></div>
+  <div class="l rule">────────────────────────────────────────────────────────────────────────────────────────────────</div>
+  <div class="l"></div>
+  <div class="l"><span class="gut m">you</span>  Make /restart wait for the new process instead of handing the terminal back.</div>
+  <div class="l"></div>
+  <div class="l"><span class="gut a">verna</span>  <span class="f">▸</span> <span class="m">7 steps · read 3 · edited 2 · ran 2</span></div>
+  <div class="l"><span class="gut"></span>  Done. /restart now blocks until the new Verna exits, so your prompt comes back</div>
+  <div class="l"><span class="gut"></span>  only when you're actually finished. <span class="g">38/38</span> tests pass. I'd commit this.</div>
+  <div class="l"><span class="gut"></span><span class="sp"></span><span class="f">24s · 3 rounds · 18.2k tokens · 88% cached</span></div>
+  <div class="l"></div>
+  <div class="l"><span class="gut"></span>  <span class="y">╭─ needs you ──────────────────────────────────────────────────────────────────────╮</span></div>
+  <div class="l"><span class="gut"></span>  <span class="y">│</span> <span class="m">run</span>  git commit -am "/restart waits for the new process"                         <span class="y">│</span></div>
+  <div class="l"><span class="gut"></span>  <span class="y">│</span>                                                                                  <span class="y">│</span></div>
+  <div class="l"><span class="gut"></span>  <span class="y">│</span> <span class="key">y</span> once   <span class="key">a</span> always for git commit   <span class="key">e</span> edit first   <span class="key">n</span> no, and say why              <span class="y">│</span></div>
+  <div class="l"><span class="gut"></span>  <span class="y">╰──────────────────────────────────────────────────────────────────────────────────╯</span></div>
+  <div class="l"></div>
+  <div class="l"></div>
+  <div class="l dock"></div>
+  <div class="l dock"><span class="a">›</span> <span class="f">Ask a follow-up…</span></div>
+  <div class="l dock"></div>
+  <div class="l"><span class="y b">waiting on you</span><span class="sp"></span><span class="m">y / a / e / n   ctrl+g glance</span></div>
+</div>
+<ul class="notes">
+  <li>When the turn ends the tree folds into one line (<code>▸ 7 steps · …</code>). Click it or
+      press <code>ctrl+o</code> to open it again. Long sessions stay readable.</li>
+  <li>The receipt line under each turn replaces the sidebar's Cost section. <code>/cost</code> still
+      has the full breakdown.</li>
+  <li>The approval card stays in the transcript, so you read the request next to the reasoning that
+      led to it. One key answers it. The bottom line goes amber and lists those keys.</li>
+</ul>
+
+<!-- =============================================================== GLANCE -->
+<h2>4 · Glance <small>ctrl+g, a sheet that comes up from the bottom</small></h2>
+<div class="term">
+  <div class="l"><span class="b">Harness overhaul follow-ups</span><span class="sp"></span><span class="m">QFN · Strata   </span><span class="a">▰▰▰▰▰</span><span class="f">▱▱▱▱▱</span><span class="m"> 47%   88% cached</span></div>
+  <div class="l rule">────────────────────────────────────────────────────────────────────────────────────────────────</div>
+  <div class="l"></div>
+  <div class="l"><span class="gut a f">verna</span>  <span class="f">Done. /restart now blocks until the new Verna exits, so your prompt comes back</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">only when you're actually finished. 38/38 tests pass. I'd commit this.</span></div>
+  <div class="l"></div>
+  <div class="l sheet"><span class="f">─── glance ───────────────────────────────────────────────────────────────────── esc close ───</span></div>
+  <div class="l sheet"></div>
+  <div class="l sheet"><span class="col f" style="width:24ch">CONTEXT</span><span class="col f" style="width:36ch">CHANGES  3 files</span><span class="col f" style="width:20ch">RUNNING</span><span class="f">SESSION</span></div>
+  <div class="l sheet"><span class="col" style="width:24ch"><span class="a">▰▰▰▰▰</span><span class="f">▱▱▱▱▱</span> 47%</span><span class="col" style="width:36ch"><span class="y">M</span> App/verna_cli.py   <span class="ad">+14</span> <span class="de">−3</span></span><span class="col" style="width:20ch"><span class="f">nothing now</span></span><span class="m">QFN · Strata</span></div>
+  <div class="l sheet"><span class="col m" style="width:24ch">15.4k of 32.7k</span><span class="col" style="width:36ch"><span class="y">M</span> App/tui/app.py      <span class="ad">+2</span> <span class="de">−1</span></span><span class="col" style="width:20ch"></span><span class="m">effort medium</span></div>
+  <div class="l sheet"><span class="col m" style="width:24ch">88% cached last round</span><span class="col" style="width:36ch"><span class="g">A</span> tests/test_restart.py <span class="ad">+31</span></span><span class="col" style="width:20ch"></span><span class="m">auto mode</span></div>
+  <div class="l sheet"><span class="col m" style="width:24ch">no re-reads</span><span class="col" style="width:36ch"></span><span class="col" style="width:20ch"></span><span class="m">2 skills on</span></div>
+  <div class="l sheet"></div>
+  <div class="l sheet"><span class="col f" style="width:24ch">/cost  full breakdown</span><span class="col f" style="width:36ch">d diff   u undo</span><span class="col f" style="width:20ch"></span><span class="f">ctrl+k model</span></div>
+  <div class="l sheet"></div>
+  <div class="l dock"></div>
+  <div class="l dock"><span class="a">›</span> <span class="f">Ask a follow-up…</span></div>
+  <div class="l dock"></div>
+  <div class="l"><span class="a b">chat</span><span class="sp"></span><span class="m">esc close   d diff   u undo</span></div>
+</div>
+<ul class="notes">
+  <li>Everything the sidebar showed, plus running services, in four columns across the bottom. It's
+      on demand, so the transcript keeps the full width the rest of the time.</li>
+  <li>The transcript dims behind it but stays visible, and the prompt keeps working.</li>
+  <li>On wide terminals (≥ 140 columns) Glance could stay pinned for anyone who wants it always on.</li>
+</ul>
+
+<!-- =============================================================== COMMANDS -->
+<h2>5 · One finder <small>type / (or ctrl+p) and everything is searchable</small></h2>
+<div class="term">
+  <div class="l"><span class="b">Harness overhaul follow-ups</span><span class="sp"></span><span class="m">QFN · Strata   </span><span class="a">▰▰▰▰▰</span><span class="f">▱▱▱▱▱</span><span class="m"> 47%   88% cached</span></div>
+  <div class="l rule">────────────────────────────────────────────────────────────────────────────────────────────────</div>
+  <div class="l"></div>
+  <div class="l"><span class="gut a f">verna</span>  <span class="f">Done. /restart now blocks until the new Verna exits, so your prompt comes back</span></div>
+  <div class="l"><span class="gut"></span>  <span class="f">only when you're actually finished. 38/38 tests pass. I'd commit this.</span></div>
+  <div class="l"></div>
+  <div class="l sheet"><span class="f">─── mo ──────────────────────────────────────────────── ↑↓ choose   tab complete   enter run ───</span></div>
+  <div class="l sheet"></div>
+  <div class="l sheet"><span class="f">commands</span></div>
+  <div class="l sheet" style="background:var(--panel2)"><span class="a">›</span> <span class="col b" style="width:12ch">/model</span><span class="col" style="width:40ch">switch the model</span><span class="sp"></span><span class="m">QFN · Strata</span>    <span class="m">ctrl+k</span></div>
+  <div class="l sheet">  <span class="col" style="width:12ch">/mode</span><span class="col m" style="width:40ch">chat, auto or plan</span><span class="sp"></span><span class="m">chat</span>       <span class="f">tab</span></div>
+  <div class="l sheet">  <span class="col" style="width:12ch">/memory</span><span class="col m" style="width:40ch">what Verna remembers about this folder</span></div>
+  <div class="l sheet"></div>
+  <div class="l sheet"><span class="f">files</span></div>
+  <div class="l sheet">  <span class="col" style="width:12ch"><span class="f">@</span> <span class="b">mo</span>dals.py</span><span class="col m" style="width:40ch">App/tui</span><span class="sp"></span><span class="f">changed today</span></div>
+  <div class="l sheet"></div>
+  <div class="l sheet"><span class="f">conversations</span></div>
+  <div class="l sheet">  <span class="col" style="width:52ch"><span class="f">#</span> <span class="b">Mo</span>del picker shows the backend too</span><span class="sp"></span><span class="f">3 days ago</span></div>
+  <div class="l sheet"></div>
+  <div class="l dock"></div>
+  <div class="l dock"><span class="a">›</span> /mo<span class="cur"> </span></div>
+  <div class="l dock"></div>
+  <div class="l"><span class="a b">chat</span><span class="sp"></span><span class="m">/ commands   @ files   # conversations</span></div>
+</div>
+<ul class="notes">
+  <li>Today there are four separate places to search: slash autofill, the ctrl+p palette, the
+      <code>@</code> file finder and the ctrl+l conversation picker. Here one sheet does all of it, grouped by kind.
+      Typing <code>/</code>, <code>@</code> or <code>#</code> first limits it to that kind.</li>
+  <li>Each row shows the current value (model, mode) and its shortcut, so the finder also teaches the keys.</li>
+  <li>It uses the same bottom sheet as Glance. Anything that isn't the conversation comes up from the bottom.</li>
+</ul>
+
+<!-- =============================================================== NARROW + PLAN -->
+<h2>6 · Narrow terminal, plan mode <small>80 columns: a split pane or a small window</small></h2>
+<div class="term" style="width:80ch">
+  <div class="l"><span class="b">Swap the sidebar for Glance</span><span class="sp"></span><span class="a">▰▰</span><span class="f">▱▱▱▱</span><span class="m"> 22%</span></div>
+  <div class="l rule">────────────────────────────────────────────────────────────────────────────</div>
+  <div class="l"></div>
+  <div class="l"><span class="m">›</span> Plan how we'd replace the side panel with a glance sheet.</div>
+  <div class="l"></div>
+  <div class="l"><span class="a">◆</span> <span class="f">∴ thought for 9s   ▸ 5 steps · read 5</span></div>
+  <div class="l">  Here's the plan. Nothing changes until you say go.</div>
+  <div class="l"></div>
+  <div class="l">  <span class="y">╭─ proposed plan ────────────────────────────────────────────────────╮</span></div>
+  <div class="l">  <span class="y">│</span> <span class="f">1</span>  New GlanceSheet widget in App/tui/glance.py                     <span class="y">│</span></div>
+  <div class="l">  <span class="y">│</span> <span class="f">2</span>  Move side_info's fields into it, then delete side.py            <span class="y">│</span></div>
+  <div class="l">  <span class="y">│</span> <span class="f">3</span>  ctrl+g opens it; ctrl+b stays as an alias                       <span class="y">│</span></div>
+  <div class="l">  <span class="y">│</span> <span class="f">4</span>  Receipt line under each turn, from cost.py                      <span class="y">│</span></div>
+  <div class="l">  <span class="y">│</span> <span class="f">5</span>  Tests for the sheet and the receipt                             <span class="y">│</span></div>
+  <div class="l">  <span class="y">│</span>                                                                    <span class="y">│</span></div>
+  <div class="l">  <span class="y">│</span> <span class="key">y</span> go, in auto   <span class="key">e</span> edit the plan   <span class="key">n</span> keep planning                  <span class="y">│</span></div>
+  <div class="l">  <span class="y">╰────────────────────────────────────────────────────────────────────╯</span></div>
+  <div class="l"></div>
+  <div class="l dock"></div>
+  <div class="l dock"><span class="y">◇</span> <span class="f">Or say what to change…</span></div>
+  <div class="l dock"></div>
+  <div class="l"><span class="y b">plan</span><span class="f">  reads only</span><span class="sp"></span><span class="m">y / e / n   ctrl+g glance</span></div>
+</div>
+<ul class="notes">
+  <li>Under 100 columns the gutter shrinks to one glyph (<code>›</code> you, <code>◆</code> Verna) and
+      the ribbon keeps only the title and the context meter. The layout stays the same, and anything trimmed is still in
+      Glance.</li>
+  <li>Plan mode is amber from the sigil to the bottom line. Its result is a plan card that works like
+      an approval: <code>y</code> switches to auto and starts the plan.</li>
+</ul>
+
+<!-- =============================================================== KEYS -->
+<h2>Keys <small>mostly today's, so nothing to relearn</small></h2>
+<div class="term" style="width:100ch">
+  <div class="l"></div>
+  <div class="l"><span class="col f" style="width:34ch">ANYWHERE</span><span class="col f" style="width:34ch">WHILE VERNA WORKS</span><span class="f">WAITING ON YOU</span></div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">enter</span>        send</span><span class="col" style="width:34ch"><span class="a">esc</span>      stop (twice: give up)</span><span class="a">y</span>  allow once</div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">shift+enter</span>  new line</span><span class="col" style="width:34ch"><span class="a">ctrl+t</span>   read the thinking</span><span class="a">a</span>  always allow this kind</div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">tab</span>          chat · auto · plan</span><span class="col" style="width:34ch"><span class="a">ctrl+o</span>   open / fold a step</span><span class="a">e</span>  edit before it runs</div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">/  ctrl+p</span>    the finder</span><span class="col" style="width:34ch"><span class="m">type</span>     queue the next message</span><span class="a">n</span>  no, and say why</div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">ctrl+g</span>       glance <span class="g">new</span></span></div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">ctrl+k</span>       model</span><span class="col f" style="width:34ch">HOME</span></div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">ctrl+l</span>       conversations</span><span class="col" style="width:34ch"><span class="a">1–3</span>      resume a conversation <span class="g">new</span></span></div>
+  <div class="l"><span class="col" style="width:34ch"><span class="a">f1</span>           every key</span></div>
+  <div class="l"></div>
+</div>
+
+<!-- =============================================================== PALETTE -->
+<h2>Colour <small>Grafite, from the desktop app's DESIGN.md</small></h2>
+<p>The current TUI has its own palette (near-black <code>#0e1016</code>, white accent, Tokyo
+Night-style status colours). This uses the desktop tokens so the terminal and the window match.
+Mode colours: chat in periwinkle, auto in green (it acts without asking), plan in amber (it
+proposes but changes nothing).</p>
+<div class="swatches">
+  <div class="sw"><i style="background:#181b20"></i>bg</div>
+  <div class="sw"><i style="background:#1e2229"></i>dock</div>
+  <div class="sw"><i style="background:#20252e"></i>sheet</div>
+  <div class="sw"><i style="background:#e9e7e2"></i>text</div>
+  <div class="sw"><i style="background:#aaaeb9"></i>muted</div>
+  <div class="sw"><i style="background:#8a90a3"></i>faint</div>
+  <div class="sw"><i style="background:#acbafa"></i>accent · chat</div>
+  <div class="sw"><i style="background:#8fc9ae"></i>ok · auto</div>
+  <div class="sw"><i style="background:#dcc28b"></i>warn · plan</div>
+  <div class="sw"><i style="background:#ed9d9d"></i>error</div>
+</div>
+
+</main>
+<script>
+  // Everything after a .sp marker in a line is right-aligned (moved into a floated span).
+  document.querySelectorAll('.l .sp').forEach(function (sp) {
+    var right = document.createElement('span');
+    right.className = 'right';
+    while (sp.nextSibling) right.appendChild(sp.nextSibling);
+    sp.parentNode.insertBefore(right, sp.parentNode.firstChild);
+  });
+</script>
+</body>
+</html>
