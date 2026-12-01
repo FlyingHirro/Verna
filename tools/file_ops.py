@@ -6,24 +6,29 @@ import math
 from tools.toolkit_support import schema, prop, result, path_arg
 from tools.directory_listing import list_directory
 from tools.text_reader import READ_PROPERTIES, read_text_page
-from tools.file_editing import MAX_EDIT_BYTES, edit_text, write_text, revision
+from tools.file_editing import MAX_EDIT_BYTES, EditConflict, edit_text, write_text, revision
 from tools.repository_search import search
 from tools import write_file
 
 MAX_READ_FILES_SCHEMA = 20
 
-SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit supports atomic sequential batches, SHA-256 stale-read guards and dry-run diff previews. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion always requires confirmation; other mutations require it outside the active project folder and for Verna's own source. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
+SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit by find text, by lines (after a numbered read) or by Python symbol; atomic batches, stale-read guards and dry-run diffs. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion always requires confirmation; other mutations require it outside the active project folder and for Verna's own source. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
     "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv"]),
     "path": prop(), "destination": prop(),
     "lf_lines": prop("array", items=prop(), description="Rarely needed: write/append one LF after each item, for an exact LF line contract. Use text for ordinary files (quoting every line costs tokens)."),
     "text": prop(description=r"Write/append the decoded JSON string as text (up to 10 MB). In JSON arguments, \n adds a real LF byte (0A); \\n writes the two characters backslash and n. Include a final line break when requested."),
     "find": prop(description="Edit only: source text to replace, copied exactly from a read. A unique near-copy (curly quotes, trailing spaces, shifted indentation, pasted line numbers) still matches and is reported. For searching use action=grep with regex instead."), "replacement": prop(),
     "expected_count": prop("integer", minimum=1, description="For edit: required literal match count; default 1. For a batch this is the default per entry; an entry's expected_count overrides it."),
-    "edits": prop("array", description="For edit: 1..100 sequential literal edits committed together only if every match count passes. Use instead of top-level find/replacement.", minItems=1, maxItems=100,
+    "lines": prop("array", items={"type": "integer", "minimum": 0}, minItems=2, maxItems=2,
+                  description="Edit: [first, last] 1-based lines to replace; needs expected_revision. [n, n-1] inserts before n."),
+    "symbol": prop(description="Edit .py: def/class name, e.g. Cls.method; replacement is the whole new definition."),
+    "edits": prop("array", description="Edit: 1..100 entries, all or nothing. find entries apply in order; lines/symbol entries use line numbers as read. Do not mix the kinds.", minItems=1, maxItems=100,
                   items={"type": "object", "properties": {"find": prop(minLength=1), "replacement": prop(),
-                         "expected_count": prop("integer", minimum=1)}, "required": ["find", "replacement"], "additionalProperties": False}),
+                         "expected_count": prop("integer", minimum=1),
+                         "lines": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2},
+                         "symbol": prop(minLength=1)}, "required": ["replacement"], "additionalProperties": False}),
     "expected_sha256": prop(description="Rarely needed: the full SHA-256 of the file's bytes. Reads do not show it; use expected_revision, or omit both (edits are already checked against your last read).", pattern="^[0-9a-fA-F]{64}$"),
-    "expected_revision": prop(description="Optional for edit/write/append: copy the short revision returned by a recent file_ops read to reject stale content. References expire after app restart or cache eviction; reread if unknown.", pattern="^r[0-9a-f]{10}$"),
+    "expected_revision": prop(description="Edit/write/append: the short revision from your latest read or edit of this file; rejects stale content. Required with lines.", pattern="^r[0-9a-f]{10}$"),
     "dry_run": prop("boolean", description="For edit: validate every edit and return a diff without changing the file."),
     "overwrite": prop("boolean"), "recursive": prop("boolean"),
     "pattern": prop(description="File-name glob filter, e.g. **/*.py; default *. The content query for grep goes in regex."),
@@ -48,7 +53,9 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
 SCHEMA['function']['parameters']['anyOf'] = [
     {'properties': {'action': {'enum': ['write', 'append']}},
      'oneOf': [{'required': ['text']}, {'required': ['lf_lines']}]},
-    {'properties': {'action': {'enum': ['edit']}}, 'anyOf': [{'required': ['find', 'replacement']}, {'required': ['edits']}]},
+    {'properties': {'action': {'enum': ['edit']}}, 'anyOf': [
+        {'required': ['find', 'replacement']}, {'required': ['lines', 'replacement', 'expected_revision']},
+        {'required': ['symbol', 'replacement']}, {'required': ['edits']}]},
     {'properties': {'action': {'enum': ['move', 'rename']}}, 'required': ['destination']},
     {'properties': {'action': {'enum': ['grep']}}, 'required': ['regex']},
     {'properties': {'action': {'enum': ['read', 'delete', 'mkdir', 'list', 'glob', 'csv']}}},
@@ -136,7 +143,7 @@ def read_many(base, args):
     if not files:
         raise ValueError('paths matched no files')
     budget = min(MAX_CHARS, int(args.get('max_chars', MAX_CHARS)))
-    options = {k: v for k, v in args.items() if k in ('encoding',)}
+    options = {k: v for k, v in args.items() if k in ('encoding', 'numbered')}
     pages, sizes = [], []
     share = max(1, budget // len(files))
     for file in files:
@@ -194,7 +201,10 @@ def run(args):
     if action in {"write", "append"}:
         return result(write_text(path, args, append=action == "append"))
     if action == "edit":
-        return result(edit_text(path, args))
+        try:
+            return result(edit_text(path, args))
+        except EditConflict as conflict:
+            return result({'status': 'conflict', **conflict.details})
     if action in {"move", "rename"}:
         destination = path_arg(args, "destination")
         if destination.exists():

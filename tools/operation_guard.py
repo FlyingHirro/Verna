@@ -173,8 +173,12 @@ def guard(name, args, observed):
                 raise FileConflict('Command session ' + pending[0] + ' is still running; '
                                    'poll or terminate it before accessing files or launching another command.')
             raise FileConflict('Another agent is using this resource; wait, reread it and retry.')
+        # An edit naming expected_revision is checked against the exact bytes it was
+        # read from by the edit itself, which answers a stale lines edit with the
+        # current lines and a fresh revision instead of a bare "reread".
+        revision_checked = name == 'file_ops' and args.get('action') == 'edit' and isinstance(args.get('expected_revision'), str)
         for path, write in targets:
-            if write and path in observed and observed[path] != before.get(path):
+            if write and path in observed and observed[path] != before.get(path) and not revision_checked:
                 raise FileConflict('File changed since this agent read it; reread before editing.')
         _leases[token] = targets
     succeeded = False
