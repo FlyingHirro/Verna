@@ -1405,7 +1405,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 self._failed_mutations.pop(target, None)
                 self._restart_pending_mutations.discard(target)
             else:
-                self._failed_mutations[target] = {'tool': nome, 'status': outcome['status']}
+                self._failed_mutations[target] = {
+                    'tool': nome, 'status': outcome['status'],
+                    'uncertain': outcome['status'] in {'timeout', 'cancelled'} or bool(outcome.get('effects'))}
         if outcome['ok'] and not self._tainted and permissions.taints(nome, args, self._permission_workspace()
                                                                    or self._working_folder()):
             self._tainted = True
@@ -1735,6 +1737,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return args, None
         if args.get('overwrite') or not has_content or not os.path.isfile(path):
             return args, None
+        if (self._failed_mutations.get(self._mutation_key('file_ops', args)) or {}).get('uncertain'):
+            # Retrying this conversation's own write that timed out or touched the file:
+            # what is there now is (part of) that write, so the retry replaces it.
+            return {**args, 'overwrite': True}, None
         try:
             with open(path, encoding=args.get('encoding') or 'utf-8-sig', errors='replace') as source:
                 current = source.read(2001)

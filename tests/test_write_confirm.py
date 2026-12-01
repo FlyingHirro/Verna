@@ -64,6 +64,14 @@ class ConfirmWithoutResending(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual(self.stub.read_text(encoding='utf-8'), '# someone else edited\n')
 
+    def test_sending_the_refused_write_again_is_still_refused(self):
+        # Only an uncertain write (timeout/cancel, or one that touched the file) may be retried
+        # over the file; a refusal is not a reason to let the next attempt through.
+        self.call({'action': 'write', 'path': 'semver.py', 'text': 'v = 1\n'})
+        result = self.call({'action': 'write', 'path': 'semver.py', 'text': 'v = 1\n'})
+        self.assertEqual(result['status'], 'conflict')
+        self.assertEqual(self.stub.read_text(encoding='utf-8'), '# TODO\n')
+
     def test_an_explicit_overwrite_with_text_still_works_directly(self):
         result = self.call({'action': 'write', 'path': 'semver.py', 'text': 'v = 1\n', 'overwrite': True})
         self.assertTrue(result['ok'], result['error'])
