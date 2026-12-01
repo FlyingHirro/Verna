@@ -45,14 +45,8 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
                               "(use path='.' for the project). Globs work, e.g. ['shop/*.py', 'tests/test_shop.py']. "
                               "Up to 20 files share one character budget; each returns its own text and revision."),
     "files": prop("array", minItems=1, maxItems=20,
-                  description="Write/edit several files in ONE call (one model round instead of one per file), relative to "
-                              "path (use path='.'). Each entry: {path, text} to write, or {path, find, replacement} / "
-                              "{path, edits} to edit. Applied in order; each file is checked and reported on its own.",
-                  items={"type": "object", "properties": {
-                      "path": prop(minLength=1), "text": prop(), "find": prop(minLength=1), "replacement": prop(),
-                      "edits": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "object"}},
-                      "overwrite": prop("boolean"), "expected_revision": prop(pattern="^r[0-9a-f]{10}$"),
-                      "encoding": prop()}, "required": ["path"], "additionalProperties": False}),
+                  description="Several files in one call: [{path, text} | {path, find, replacement}]",
+                  items={"type": "object", "required": ["path"]}),
     "offset": prop("integer", minimum=0, description="List/search entry offset, or read character offset; use returned next_offset."),
     "column": prop(description="CSV filter column"), "equals": prop(), "delimiter": prop(description="CSV delimiter; default comma"),
 }, ["action", "path"])
