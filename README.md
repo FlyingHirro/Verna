@@ -87,6 +87,11 @@ Optional extras:
 .\.venv\Scripts\python.exe App\verna_ui_bridge.py
 ```
 
+Built-in tool schemas are cached in `tools/__pycache__/verna-tool-schemas.json`,
+keyed by the hash of every `tools/*.py` (generated tools by their own digest), so
+starting the engine imports a tool's module only on its first call (~0.5 s instead
+of ~3.6 s). Any tool edit rebuilds the cache on the next start.
+
 Restart the app after changing native code, tool schemas or the UI. Edits to
 `VERNA.md` and skills are picked up on the next turn.
 
@@ -535,11 +540,24 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
      failures, failed changes. Nothing is inferred from the request's or the
      answer's wording. A turn is incomplete only when it stopped early, left a
      failed change unresolved, or left plan steps open.
-   - In autonomous mode, changed source needs current test receipts from
-     `run_tests`. Documents, binaries and deletions need `verify_artifact`
-     receipts tied to SHA-256. The autonomous rules travel with the autonomous
-     request, and the completion tool is offered in every mode, so switching
-     Chat and Auto keeps the cached prompt.
+   - Test receipts (`tools/test_receipts.py`): any recognised test command run
+     through `run_command` (`python -m pytest`, `pytest`, `python -m unittest`,
+     `npm`/`pnpm`/`yarn test`, `cargo test`, `go test`, `dotnet test`,
+     `node --test`...) yields a receipt with its exit code, parsed counts and the
+     project's file hashes when it ran (an edit afterwards makes it stale).
+     `run_tests` still gives unittest/Node receipts with exercised-file tracking.
+   - `expect` on `run_command`/`execute_code` (`exit_code`, `contains`,
+     `not_contains`, `tests_pass`) is checked by the harness; unmet means failure.
+   - Speculative finish: in chat, a `concluir_tarefa_autonoma` call placed after
+     other calls in the same response ends the turn with its summary only if all
+     of them succeed (expectations included); otherwise it is discarded and the
+     model sees the results. That saves the last model round of a task.
+   - In autonomous mode, changed files need a current passing receipt (a
+     project test command covers every file in the project unchanged since it
+     ran). Documents, binaries and deletions need `verify_artifact` receipts tied
+     to SHA-256. The autonomous rules travel with the autonomous request, and the
+     completion tool is offered in every mode, so switching Chat and Auto keeps
+     the cached prompt.
 
 ### Permission levels
 
