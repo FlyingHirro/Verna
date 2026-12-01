@@ -639,11 +639,17 @@ checker (15 s limit) reports `unavailable` / `timeout` and never fails the edit.
   header of three one-line keys. Names use lowercase letters, digits, `_` and
   `-`, up to 64 characters.
   - `description:` (up to 200 characters, starting "Use when …") is what the
-    model sees in the catalog.
+    model sees when a skill is routed to it or in `skills(action='list')`.
   - `when:` takes up to 24 comma-separated phrases. Typing a matching message
     shows a "Sugestão" chip.
   - `auto: true` activates the skill on a match in any channel.
-- Limits: the catalog shows 128 skills, each file holds up to 24000 characters,
+- No catalog rides in the prompt (it changed the system prompt on every skill
+  edit). `tools/skill_router.py` scores each message against every skill's
+  `when:` phrases and, for messages of 4+ words, local embeddings of its
+  description (vectors cached in `DATA_DIR\skill-vectors.json`; word matching
+  only if the encoder is missing or slower than 2 s). At most two skills above
+  the threshold become one user-role hint right before the request.
+- Limits: `skills(action='list')` shows 128 skills, each file holds up to 24000 characters,
   and at most 4 skills (60000 characters total) are active at once. Activating
   another releases the least recently used.
 - Activate with `@name` (`@skill:name` when a tool has the same name),
