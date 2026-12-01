@@ -3,6 +3,7 @@
 Usage: verna [prompt] [-p] [--output-format text|json|stream-json] [-c] [-r [ID]]
              [--model NAME] [--effort LEVEL] [--permission LEVEL] [--auto]
              [--install-path] [--version]
+       verna --replay [--limit N] [--case ID]
 
 Interactive mode is the full-screen app (App/tui); ``-p`` runs one turn and prints the answer.
 """
@@ -128,6 +129,23 @@ def _restart(lines) -> int:
     return 0
 
 
+def _replay(options, engine_log=None) -> int:
+    """``verna --replay``: the night shift runs its own cores (no engine connection); their
+    diagnostics go to ``engine_log`` (default: the CLI log file), the summary to stdout."""
+    from App import night_shift
+    out = sys.stdout
+    log = engine_log if engine_log is not None else _EngineLog()
+    sys.stdout = log
+    try:
+        return night_shift.main(limit=options.limit, case_id=options.case, out=out)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        sys.stdout = out
+        if isinstance(log, _EngineLog):
+            log.close()
+
+
 def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
     """Run the CLI. With the real ``connect`` (None) this process may become the engine
     owner, so ``sys.stdout`` goes to ``engine_log`` (default: a log file) for the engine's
@@ -145,6 +163,8 @@ def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
         return 0
     if options.install_path:
         return _install_path()
+    if options.replay:
+        return _replay(options, engine_log)
     if options.print_mode and not (options.prompt or '').strip() and not _piped(sys.stdin):
         from App.cli.print_mode import NO_PROMPT
         _error(NO_PROMPT)
