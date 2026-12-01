@@ -14,7 +14,7 @@ from textual.widgets import Static
 
 from App.cli.render import parse_args, tool_ok, tool_summary
 from App.tui.screens import show_mode
-from App.tui.side import SidePanel
+from App.tui.side import Services, SidePanel
 
 INCOMPLETE_TEXT = {
     'cut_short': 'The answer was cut short.',
@@ -26,6 +26,7 @@ from App.tui.widgets import (QUEUED_TEXT, CommandHints, PromptInput, StatusBar, 
                              is_plan_tool, tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
+SERVICES_TICK_SECONDS = 3  # How often the side panel's "running for" times refresh.
 
 
 class ChatScreen(Screen):
@@ -45,6 +46,7 @@ class ChatScreen(Screen):
         self._started = {}       # tool key -> [(monotonic start, summary), ...] oldest first
         self._answered = False   # Answer text arrived during this turn.
         self._queued_shown = False
+        self.services = Services()  # Background commands of the running turn (side panel).
 
     def compose(self) -> ComposeResult:
         with Horizontal(id='chat-body'):
@@ -90,7 +92,17 @@ class ChatScreen(Screen):
         maximum = getattr(self.app, 'context_max', None)
         if maximum:
             self.statusbar.set_context(maximum=maximum)
+        self.set_interval(SERVICES_TICK_SECONDS, self._tick_services)
         self.query_one('#prompt', PromptInput).focus()
+
+    def _tick_services(self) -> None:
+        if self.services.running:
+            self._refresh_side()
+
+    def _refresh_side(self) -> None:
+        refresh_side = getattr(self.app, 'refresh_side', None)
+        if refresh_side is not None:
+            refresh_side()
 
     def show_mode_line(self) -> None:
         show_mode(self, 'chat-input')
@@ -111,6 +123,9 @@ class ChatScreen(Screen):
             transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
         transcript.end_turn()
         self.statusbar.set_busy(False)
+        if self.services.running:  # A turn's commands stop with it.
+            self.services.clear()
+            self._refresh_side()
         if status in ('cancelled', 'interrupted'):
             transcript.status('Interrupted.', 'warning')
         elif status == 'incomplete':
@@ -167,6 +182,7 @@ class ChatScreen(Screen):
             if not running:
                 self._started.pop(key, None)
             duration = time.monotonic() - started if started else None
+            self.services.observe(name, summary, detail)  # The app refreshes the side panel next.
             failed = data.get('ok') is False or bool(data.get('error'))
             status = data.get('status') or ('error' if failed else 'ok')
             if is_plan_tool(name) and tool_ok(status):

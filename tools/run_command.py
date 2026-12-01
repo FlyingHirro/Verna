@@ -39,8 +39,8 @@ SCHEMA = {
             "Shell text runs in Windows PowerShell 5.1 by default: `&&` is not a separator there (use `;`, "
             "or shell='bash' for Git Bash). Prefer argv for programs. Use cwd for the working directory. "
             "A command still running after 2 minutes keeps running in the background and returns its session_id "
-            "(files stay editable); use process_session to poll or terminate it. Set yield_time_ms to return "
-            "sooner (dev servers, watchers). Check running, exit_code and timed_out. "
+            "(files stay editable); use process_session to poll or terminate it. For dev servers and watchers "
+            "set ready (or yield_time_ms) to return sooner. Check running, exit_code and timed_out. "
             "pip_install installs packages into the project's own .venv."
         ),
         "parameters": {
@@ -65,6 +65,8 @@ SCHEMA = {
                 "timeout": {"type":"number", "minimum":1, "maximum":1800,
                             "description":"Hard limit in seconds (default 1800); the command is killed after it."},
                 "yield_time_ms": {"type":"integer", "minimum":0, "maximum":10000},
+                "ready": {"type":"string",
+                          "description":"Return once ready: 'port:5173' (accepts TCP) or 'log:<regex>' (output matches)."},
                 "max_output_chars": {"type":"integer", "minimum":256, "maximum":64000, "default":32000},
                 "expected_exit_codes": {"type":"array", "items":{"type":"integer"}, "minItems":1, "maxItems":32,
                                         "description":"Exit codes to treat as success; default [0]. For grep no-match use [0,1]."},

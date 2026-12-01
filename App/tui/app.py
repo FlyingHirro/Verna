@@ -395,6 +395,7 @@ class VernaApp(App):
             'engine': commands.owner_label(session.connection),
             'skills': list(self.active_skills) or ['none'],
             'plan': side.plan_lines(steps),
+            'services': self.chat.services.lines() if self.chat is not None else [],
             'changes': [f"{self.changes_count} file{'s' if self.changes_count != 1 else ''}"]
             if self.changes_count is not None else '—',
             'folder': [folder, f'verna {VERSION}'],
