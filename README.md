@@ -262,10 +262,20 @@ turn in the same conversation.
 - **Chat screen**: user blocks; streamed Markdown answers; a `Thinking…` line that
   collapses to "Thought for Ns"; compact tool lines with bordered output, diffs
   and errors; `update_plan` as a checklist; queued/waiting status. The footer
-  shows `esc interrupt`, `ctx used/max (%)`, tok/s and `ctrl+p commands`.
+  shows `esc interrupt`, `ctx used/max (%)`, the last round's cached share,
+  tok/s and `ctrl+p commands`.
 - **Side panel**: shown automatically at 120 columns or wider, toggled with
-  Ctrl+B. It shows the title, context, model and backend, effort, permission,
+  Ctrl+B. It shows the title, context, a **Cost** section (this turn's rounds,
+  prefill vs decode seconds, and the latest cache-miss reason such as
+  `re-read 48k: tool list changed`), model and backend, effort, permission,
   engine owner, active skills, plan, files changed and version.
+- **Cost cockpit** (`App/cache_ledger.py`): after every model round the core
+  reports prompt, cached and generated tokens, prefill/decode time, and why
+  the prompt prefix was re-read if it was ("system prompt changed", "tool list
+  changed", "thinking setting changed", "history trimmed", "earlier message
+  rewritten", "server dropped its cache"). `/cost` prints the round table.
+- **Home screen**: also shows the latest night-shift report once (see
+  [Night shift](#night-shift)).
 - **Modes** (Tab cycles them):
   - **Chat**: a normal turn.
   - **Auto**: an autonomous task.
@@ -305,6 +315,8 @@ turn in the same conversation.
 | `/auto <task>` | Autonomous task with live progress |
 | `/deep` | Deep research for the next message |
 | `/status`, `/context`, `/history` | Engine/host/backend/model/queue/folder/project; context usage; reprint the conversation |
+| `/cost` | Per-round tokens, cache reuse, prefill/decode time and cache-miss reasons for this conversation |
+| `/keep [note]` | Save the last finished task as a night-shift replay case (git repo with a test command) |
 | `/backend [llamacpp\|strata]` | Switch the inference backend (picks a Strata preset) |
 | `/changes`, `/undo` | Files changed in this conversation with diffs; restore them |
 | `/theme [dark\|light\|contrast]`, `/copy`, `/export`, `/files`, `/side`, `/keys`, `/restart` | TUI helpers; `/restart` relaunches Verna so its own code changes take effect |
@@ -528,6 +540,12 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
      lease, so files stay readable and editable. Commands that declare
      `resources` keep exactly those leases. `pip_install` installs into the
      project's own `.venv`, never into the interpreter Verna runs on.
+   - Services (`tools/services.py`): `run_command` with `ready="port:5173"` or
+     `ready="log:<regex>"` returns as soon as a dev server or watcher is ready.
+     While this turn's background commands run, each later tool result carries a
+     compact `services` field only when something new happened: new
+     error/warning lines (at most 8 per command) and exit codes. The model never
+     has to spend a round polling; the TUI side panel lists running services.
 6. **Permissions.** `tools/registry.py` (`requer_confirmacao`) marks risky calls,
    and `tools/permissions.py` applies the level (table below). Approvals go to
    the client that owns the task. A declined call is final, and the same call
@@ -939,6 +957,25 @@ Both use the configured local model and write reports to the git-ignored
 `output/`. A report should record the suite and revision, model, settings,
 repeats, traces and whether it was real or simulated. Do not compare runs from
 different suites or prompts as if they were controlled experiments.
+
+### Night shift
+
+Replays your own finished tasks against the current harness while the GPU is idle
+(`App/night_shift.py`), so prompt and harness changes are judged on real work:
+
+- `/keep [note]` in the TUI saves the conversation's last finished task as a case
+  in `DATA_DIR\replays\cases\`: the request, the git repo and commit, the files
+  it changed (from the evidence ledger), their final hashes and the project's
+  test command (pytest, unittest or `npm test`). It refuses outside a git repo or
+  without a test command, and marks the case uncertain when the start commit
+  cannot be recovered.
+- `verna --replay [--limit N] [--case ID]` runs each case in a temporary git
+  worktree at its commit, sends the request through a fresh core (actions allowed
+  only inside the worktree), runs the test command and writes a report to
+  `DATA_DIR\replays\reports\` (pass/fail, seconds, model rounds, output tokens,
+  tool failures, Verna revision). `verna --replay --help` prints the `schtasks`
+  command to schedule it nightly; Verna schedules nothing itself.
+- The TUI home screen shows the newest report once, compared with the previous one.
 
 ### Documentation map
 
