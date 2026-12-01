@@ -85,6 +85,16 @@ HomeScreen {
     text-align: center;
 }
 
+/* The newest night-shift replay report, shown once (App.night_shift). */
+#night-shift {
+    width: 100%;
+    max-width: 78;
+    height: 1;
+    margin-top: 1;
+    text-align: center;
+    display: none;
+}
+
 #footer {
     dock: bottom;
     height: 1;

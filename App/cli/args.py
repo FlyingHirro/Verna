@@ -19,6 +19,9 @@ class Options:
     autonomous: bool = False
     install_path: bool = False
     version: bool = False
+    replay: bool = False
+    limit: Optional[int] = None
+    case: Optional[str] = None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,9 +42,39 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--install-path", dest="install_path", action="store_true",
                    help="add the verna bin folder to the user PATH")
     p.add_argument("--version", action="store_true")
+    p.add_argument("--replay", action="store_true",
+                   help="replay the tasks kept with /keep against the current harness (see verna --replay --help)")
+    return p
+
+
+REPLAY_DESCRIPTION = """Night shift: replay the tasks you kept with /keep against the current harness.
+
+Each case runs in a temporary git worktree of its project at the commit it started from, then
+the project's tests grade the result. The report (pass rate, seconds, model rounds, output
+tokens) goes to DATA_DIR/replays/reports and the next home screen shows its summary."""
+
+
+def replay_epilog() -> str:
+    from App.night_shift import TASK_NAME, schtasks_command
+    return ("Scheduling is up to you. To run it every night at 03:00, run this once in a terminal:\n"
+            f"  {schtasks_command()}\n"
+            "The PC must be on (and you signed in) at that time. To stop it:\n"
+            f'  schtasks /Delete /TN "{TASK_NAME}"')
+
+
+def build_replay_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="verna --replay", description=REPLAY_DESCRIPTION, epilog=replay_epilog(),
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--replay", action="store_true", help="run the night shift")
+    p.add_argument("--limit", type=int, default=None, metavar="N", help="replay only the N most recently kept cases")
+    p.add_argument("--case", default=None, metavar="ID", help="replay only this case")
     return p
 
 
 def parse(argv: list) -> Options:
-    ns = build_parser().parse_args(list(argv))  # exits with code 2 on usage errors
+    argv = list(argv)
+    if "--replay" in argv:  # Its own options (and help, with the schtasks line).
+        ns = build_replay_parser().parse_args(argv)
+        return Options(replay=True, limit=ns.limit, case=ns.case)
+    ns = build_parser().parse_args(argv)  # exits with code 2 on usage errors
     return Options(**vars(ns))

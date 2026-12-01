@@ -52,6 +52,7 @@ class AutofillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(names, sorted(set(commands.COMMANDS) | set(commands.PASSTHROUGH) | set(TUI_COMMANDS)))
         self.assertTrue(all(what.strip() for _name, _args, what in entries), entries)
         self.assertEqual(dict((name, args) for name, args, _what in entries)['rename'], '<title>')
+        self.assertEqual(dict((name, args) for name, args, _what in entries)['keep'], '[note]')  # Night shift.
 
     async def test_slash_lists_the_commands_and_filters_as_you_type(self):
         app = self.app()

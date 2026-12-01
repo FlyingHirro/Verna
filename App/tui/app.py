@@ -111,6 +111,7 @@ TUI_COMMAND_HELP = (  # The full-screen app's own slash commands: (name, argumen
     ('changes', '', 'files changed in this conversation, with diffs'),
     ('undo', '', 'restore files Verna changed'),
     ('restart', '', 'relaunch Verna so its own code changes take effect'),
+    ('keep', '[note]', 'keep the last finished task as a night-shift replay case'),
 )
 TUI_COMMANDS = tuple(name for name, _args, _what in TUI_COMMAND_HELP)
 TUI_HELP = 'Full-screen app\n' + '\n'.join(
@@ -139,6 +140,21 @@ def save_settings(**values) -> None:
         path.write_text(json.dumps(data, indent=2), encoding='utf-8')
     except OSError:
         pass
+
+
+def replays_root() -> Path:
+    """DATA_DIR/replays, beside the settings file (the night shift's cases and reports)."""
+    return settings_path().parent / 'replays'
+
+
+def night_shift_text() -> str:
+    """The home screen's morning line: the newest replay report's summary when it has not been
+    shown yet ('' otherwise); showing it marks it as seen."""
+    from App import night_shift
+    line, name = night_shift.morning_line(replays_root(), load_settings().get('night_shift_seen'))
+    if name:
+        save_settings(night_shift_seen=name)
+    return line
 
 
 def theme_name(text: str):
@@ -191,7 +207,7 @@ NO_PRESETS = 'No Strata presets are saved yet. Create one in Strata, or pick one
 
 
 MUTATING = frozenset({'new', 'clear', 'resume', 'sessions', 'model', 'effort', 'permissions', 'rename',
-                      'auto', 'undo', 'backend', 'restart'})  # Wait for the running turn (read-only commands run at once).
+                      'auto', 'undo', 'backend', 'restart', 'keep'})  # Wait for the running turn (read-only commands run at once).
 
 
 class QueuedAction:
@@ -274,6 +290,7 @@ class VernaApp(App):
         self._hook(session)
         self.turns_finished = 0
         self.context_max = None
+        self._morning = None      # The night-shift line for home screens (None: not read yet).
         self.set_reactive(VernaApp.mode, 'auto' if getattr(options, 'autonomous', False) else 'chat')
         for theme in THEMES.values():
             self.register_theme(theme)
@@ -283,6 +300,15 @@ class VernaApp(App):
     def _hook(self, session) -> None:
         session.on_expired = self._on_expired  # Called from the Session's reader thread.
         session.on_lost = self._on_lost
+
+    def morning_line(self) -> str:
+        """The night-shift summary for this run's home screens (read once, from a worker thread)."""
+        if self._morning is None:
+            try:
+                self._morning = night_shift_text()
+            except Exception:  # A broken report must never break the home screen.
+                self._morning = ''
+        return self._morning
 
     def get_theme_variable_defaults(self) -> dict:
         return dict(PALETTE)
@@ -551,6 +577,18 @@ class VernaApp(App):
             self.action_backend(arg, from_queue=True)
         elif name == 'restart':
             self.action_restart()
+        elif name == 'keep':
+            self.work(lambda: self._keep(arg))
+
+    def _keep(self, note: str) -> None:
+        """Worker: save the conversation's last finished task as a night-shift case."""
+        from App import night_shift
+        try:
+            text = night_shift.keep_command(commands.current_conversation(self.session), self.session.folder,
+                                            note, root=replays_root())
+        except Exception as exc:  # A failing command must not end the app.
+            text = f'Not kept: {type(exc).__name__}: {exc}'
+        self._from_worker(self._command_done, 'keep', '/keep', commands.CommandResult(text))
 
     # Command workers (threads): host calls happen here, never on the UI thread.
 

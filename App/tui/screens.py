@@ -108,6 +108,7 @@ class HomeScreen(Screen):
                 yield Static(id='mode-line')
             yield Static(id='hints')
             yield Static(id='tip')
+            yield Static(id='night-shift')
         with Horizontal(id='footer'):
             yield Static(id='footer-left')
             yield Static(id='footer-right')
@@ -120,6 +121,8 @@ class HomeScreen(Screen):
         self.set_interval(TIP_SECONDS, self.next_tip)
         self.query_one('#prompt', PromptInput).focus()
         self.run_worker(self._load_branch, thread=True, group='home-branch', exit_on_error=False)
+        if hasattr(self.app, 'morning_line'):
+            self.run_worker(self._load_night_shift, thread=True, group='home-night-shift', exit_on_error=False)
 
     # --- drawing -----------------------------------------------------------
 
@@ -185,3 +188,19 @@ class HomeScreen(Screen):
     def _set_branch(self, branch: str) -> None:
         self._branch = branch
         self.show_footer()
+
+    def _load_night_shift(self) -> None:
+        """Worker thread: the night shift's morning line (reads the newest replay report)."""
+        line = self.app.morning_line()
+        if line:
+            self.app.call_from_thread(self._show_night_shift, line)
+
+    def _show_night_shift(self, line: str) -> None:
+        colours = self.colours()
+        label, _sep, rest = line.partition(':')
+        text = Text(no_wrap=True, overflow='ellipsis')
+        text.append(label + ':', style=f"bold {colours['verna-text']}")
+        text.append(rest, style=colours['verna-muted'])
+        widget = self.query_one('#night-shift', Static)
+        widget.update(text)
+        widget.display = True
