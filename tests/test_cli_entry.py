@@ -866,12 +866,24 @@ class MainTests(unittest.TestCase):
         def fake_tui(session, options, **kw):
             return App.tui.RESTART_EXIT_CODE
 
+        class FakeChild:
+            waits = 0
+
+            def wait(self):
+                FakeChild.waits += 1
+                if FakeChild.waits == 1:
+                    raise KeyboardInterrupt  # Ctrl+C while waiting does not leave the terminal early.
+                return 3
+
         def fake_popen(command, *a, **kw):
             launched.append(command)
+            return FakeChild()
 
         with patch.object(App.tui, "run_tui", fake_tui), patch.object(subprocess, "Popen", fake_popen):
             code, out, err = self.call_main(["fix the failing tests"], lambda folder: FakeConnection(FakeClient()))
-        self.assertEqual((code, out), (0, ""))
+        # The old process waits for the new one and leaves with its code, so the shell
+        # does not get its prompt back while the new TUI still owns the console.
+        self.assertEqual((code, out, FakeChild.waits), (3, "", 2))
         self.assertIn("Restarting", err)
         self.assertEqual(launched[0][0], sys.executable)
         self.assertEqual(launched[0][1], str(Path(verna_cli.__file__).resolve()))

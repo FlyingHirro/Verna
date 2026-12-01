@@ -117,16 +117,22 @@ def _install_path():
 def _restart(lines) -> int:
     """Relaunch this process: the TUI's ``/restart`` leaves with ``App.tui.RESTART_EXIT_CODE`` once
     the Session and connection are closed, so the fresh process reads Verna's code from disk again.
-    The new process keeps this terminal; we return only when the launch fails."""
+    The new process keeps this terminal, and we wait for it and return its exit code: leaving
+    first would give the shell its prompt back while the new TUI still reads the same console,
+    so the shell would take keys and mouse reports as typed text."""
     from App.tui import RESTART_EXIT_CODE
     _notice('Restarting Verna…')
     try:
         import subprocess
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *lines])
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *lines])
     except OSError as exc:
         _error(f'could not restart ({exc}). Close this terminal and run verna again.')
         return RESTART_EXIT_CODE
-    return 0
+    while True:
+        try:
+            return proc.wait()
+        except KeyboardInterrupt:  # Ctrl+C reaches the whole console; the new process handles it.
+            continue
 
 
 def _replay(options, engine_log=None) -> int:
