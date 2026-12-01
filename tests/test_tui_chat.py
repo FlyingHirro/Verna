@@ -191,8 +191,8 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await self.transcript(app).mount(live)
             self.assertIn('Thinking…', live.plain)
 
-    async def test_tool_lines_and_failure_mark(self):
-        from App.tui.widgets import ToolBlock, ToolLine
+    async def test_tools_form_a_tree_then_fold(self):
+        from App.tui.work import ToolGroup
         ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}
         failed = {'result_version': 1, 'ok': False, 'status': 'error', 'data': {'stdout': '3 failed'},
                   'error': {'code': 'error', 'message': 'exit code 1: 3 failed'}}
@@ -208,21 +208,47 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await self.send(app, pilot, 'run tests')
             transcript = self.transcript(app)
-            lines = list(transcript.query(ToolLine))
-            self.assertEqual(len(lines), 2)
-            self.assertTrue(lines[0].plain.startswith('✓ Read file src/app.py'), lines[0].plain)
-            self.assertTrue(lines[1].plain.startswith('✗ Run command'), lines[1].plain)
-            self.assertIn('exit code 1: 3 failed', lines[1].plain)
-            block = transcript.query_one(ToolBlock)
-            self.assertIn('$ pytest -q', block.plain)
-            self.assertIn('3 failed', block.plain)
+            group = transcript.query_one(ToolGroup)
+            self.assertTrue(group.folded)
+            self.assertEqual(group.summary_plain, '2 steps · read 1 · ran 1 · 1 failed')
+            self.assertFalse(group.lines[0].display)
+            group.toggle()
+            await pilot.pause()
+            self.assertFalse(group.folded)
+            self.assertTrue(group.lines[0].display)
+            first, second = (line.plain for line in group.lines)
+            self.assertTrue(first.startswith('├ read src/app.py'), first)
+            self.assertTrue(second.startswith('└ run ✗ '), second)
+            self.assertIn('pytest', second)
+            self.assertIn('exit code 1: 3 failed', second)
             line = transcript.tool_start('grep', '"needle"')
             await pilot.pause()
-            self.assertEqual(line.plain, '→ Grep "needle"')
+            self.assertEqual(line.plain, '└ search "needle"')
+            self.assertEqual(len(list(transcript.query(ToolGroup))), 2)
 
-    async def test_diff_result_renders_bordered_block(self):
+    async def test_text_between_tools_starts_new_group(self):
+        from App.tui.work import ToolGroup
+        ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}
+        session = ScriptSession([
+            tool('read_file', {'path': 'a.py'}),
+            tool('read_file', ok_result, done=True, status='ok'),
+            delta('Now the other one.'),
+            tool('read_file', {'path': 'b.py'}),
+            tool('read_file', ok_result, done=True, status='ok'),
+        ])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            groups = list(self.transcript(app).query(ToolGroup))
+            self.assertEqual(len(groups), 2)
+            self.assertTrue(all(g.folded for g in groups))
+            self.assertEqual([g.summary_plain for g in groups], ['1 step · read 1', '1 step · read 1'])
+
+    async def test_diff_preview_shows_three_lines(self):
         from App.tui.widgets import ToolBlock
-        diff = '--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+new\n'
+        from App.tui.work import ToolGroup
+        diff = '--- a/x.py\n+++ b/x.py\n@@ -1,3 +1,3 @@\n-a\n-b\n-c\n+A\n+B\n+C\n'
         result = {'result_version': 1, 'ok': True, 'status': 'ok', 'error': None,
                   'data': {'path': 'x.py', 'diff': diff}}
         session = ScriptSession([tool('edit_file', {'path': 'x.py'}),
@@ -231,9 +257,32 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             await self.send(app, pilot, 'edit')
-            block = self.transcript(app).query_one(ToolBlock)
-            self.assertIn('+new', block.plain)
-            self.assertIn('-old', block.plain)
+            group = self.transcript(app).query_one(ToolGroup)
+            group.toggle()
+            await pilot.pause()
+            self.assertIn('+3 −3', group.lines[0].plain)
+            block = group.query_one(ToolBlock)
+            lines = block.plain.splitlines()
+            self.assertEqual(lines[:3], ['-a', '-b', '-c'])
+            self.assertEqual(lines[3], '… 3 more lines   ctrl+o')
+            block.toggle()
+            await pilot.pause()
+            self.assertIn('+C', block.plain)
+
+    async def test_ctrl_o_toggles_the_newest_group_after_the_turn(self):
+        from App.tui.work import ToolGroup
+        ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}
+        session = ScriptSession([tool('read_file', {'path': 'a.py'}),
+                                 tool('read_file', ok_result, done=True, status='ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            group = self.transcript(app).query_one(ToolGroup)
+            self.assertTrue(group.folded)
+            await pilot.press('ctrl+o')
+            await pilot.pause()
+            self.assertFalse(group.folded)
 
     async def test_plan_renders_checklist(self):
         from App.tui.widgets import PlanChecklist, ToolLine

@@ -252,4 +252,4 @@ class ChatScreen(Screen):
         self.transcript.toggle_thinking()
 
     def action_expand_tool(self) -> None:
-        self.transcript.expand_last_tool()
+        self.transcript.toggle_newest()

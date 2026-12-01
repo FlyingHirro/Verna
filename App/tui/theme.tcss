@@ -179,7 +179,19 @@ ThinkingLine {
 }
 
 ToolLine {
-    padding: 0 0 0 1;
+    padding: 0;
+}
+
+.tool-group {
+    margin: 0 0 1 0;
+}
+
+/* Inside a tool group a diff preview or expanded output sits under its step, unboxed. */
+.tool-group > ToolBlock, .tool-group > ToolBlock.-error {
+    margin: 0 0 0 4;
+    padding: 0;
+    border: none;
+    background: transparent;
 }
 
 ToolBlock {

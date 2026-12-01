@@ -560,7 +560,11 @@ class ThinkingLine(Block):
 
 
 class ToolLine(Block):
-    """``→ Read file src/app.py`` while running; ``✓ … 0.4s`` or ``✗ … — reason`` after."""
+    """One step of a tool group: ``├ read   src/app.py   0.4s`` (verb column, target, time on the
+    right). Running: a spinner and the elapsed time. Failed: ``✗`` and the reason on a second line.
+    ``last`` (set by the group) draws ``└`` instead of ``├``."""
+
+    VERB_WIDTH = 7
 
     def __init__(self, name: str, summary: str = '', args=None, **kwargs):
         super().__init__(**kwargs)
@@ -572,6 +576,11 @@ class ToolLine(Block):
         self.duration = None
         self.detail = None
         self.block = None
+        self.pending_block = None   # (kind, title, body) mounted on the first expand.
+        self.counts = None          # (added, removed) of an edit's diff.
+        self.last = True
+        self.group = None
+        self.started = time.monotonic()
 
     def finish(self, status, duration=None, detail=None) -> None:
         ok = tool_ok(status)
@@ -583,29 +592,79 @@ class ToolLine(Block):
             self.reason = reason or str(status)
         self.refresh(layout=True)
 
-    def content(self, colours):
-        mark, colour = {'running': ('→', colours['secondary']), 'ok': ('✓', colours['success']),
-                        'error': ('✗', colours['error'])}[self.state]
-        line = Text(no_wrap=True, overflow='ellipsis')
-        line.append(mark + ' ', style=f'bold {colour}')
-        line.append(tool_title(self.tool), style=f"bold {colours['foreground']}")
-        if self.summary:
-            line.append(' ' + self.summary, style=colours['verna-muted'])
+    @property
+    def verb(self) -> str:
+        from App.tui.work import tool_verb
+        return tool_verb(self.tool)
+
+    def _branch(self) -> str:
+        from App.tui.glyphs import g
+        return g('last') if self.last else g('branch')
+
+    def _target(self) -> str:
+        target = self.summary
+        if self.counts is not None:
+            target += f' +{self.counts[0]} −{self.counts[1]}'
+        return target
+
+    def _time(self) -> str:
+        from App.tui.glyphs import g
+        if self.state == 'running':
+            spinner = g('spinner')
+            elapsed = time.monotonic() - self.started
+            return f'{spinner[int(elapsed / 0.25) % len(spinner)]} {int(elapsed)}s'
+        return f'{self.duration:.1f}s' if isinstance(self.duration, (int, float)) else ''
+
+    @property
+    def plain(self) -> str:
+        from App.tui.glyphs import g
+        head = f'{self._branch()} {self.verb}'
         if self.state == 'error':
-            line.append(' — ' + self.reason, style=colours['error'])
-        if isinstance(self.duration, (int, float)):
-            line.append(f' {self.duration:.1f}s', style=colours['verna-muted'])
-        return line
+            head += ' ' + g('fail')
+        text = head + (' ' + self._target() if self._target() else '')
+        if self.state == 'ok' and isinstance(self.duration, (int, float)):
+            text += f' {self.duration:.1f}s'
+        if self.state == 'error' and self.reason:
+            text += '\n' + self.reason
+        return text
+
+    def content(self, colours):
+        from App.tui.glyphs import g
+        left = Text(no_wrap=True, overflow='ellipsis')
+        left.append(self._branch() + ' ', style=colours['verna-faint'])
+        failed = self.state == 'error'
+        verb = (self.verb + (' ' + g('fail') if failed else '')).ljust(self.VERB_WIDTH)
+        left.append(verb + ' ', style=colours['error'] if failed else colours['verna-muted'])
+        left.append(self.summary, style=colours['foreground'])
+        if self.counts is not None:
+            left.append(f'  +{self.counts[0]}', style=colours['diff-add'])
+            left.append(f' −{self.counts[1]}', style=colours['diff-del'])
+        right = Text(self._time(), style=colours['primary'] if self.state == 'running' else colours['verna-faint'],
+                     no_wrap=True)
+        grid = Table.grid(expand=True)
+        grid.add_column(ratio=1, no_wrap=True)
+        grid.add_column(justify='right', no_wrap=True)
+        grid.add_row(left, right)
+        if failed and self.reason:
+            rail = '  ' if self.last else g('pipe') + ' '
+            reason = Text(no_wrap=True, overflow='ellipsis')
+            reason.append(rail + '  ', style=colours['verna-faint'])
+            reason.append(self.reason, style=colours['error'])
+            return Group(grid, reason)
+        return grid
 
 
 class ToolBlock(Block):
-    """A bordered block: a command and its output, or a diff. Long bodies collapse; click or
-    Ctrl+O expands them."""
+    """A command's output or a diff. ``preview`` lines show while collapsed (in a tool group a
+    diff shows its first 3 changed lines; a ``!command`` shows 12); click or Ctrl+O expands."""
 
-    def __init__(self, kind: str, title: str, body: str, ok: bool = True, **kwargs):
+    def __init__(self, kind: str, title: str, body: str, ok: bool = True, *, preview: int = BLOCK_LINES,
+                 show_title: bool = True, **kwargs):
         super().__init__(classes='-ok' if ok else '-error', **kwargs)
         self.kind = kind
         self.title = title
+        self.preview = preview
+        self.show_title = show_title
         self.lines = str(body or '').replace('\r\n', '\n').split('\n')[:BLOCK_MAX_LINES]
         while self.lines and not self.lines[-1].strip():
             self.lines.pop()
@@ -625,20 +684,34 @@ class ToolBlock(Block):
             return f"bold {colours['foreground']}"
         if line.startswith('@@'):
             return colours['secondary']
+        from App.tui.work import mix
         if line.startswith('+'):
-            return colours['success']
+            return f"{colours['diff-add']} on {mix(colours['diff-add'], colours['background'], 0.08)}"
         if line.startswith('-'):
-            return colours['error']
+            return f"{colours['diff-del']} on {mix(colours['diff-del'], colours['background'], 0.08)}"
         return colours['verna-muted']
 
+    def _collapsed(self) -> tuple:
+        """(lines shown, how many more) while collapsed. A diff previews its changed lines."""
+        if self.kind == 'diff' and not self.show_title:
+            changes = [l for l in self.lines if l.startswith(('+', '-')) and not l.startswith(('+++', '---'))]
+            return changes[:self.preview], max(0, len(changes) - self.preview)
+        shown = self.lines[:self.preview]
+        return shown, len(self.lines) - len(shown)
+
     def content(self, colours):
-        parts = [Text(self.title, style=f"bold {colours['foreground']}", no_wrap=True, overflow='ellipsis')]
-        shown = self.lines if self.expanded else self.lines[:BLOCK_LINES]
+        parts = []
+        if self.show_title:
+            parts.append(Text(self.title, style=f"bold {colours['foreground']}", no_wrap=True, overflow='ellipsis'))
+        if self.expanded:
+            shown, hidden = self.lines, 0
+        else:
+            shown, hidden = self._collapsed()
         for line in shown:
             parts.append(Text(line, style=self._line_style(line, colours), no_wrap=True, overflow='ellipsis'))
-        hidden = len(self.lines) - len(shown)
         if hidden > 0:
-            parts.append(Text(f'… {hidden} more lines (ctrl+o)', style=f"italic {colours['verna-muted']}"))
+            more = f'… {hidden} more lines   ctrl+o' if not self.show_title else f'… {hidden} more lines (ctrl+o)'
+            parts.append(Text(more, style=f"italic {colours['verna-faint']}"))
         return Group(*parts)
 
 
@@ -733,6 +806,8 @@ class Transcript(VerticalScroll):
         self.last_tool = None
         self.narrow = False
         self._turn = None              # The newest Turn.
+        self._group = None             # The tool group new steps join (None after text or thinking).
+        self._turn_groups = []         # Groups of the running turn, folded when it ends.
 
     def on_mount(self) -> None:
         self.anchor()  # Follow new content until the user scrolls up.
@@ -793,6 +868,7 @@ class Transcript(VerticalScroll):
             return
         self.thinking_done()
         if self._answer is None:
+            self._group = None
             self._answer = self._add(AnswerBlock())
         self._answer.feed(text)
         if not self._flush_due:
@@ -815,6 +891,7 @@ class Transcript(VerticalScroll):
             return
         if self._thinking is None:
             self._close_answer()
+            self._group = None
             self._thinking = self._add(ThinkingLine())
         self._thinking.add(text)
 
@@ -832,10 +909,24 @@ class Transcript(VerticalScroll):
 
     # --- tools / plan / status ---------------------------------------------------
 
+    def _tool_group(self):
+        """The group a new step joins: the open one if it is still the newest block, else a new one."""
+        from App.tui.work import ToolGroup
+        body = self.verna_body()
+        group = self._group
+        children = list(body.children)
+        if group is None or not children or children[-1] is not group:
+            group = ToolGroup()
+            body.mount(group)
+            group.start()
+            self._group = group
+            self._turn_groups.append(group)
+        return group
+
     def tool_start(self, name: str, summary: str = '', args=None, *, key=None) -> ToolLine:
         self.thinking_done()
         self._close_answer()
-        line = self._add(ToolLine(name, summary, args))
+        line = self._tool_group().add_line(ToolLine(name, summary, args))
         self._running_tools.setdefault(name if key is None else key, []).append(line)
         self.last_tool = line
         return line
@@ -850,14 +941,18 @@ class Transcript(VerticalScroll):
         if not running:
             self._running_tools.pop(key, None)
         if line is None:
-            line = self._add(ToolLine(name, summary))
-        line.finish(status, duration, detail)
+            line = self._tool_group().add_line(ToolLine(name, summary))
         block = tool_block(line.args, detail)
         if block is not None:
             kind, title, body = block
-            if body.strip() or kind == 'output':
-                line.block = ToolBlock(kind, title, body or '(no output)', ok=tool_ok(status))
+            if kind == 'diff':
+                from App.tui.work import diff_counts
+                line.counts = diff_counts(body)
+                line.block = ToolBlock(kind, title, body, ok=tool_ok(status), preview=3, show_title=False)
                 self._mount_after(line.block, line)
+            elif body.strip() or kind == 'output':
+                line.pending_block = (kind, title, body or '(no output)')
+        line.finish(status, duration, detail)
         self.last_tool = line
         return line
 
@@ -866,11 +961,27 @@ class Transcript(VerticalScroll):
         if line is None:
             return False
         if line.block is None:
-            if not line.detail or line.detail == line.summary:
+            if line.pending_block is not None:
+                kind, title, body = line.pending_block
+            elif line.detail and line.detail != line.summary:
+                kind, title, body = 'output', tool_title(line.tool), str(line.detail)
+            else:
                 return False
-            line.block = ToolBlock('output', tool_title(line.tool), str(line.detail), ok=line.state != 'error')
+            line.block = ToolBlock(kind, title, body, ok=line.state != 'error', preview=0, show_title=False)
             self._mount_after(line.block, line)
         line.block.toggle()
+        return True
+
+    def toggle_newest(self) -> bool:
+        """Ctrl+O: while a group is live, expand its newest step's output; else open / close the
+        newest group."""
+        from App.tui.work import ToolGroup
+        if self._group is not None:
+            return self.expand_last_tool()
+        groups = list(self.query(ToolGroup))
+        if not groups:
+            return self.expand_last_tool()
+        groups[-1].toggle()
         return True
 
     def plan(self, steps) -> PlanChecklist:
@@ -912,6 +1023,11 @@ class Transcript(VerticalScroll):
         self.thinking_done()
         self._close_answer()
         self._running_tools.clear()
+        for group in self._turn_groups:
+            if not group.ended:
+                group.fold()
+        self._turn_groups = []
+        self._group = None
 
 
 class StatusBar(Widget):
