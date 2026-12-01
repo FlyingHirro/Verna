@@ -32,10 +32,10 @@ from App.core_response_parsing import ResponseParsingMixin
 TOOLS_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
 
 PERSONALIDADE = (
-    "Skills are tested procedures for specific workflows; their catalog is already in "
-    "your context, so there is no need to list it. When a skill's \"Use when\" clearly "
-    "matches the request, read that skill before you start and follow it instead of "
-    "improvising. Otherwise just do the work.\n\n"
+    "Skills are tested procedures for specific workflows. When a runtime note says a "
+    "skill may fit the request and it clearly does, read that skill before you start "
+    "and follow it instead of improvising; skills(action=\"list\") shows the others. "
+    "Otherwise just do the work.\n\n"
 
     "You are Verna, Hiro's personal AI assistant.\n\n"
 
@@ -392,6 +392,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_started_explicitly = False
         self._autonomous_mode = False
         self._requested_note = None
+        self._route_note = None
         self._turn_data_snapshot = None
 
     # -- helpers -------------------------------------------------------
@@ -496,25 +497,37 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
     def active_skills(self):
         return [{'name': name, 'description': item['description']} for name, item in self._active_skills.items()]
 
-    def _refresh_skill_catalog(self, catalog):
-        """Keep one catalog near the system prompt; rewrite it only when the skill files change."""
-        text = ('[Available local skills; descriptions only. Call skills(action="read", name=...) to activate a '
-                'relevant workflow. An active workflow stays active across messages until you call '
-                'skills(action="release", name=...) or the user turns it off. Skills grant no additional permissions.] '
-                + json.dumps(catalog, ensure_ascii=False))
-        current = [m for m in self.historico if m.get('_skill_catalog')]
-        # Leave an unchanged catalog exactly where it is; moving it reorders the merged system prompt.
-        if len(current) == 1 and current[0]['content'] == text:
-            return
-        self.historico[:] = [m for m in self.historico if not m.get('_skill_catalog')]
-        if catalog['skills'] or catalog['errors']:
-            self.historico.insert(1, {'role': 'system', '_skill_catalog': True, 'content': text})
+    # No skill catalog rides in the prompt: as a system message it was folded into
+    # the system prompt, so editing any skill file made llama.cpp re-read the whole
+    # conversation. tools/skill_router picks at most two skills per message instead,
+    # and _skill_route_note turns them into one user-role hint before the request.
+    def _skill_route_note(self, texto, catalog):
+        """A user-role hint naming the skills that may fit this message, or None."""
+        from tools import skill_router
+        try:
+            routed = skill_router.route(texto, catalog, exclude=set(self._active_skills))
+        except Exception as exc:  # a hint must never block the message
+            print(f'[skills] Routing failed: {type(exc).__name__}: {exc}')
+            return None
+        described = {item['name']: item['description'] for item in catalog['skills']}
+        picks = [(name, described.get(name, '')) for name, _ in routed]
+        if not picks:
+            return None
+        if len(picks) == 1:
+            name, description = picks[0]
+            text = (f'[Runtime: a skill may fit this request: {name} — "{description}" '
+                    f'(call skills(action="read", name="{name}") to use it)]')
+        else:
+            listed = '; '.join(f'{name} — "{description}"' for name, description in picks)
+            text = (f'[Runtime: skills that may fit this request: {listed} '
+                    '(call skills(action="read", name=...) to use one)]')
+        return {'role': 'user', '_skill_route': True, 'content': text}
 
     def _prepare_skills(self, texto):
-        """Refresh discovery and edited workflows, then apply skill commands and mentions."""
+        """Refresh edited workflows, apply skill commands and mentions, then route the message."""
         from tools import skills
+        self._route_note = None
         catalog = skills.catalog()
-        self._refresh_skill_catalog(catalog)
         for name, item in list(self._active_skills.items()):
             try:
                 fresh = skills.read(name)
@@ -572,6 +585,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     self._activate_skill(auto[0]['name'])
                 except (OSError, UnicodeError, ValueError) as exc:
                     print(f"[skills] Auto-activation of {auto[0]['name']} failed: {exc}")
+            # A message that activated nothing may still get a hint; _preparar_toolkit
+            # appends it last, right before the request.
+            if not (auto and auto[0]['name'] in self._active_skills):
+                self._route_note = self._skill_route_note(texto, catalog)
         return None
 
     def _finalizar_comando(self, texto, resposta, anexos=None):
@@ -728,6 +745,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     })
             except Exception:
                 pass  # Chat search availability must not prevent chatting.
+        # The skill hint describes the request that follows, so it goes last. Like the
+        # tool-selection note, earlier hints stay where they are (append-only prompt).
+        if self._route_note is not None:
+            self.historico.append(self._route_note)
 
         if self._execution:
             self._execution.info['retrieval_ms'] = round((time.perf_counter() - started) * 1000, 2)
@@ -1152,7 +1173,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         return resposta
 
     # Blocks rebuilt every turn from current state; storing them would resurrect stale copies.
-    _REBUILT_FLAGS = ('_workspace_context', '_execution_context', '_skill_catalog', '_project_rules',
+    _REBUILT_FLAGS = ('_workspace_context', '_execution_context', '_project_rules',
                       '_task_checkpoint', '_plan_context', '_skill_context')
     _MAX_SAVED_TOOL_CHARS = 8000
     _MAX_SAVED_CHARS = 3_000_000

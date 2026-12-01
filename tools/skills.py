@@ -81,15 +81,31 @@ def _normalize(text):
     return ''.join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 
+CODE = re.compile(r'```[\s\S]*?```|`[^`\n]*`')
+
+
+def message_text(text):
+    """A message as `when:` phrases see it: lowercase, no accents, no code; '' for commands."""
+    if not isinstance(text, str) or text.lstrip().startswith('/'):
+        return ''
+    return _normalize(CODE.sub(' ', text))
+
+
+def when_matches(plain, phrases):
+    """The `when:` phrases found as whole words in a message_text() result."""
+    return [phrase for phrase in phrases
+            if phrase and re.search(r'(?<!\w)' + re.escape(phrase) + r'(?!\w)', plain)]
+
+
 def suggest(text, exclude=()):
     """Skills whose `when:` phrases appear in a message, best match first.
 
     This is how Verna picks a workflow itself instead of relying on a small model
     to notice the catalog. Commands and code are not matched.
     """
-    if not isinstance(text, str) or text.lstrip().startswith('/'):
+    plain = message_text(text)
+    if not plain:
         return []
-    plain = _normalize(re.sub(r'```[\s\S]*?```|`[^`\n]*`', ' ', text))
     found = []
     for item in catalog()['skills']:
         if item['name'] in exclude:
@@ -98,8 +114,7 @@ def suggest(text, exclude=()):
             skill = read(item['name'])
         except (OSError, UnicodeError, ValueError):
             continue
-        matched = [phrase for phrase in skill['when']
-                   if re.search(r'(?<!\w)' + re.escape(phrase) + r'(?!\w)', plain)]
+        matched = when_matches(plain, skill['when'])
         if matched:
             found.append({'name': skill['name'], 'description': skill['description'],
                           'matched': matched, 'auto': skill['auto']})
