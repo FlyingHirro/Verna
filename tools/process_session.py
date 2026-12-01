@@ -5,6 +5,8 @@ import copy
 import collections
 import contextvars
 import os
+import re
+import socket
 import subprocess
 import threading
 import time
@@ -18,6 +20,9 @@ from tools.tool_result import dumps
 MAX_SESSIONS = 8
 MAX_RETAINED_CHARS = 1_000_000  # per stream; older output is explicitly reported
 RETENTION_SECONDS = 300  # how long a finished, read session's output stays replayable
+READY_POLL_SECONDS = .1
+READY_LOG_OVERLAP = 4096  # rescanned characters, so a line split across reads still matches
+READY_ERROR = "ready must be 'port:<1-65535>' or 'log:<regex>'"
 _lock = threading.RLock()
 _sessions = {}
 
@@ -65,6 +70,10 @@ class _Output:
             self.start += discard
             if discard < len(first):
                 self.parts.appendleft(first[discard:])
+
+    def text_from(self, offset):
+        """Retained text from ``offset`` to the end, without moving the read cursor."""
+        return ''.join(self.parts)[max(offset, self.start) - self.start:]
 
     def read(self, offset, limit):
         wanted = self.cursor if offset is None else offset
@@ -283,6 +292,70 @@ def terminate_sessions(control=None):
 close_sessions = terminate_sessions
 
 
+def parse_ready(value):
+    """``'port:5173'`` -> ('port', 5173); ``'log:<regex>'`` -> ('log', compiled). None when absent."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > 500:
+        raise ValueError(READY_ERROR)
+    kind, _, rest = value.partition(':')
+    if kind == 'port' and re.fullmatch(r'[1-9][0-9]{0,4}', rest, re.ASCII) and int(rest) <= 65535:
+        return 'port', int(rest)
+    if kind == 'log' and rest:
+        try:
+            return 'log', re.compile(rest, re.MULTILINE)
+        except re.error as exc:
+            raise ValueError(f'ready log regex is invalid: {exc}') from None
+    raise ValueError(READY_ERROR)
+
+
+def port_open(port):
+    """Something accepts TCP connections on this machine's loopback port (IPv4, then IPv6).
+
+    A loopback handshake completes in well under a millisecond; the short timeout only
+    bounds Windows, which retries a refused connect for about a second.
+    """
+    for host in ('127.0.0.1', '::1'):
+        try:
+            with socket.create_connection((host, port), timeout=.1):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+class _ReadyProbe:
+    def __init__(self, session, spec):
+        self.session, (self.kind, self.target) = session, spec
+        self.scanned = [0, 0]
+
+    def __call__(self):
+        if self.kind == 'port':
+            return port_open(self.target)
+        texts = []
+        with self.session.lock:
+            for index, output in enumerate((self.session.stdout, self.session.stderr)):
+                texts.append(output.text_from(max(0, self.scanned[index] - READY_LOG_OVERLAP)))
+                self.scanned[index] = output.end
+        # Search outside the lock: a slow pattern must never stall the output readers.
+        return any(self.target.search(text) for text in texts)
+
+
+def _await_ready(session, spec, seconds):
+    """Wait until ``spec`` holds, the command ends, or ``seconds`` pass; True when ready."""
+    ready = _ReadyProbe(session, spec)
+    end = time.monotonic() + seconds
+    while True:
+        if ready():
+            return True
+        if session.finished.is_set():
+            return ready()  # A log line written just before exit still counts.
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        session.wait(min(READY_POLL_SECONDS, left))
+
+
 def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command', foreground=None):
     """Start a command and wait for it: until it ends, ``yield_time_ms``, or ``foreground`` seconds.
 
@@ -290,6 +363,9 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
     report says ``running`` and ``backgrounded``); ``timeout`` stays its hard limit. A session
     in the background holds no file lease, so the model can keep reading and editing files
     while a dev server or watcher runs.
+
+    With ``args['ready']`` (``port:N`` or ``log:<regex>``) the wait also ends as soon as the
+    command is ready; the report then says ``ready`` (and ``ready_reason`` when it is not).
     """
     execution.check()
     if type(args.get('tty', False)) is not bool:
@@ -306,13 +382,17 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
     if yield_ms is not None:
         number(args, 'yield_time_ms', 0, 0, 10000, integer=True)
     number(args, 'max_output_chars', 32000, 256, 64000, integer=True)
+    ready_spec = parse_ready(args.get('ready'))
+    port_taken = ready_spec is not None and ready_spec[0] == 'port' and port_open(ready_spec[1])
     with _lock:
         _prune()
         if sum(not s.finished.is_set() for s in _sessions.values()) >= MAX_SESSIONS:
             raise ValueError('Too many active command sessions; finish or terminate one first.')
-        # Finished sessions are bounded too; retain the most recently accessed.
+        # Finished sessions are bounded too; retain the most recently accessed. An ended
+        # turn's sessions are never read again, polled or not (a service stopped with its turn).
         if len(_sessions) >= MAX_SESSIONS * 2:
-            completed = sorted((s for s in _sessions.values() if s.finished.is_set() and s.terminal_reported),
+            completed = sorted((s for s in _sessions.values() if s.finished.is_set() and (
+                s.terminal_reported or s.control is not None and s.control.closed.is_set())),
                                key=lambda s: s.last_access)
             if completed:
                 completed[0].worker.join(timeout=.2)
@@ -336,15 +416,34 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
     else:
         wait = timeout + 10
     try:
-        session.wait(wait)
+        if ready_spec is None:
+            session.wait(wait)
+        else:
+            ready = _await_ready(session, ready_spec, wait)
         report = session.report(args)
     except BaseException:
         session.stop.set()
         session.finished.wait(3)
         raise
+    label = args.get('ready')
+    if ready_spec is not None:
+        report['ready'] = ready
+        if not ready:
+            report['ready_reason'] = (
+                f"{label} not ready after {round(wait, 1)} s; the command keeps running in the background."
+                if report['running'] else
+                f"The command exited (exit code {report['exit_code']}) before {label} was ready.")
+        if port_taken:
+            report['ready_warning'] = (f'Port {ready_spec[1]} already accepted connections before this command '
+                                       'started, so readiness may refer to another process.')
     if report['running']:
         _to_background(session)
-        if yield_ms is None:
+        if ready_spec is not None and ready:
+            report['backgrounded'] = True
+            report['note'] = (f'Ready ({label}); it keeps running in the background (hard limit {round(timeout)} s). '
+                              'Files stay editable. New errors and its exit appear under "services" in later tool '
+                              'results, so there is no need to poll it. Terminate it with process_session.')
+        elif yield_ms is None or ready_spec is not None:
             report['backgrounded'] = True
             report['note'] = (f'Still running after {round(wait)} s; it keeps running in the background '
                               f'(hard limit {round(timeout)} s). Files stay editable. Poll or terminate it with '

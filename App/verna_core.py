@@ -1516,6 +1516,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 outcomes.append(tool_result.normalize(result))
                 if id(batch[position - index][1]) not in repeated:
                     self._remember_call_outcome(nome, batch[position - index][1], outcomes[-1])
+                from tools import services  # New errors/exits of this turn's background commands.
+                result = services.attach(result)
                 message = {'role': 'tool', 'tool_name': nome, 'content': result}
                 if identities[position]:
                     message['tool_call_id'] = identities[position]
