@@ -13,7 +13,9 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from App.cli.render import parse_args, tool_ok, tool_summary
-from App.tui.screens import show_mode
+from App.tui.bars import HintLine, Ribbon
+from App.tui.cost import cached_share
+from App.tui.screens import show_sigil
 from App.tui.side import Services, SidePanel
 
 INCOMPLETE_TEXT = {
@@ -22,7 +24,7 @@ INCOMPLETE_TEXT = {
     'plan_pending': 'Finished with plan steps still pending.',
     '': 'Finished, but Verna marked the task incomplete.',
 }
-from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, CommandHints, PromptInput, StatusBar, Transcript,
+from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, CommandHints, PromptInput, Transcript,
                              is_plan_tool, tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
@@ -47,26 +49,35 @@ class ChatScreen(Screen):
         self._answered = False   # Answer text arrived during this turn.
         self._queued_shown = False
         self.services = Services()  # Background commands of the running turn (side panel).
+        self.busy = False
+        self.interrupting = False
+        self.task_status = None    # 'queued' (behind another request) / 'waiting' / None.
 
     def compose(self) -> ComposeResult:
+        yield Ribbon(id='ribbon')
         with Horizontal(id='chat-body'):
             with Vertical(id='chat-main'):
                 yield Transcript(id='transcript')
                 yield CommandHints(id='command-hints')
-                with Vertical(id='chat-input'):
-                    yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
-                                      highlight_cursor_line=False, soft_wrap=True)
-                    yield Static(id='mode-line')
+                with Vertical(id='dock'):
+                    with Horizontal(id='prompt-row'):
+                        yield Static(id='sigil')
+                        yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
+                                          highlight_cursor_line=False, soft_wrap=True)
             yield SidePanel(id='side')
-        yield StatusBar(id='statusbar')
+        yield HintLine('chat', id='hints')
 
     @property
     def transcript(self) -> Transcript:
         return self.query_one('#transcript', Transcript)
 
     @property
-    def statusbar(self) -> StatusBar:
-        return self.query_one('#statusbar', StatusBar)
+    def ribbon(self) -> Ribbon:
+        return self.query_one('#ribbon', Ribbon)
+
+    @property
+    def hints(self) -> HintLine:
+        return self.query_one('#hints', HintLine)
 
     @property
     def side(self) -> SidePanel:
@@ -86,6 +97,7 @@ class ChatScreen(Screen):
         narrow = self.app.size.width < NARROW_WIDTH
         self.set_class(narrow, '-narrow')
         self.transcript.set_narrow(narrow)
+        self.ribbon.set_narrow(narrow)
 
     def on_mount(self) -> None:
         for name in ('mode', 'model_name', 'backend_name'):
@@ -94,12 +106,12 @@ class ChatScreen(Screen):
         self.show_mode_line()
         self.update_side()
         self.apply_width()
-        refresh_side = getattr(self.app, 'refresh_side', None)
+        refresh_side = getattr(self.app, 'refresh_info', None)
         if refresh_side is not None:
             refresh_side()
         maximum = getattr(self.app, 'context_max', None)
         if maximum:
-            self.statusbar.set_context(maximum=maximum)
+            self.ribbon.set_context(maximum=maximum)
         self.set_interval(SERVICES_TICK_SECONDS, self._tick_services)
         self.query_one('#prompt', PromptInput).focus()
 
@@ -108,12 +120,39 @@ class ChatScreen(Screen):
             self._refresh_side()
 
     def _refresh_side(self) -> None:
-        refresh_side = getattr(self.app, 'refresh_side', None)
+        refresh_side = getattr(self.app, 'refresh_info', None)
         if refresh_side is not None:
             refresh_side()
 
     def show_mode_line(self) -> None:
-        show_mode(self, 'chat-input')
+        show_sigil(self)
+        self.ribbon.set_model(getattr(self.app, 'model_name', ''), getattr(self.app, 'backend_name', ''))
+        self.show_hints()
+
+    def hint_state(self) -> str:
+        if self.interrupting:
+            return 'interrupting'
+        if not self.busy:
+            return 'idle'
+        if self.task_status == 'queued':
+            return 'behind'
+        prompt = next(iter(self.query('#prompt')), None)
+        if prompt is not None and prompt.text.strip():
+            return 'queued'
+        return 'working'
+
+    def show_hints(self) -> None:
+        self.hints.show(getattr(self.app, 'mode', 'chat'), self.hint_state())
+
+    def on_text_area_changed(self, event) -> None:
+        if self.busy:
+            self.show_hints()
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.interrupting = False
+        self.task_status = None
+        self.show_hints()
 
     # --- turn lifecycle ---------------------------------------------------------
 
@@ -123,7 +162,8 @@ class ChatScreen(Screen):
         self._answered = False
         self._queued_shown = False
         self.transcript.add_user(text)
-        self.statusbar.set_busy(True)
+        self.ribbon.set_generating(False)
+        self.set_busy(True)
 
     def turn_finished(self, result) -> None:
         transcript = self.transcript
@@ -131,7 +171,8 @@ class ChatScreen(Screen):
         if not self._answered and result.text and status in ('completed', 'incomplete'):
             transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
         transcript.end_turn()
-        self.statusbar.set_busy(False)
+        self.ribbon.set_generating(False)
+        self.set_busy(False)
         if self.services.running:  # A turn's commands stop with it.
             self.services.clear()
             self._refresh_side()
@@ -168,14 +209,16 @@ class ChatScreen(Screen):
                 if sub == 'delta':
                     text = str(data.get('text') or '')
                     self._answered = self._answered or bool(text)
+                    if text and not self.ribbon.generating:
+                        self.ribbon.set_generating(True)
                     transcript.answer_delta(text)
                 elif sub == 'reset':
                     self._answered = False  # A final result with no new deltas still shows.
                     transcript.answer_reset()
                 elif sub == 'context':
-                    self.statusbar.set_context(data.get('used'), data.get('maximum'), data.get('rate'))
+                    self.ribbon.set_context(data.get('used'), data.get('maximum'), data.get('rate'))
                 elif sub == 'round':
-                    self.statusbar.set_round(data)
+                    self.ribbon.set_cached(cached_share(data))
                 # Other sub-kinds (from a newer engine) are ignored.
             elif kind == 'thought':
                 transcript.thinking(str(data.get('text') or ''))
@@ -229,11 +272,12 @@ class ChatScreen(Screen):
                 self._queued_shown = True
                 self.transcript.status(QUEUED_TEXT)
                 self.app.notify(QUEUED_TEXT, timeout=4)
-            self.statusbar.set_task_status('queued')
+            self.task_status = 'queued'
         elif status == 'waiting':
-            self.statusbar.set_task_status('waiting')
+            self.task_status = 'waiting'
         elif status is not None:
-            self.statusbar.set_task_status(None)
+            self.task_status = None
+        self.show_hints()
 
     # --- actions -------------------------------------------------------------
 
@@ -244,7 +288,8 @@ class ChatScreen(Screen):
         runner = self.app.runner
         if not runner.busy:
             return
-        self.statusbar.set_interrupting()
+        self.interrupting = True
+        self.show_hints()
         start = getattr(self.app, 'in_thread', None)
         if start is not None:
             start(runner.cancel, 'cancel')  # A daemon thread: quitting never waits for it.

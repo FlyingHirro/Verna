@@ -10,10 +10,11 @@ from textual.widgets import Static
 
 from App.cli import commands
 from App.tui import logo
+from App.tui.bars import HintLine
+from App.tui.glyphs import g
 from App.tui.widgets import PALETTE, CommandHints, PromptInput, palette
 
 PLACEHOLDER = 'Ask anything… "Fix the failing tests"'
-HINTS = (('tab', ' modes'), ('   ', ''), ('ctrl+p', ' commands'))
 TIP_SECONDS = 15
 TIPS = (
     'Type @ to attach a file',
@@ -29,7 +30,6 @@ TIPS = (
     'Press F1 to see every key binding',
 )
 MODE_LABELS = {'chat': 'Chat', 'auto': 'Auto', 'plan': 'Plan'}
-MODE_CLASSES = ('-chat', '-auto', '-plan')  # On the input panel: its bar takes the mode's colour.
 
 def git_branch(folder: str) -> str:
     """The checked-out branch of ``folder`` (short commit when detached), or '' outside a repo."""
@@ -47,26 +47,24 @@ def git_branch(folder: str) -> str:
         return ''
 
 
-def mode_line(app, colours: dict) -> Text:
-    """'<Mode> · <model> · <backend>' (the line under the input on every screen)."""
-    mode = app.mode
+def show_sigil(screen) -> None:
+    """Draw ``screen``'s mode sigil (› chat, » auto, ◇ plan) in the mode's colour."""
+    colours = palette(screen.app)
+    mode = screen.app.mode
+    colour = colours.get('mode-' + mode, colours['primary'])
+    sigil = Text(no_wrap=True)
+    sigil.append(g(mode), style=f'bold {colour}')
+    screen.query_one('#sigil', Static).update(sigil)
+
+
+def top_line(width: int, left: Text, right: Text) -> Text:
+    """``left`` and ``right`` on one line ``width`` columns wide (right-aligned)."""
+    gap = max(1, width - len(left.plain) - len(right.plain))
     line = Text(no_wrap=True, overflow='ellipsis')
-    colour = colours.get('mode-' + mode, colours['verna-text'])
-    line.append(MODE_LABELS.get(mode, mode.title()), style=f'bold {colour}')
-    line.append(' · ', style=colours['verna-muted'])
-    line.append(app.model_name or '…', style=colours['verna-text'])
-    if app.backend_name:
-        line.append(' · ', style=colours['verna-muted'])
-        line.append(app.backend_name, style=colours['verna-muted'])
+    line.append_text(left)
+    line.append(' ' * gap)
+    line.append_text(right)
     return line
-
-
-def show_mode(screen, panel_id: str) -> None:
-    """Draw ``screen``'s mode line and give its input panel the mode's class (the bar colour)."""
-    screen.query_one('#mode-line', Static).update(mode_line(screen.app, palette(screen.app)))
-    panel = screen.query_one('#' + panel_id)
-    panel.remove_class(*MODE_CLASSES)
-    panel.add_class('-' + screen.app.mode)
 
 
 def _version() -> str:
@@ -99,14 +97,17 @@ class HomeScreen(Screen):
         self._branch = ''
 
     def compose(self) -> ComposeResult:
+        yield Static(id='home-top')
         with Vertical(id='home'):
             yield Logo(id='logo')
             yield CommandHints(id='command-hints')
-            with Vertical(id='input-panel'):
-                yield PromptInput((self.app.options.prompt if self._prompt is None else self._prompt) or '', id='prompt', placeholder=PLACEHOLDER,
-                               compact=True, highlight_cursor_line=False, soft_wrap=True)
-                yield Static(id='mode-line')
-            yield Static(id='hints')
+            with Vertical(id='dock'):
+                with Horizontal(id='prompt-row'):
+                    yield Static(id='sigil')
+                    yield PromptInput((self.app.options.prompt if self._prompt is None else self._prompt) or '',
+                                      id='prompt', placeholder=PLACEHOLDER, compact=True,
+                                      highlight_cursor_line=False, soft_wrap=True)
+            yield HintLine('home', id='hints')
             yield Static(id='tip')
             yield Static(id='night-shift')
         with Horizontal(id='footer'):
@@ -135,16 +136,22 @@ class HomeScreen(Screen):
         colours = self.colours()
         self.query_one(Logo).show(self.app.size.width, self.app.size.height, colours)
         self.show_mode_line()
-        hints = Text(no_wrap=True)
-        for key, label in HINTS:
-            hints.append(key, style=colours['verna-text'])
-            hints.append(label, style=colours['verna-muted'])
-        self.query_one('#hints', Static).update(hints)
         self.show_tip()
         self.show_footer()
 
     def show_mode_line(self) -> None:
-        show_mode(self, 'input-panel')
+        show_sigil(self)
+        self.query_one('#hints', HintLine).show(self.app.mode, 'idle')
+        self.show_top()
+
+    def show_top(self) -> None:
+        colours = palette(self.app)
+        left = Text(no_wrap=True)
+        left.append(g('mark') + ' ', style=colours['primary'])
+        left.append('verna', style=f"bold {colours['foreground']}")
+        label = ' · '.join(p for p in (self.app.model_name, self.app.backend_name) if p)
+        right = Text(label, style=colours['verna-muted'], no_wrap=True)
+        self.query_one('#home-top', Static).update(top_line(max(20, self.app.size.width - 4), left, right))
 
     def show_tip(self) -> None:
         colours = self.colours()
@@ -176,6 +183,7 @@ class HomeScreen(Screen):
 
     def on_resize(self, event) -> None:
         self.query_one(Logo).show(self.app.size.width, self.app.size.height, self.colours())
+        self.show_top()
 
     # --- background --------------------------------------------------------
 

@@ -65,6 +65,9 @@ def temp_settings(test) -> Path:
     patcher = patch('App.tui.app.settings_path', return_value=path)
     patcher.start()
     test.addCleanup(patcher.stop)
+    from App.tui import glyphs  # run_tui may pick ASCII for the test console: never leak it.
+    glyphs.use_ascii(False)
+    test.addCleanup(glyphs.use_ascii, False)
     return path
 
 
@@ -101,27 +104,26 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             await self.settle(app, pilot)
             screen = app.screen
             self.assertGreaterEqual(len(text_of(screen.query_one('#logo')).splitlines()), 5)
-            self.assertIn('ctrl+p commands', text_of(screen.query_one('#hints')))
-            self.assertEqual(text_of(screen.query_one('#hints')), 'tab modes   ctrl+p commands')
+            self.assertEqual(screen.query_one('#hints').plain, 'chat  tab to switch   @ file   ! shell   / command')
             self.assertIn('engine: desktop', text_of(screen.query_one('#footer-right')))
             self.assertTrue(text_of(screen.query_one('#footer-right')).startswith('verna '))
-            self.assertTrue(text_of(screen.query_one('#mode-line')).startswith('Chat · '))
+            self.assertIn('qwen3-8b · llama.cpp', text_of(screen.query_one('#home-top')))
             prompt = screen.query_one('#prompt')
             self.assertIn('Ask anything', str(prompt.placeholder))
             self.assertIs(app.focused, prompt)
             self.assertIn('Tip', text_of(screen.query_one('#tip')))
             self.assertEqual((app.mode, app.deep_next), ('chat', False))
 
-    async def test_mode_line_shows_model_and_backend(self):
+    async def test_home_top_shows_model_and_backend(self):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
             await self.settle(app, pilot)
-            self.assertEqual(text_of(app.screen.query_one('#mode-line')), 'Chat · qwen3-8b · llama.cpp')
+            self.assertTrue(text_of(app.screen.query_one('#home-top')).endswith('qwen3-8b · llama.cpp'))
         strata = FakeSession(state={'model': 'Fast preset', 'backend': 'strata'})
         app = self.app(strata)
         async with app.run_test(size=(120, 40)) as pilot:
             await self.settle(app, pilot)
-            self.assertEqual(text_of(app.screen.query_one('#mode-line')), 'Chat · Fast preset · Strata')
+            self.assertTrue(text_of(app.screen.query_one('#home-top')).endswith('Fast preset · Strata'))
 
     async def test_tab_cycles_modes(self):
         app = self.app()
@@ -131,35 +133,32 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(3):
                 await pilot.press('tab')
                 await pilot.pause()
-                seen.append((app.mode, text_of(app.screen.query_one('#mode-line')).split(' · ')[0]))
-            self.assertEqual(seen, [('auto', 'Auto'), ('plan', 'Plan'), ('chat', 'Chat')])
+                seen.append((app.mode, app.screen.query_one('#hints').plain.split()[0]))
+            self.assertEqual(seen, [('auto', 'auto'), ('plan', 'plan'), ('chat', 'chat')])
             self.assertIs(app.focused, app.screen.query_one('#prompt'))
         app = self.app(autonomous=True)
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             self.assertEqual(app.mode, 'auto')
 
-    async def test_home_input_bar_follows_the_mode(self):
-        from textual.color import Color
+    async def test_home_sigil_follows_the_mode(self):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
             await self.settle(app, pilot)
-            panel = app.screen.query_one('#input-panel')
-            variables = app.theme_variables
+            sigil = app.screen.query_one('#sigil')
             seen = []
             for _ in range(4):
                 mode = app.mode
-                self.assertEqual([c for c in ('-chat', '-auto', '-plan') if panel.has_class(c)], ['-' + mode])
-                self.assertEqual(panel.styles.border_left[1], Color.parse(variables['mode-' + mode]))
-                line = app.screen.query_one('#mode-line').content
-                self.assertIn(variables['mode-' + mode].lower(), str(line.spans[0].style).lower())
+                variables = app.theme_variables
+                self.assertEqual(text_of(sigil), {'chat': '›', 'auto': '»', 'plan': '◇'}[mode])
+                self.assertIn(variables['mode-' + mode].lower(), str(sigil.content.spans[0].style).lower())
                 seen.append(mode)
                 await pilot.press('tab')
                 await pilot.pause()
             self.assertEqual(seen, ['chat', 'auto', 'plan', 'chat'])
-            app.theme = 'verna-light'  # A theme change keeps the bar in the mode's colour.
+            app.theme = 'verna-light'  # A theme change keeps the sigil in the mode's colour.
             await pilot.pause()
-            self.assertEqual(panel.styles.border_left[1], Color.parse(app.theme_variables['mode-' + app.mode]))
+            self.assertIn(app.theme_variables['mode-' + app.mode].lower(), str(sigil.content.spans[0].style).lower())
 
     async def test_running_app_uses_grafite_accent(self):
         app = self.app()

@@ -129,7 +129,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.screen.query_one('#prompt').text, '')
             self.assertIs(app.focused, app.screen.query_one('#prompt'))
             self.assertFalse(app.runner.busy)
-            for selector in ('#mode-line', '#statusbar'):
+            for selector in ('#ribbon', '#hints', '#sigil'):
                 app.screen.query_one(selector)
 
     async def test_messages_sit_in_turns_with_gutter(self):
@@ -299,17 +299,42 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(checklist.plain.splitlines(), ['[x] Read', '[>] Fix', '[ ] Test'])
             self.assertEqual(len(self.transcript(app).query(ToolLine)), 0)
 
-    async def test_context_event_updates_statusbar(self):
+    async def test_context_event_updates_ribbon(self):
         session = ScriptSession([ev('text', kind='context', used=9000, maximum=76800, rate=31)])
         app = self.app(session)
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause()
             await self.send(app, pilot, 'hi')
-            bar = app.screen.query_one('#statusbar')
-            self.assertIn('ctx 9000/76800 (12%)', bar.plain)
-            self.assertIn('31 tok/s', bar.plain)
-            self.assertIn('ctrl+p commands', bar.plain)
-            self.assertNotIn('esc interrupt', bar.plain)
+            ribbon = app.screen.query_one('#ribbon')
+            self.assertIn('12%', ribbon.plain)
+            self.assertIn('qwen3-8b · llama.cpp', ribbon.plain)
+            self.assertTrue(ribbon.plain.startswith('New conversation'))
+            hints = app.screen.query_one('#hints').plain
+            self.assertIn('/ finder', hints)
+            self.assertNotIn('esc stop', hints)
+
+    async def test_ribbon_narrow_drops_model(self):
+        session = ScriptSession([ev('text', kind='context', used=9000, maximum=76800, rate=31)])
+        app = self.app(session)
+        async with app.run_test(size=(80, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hi')
+            ribbon = app.screen.query_one('#ribbon').plain
+            self.assertIn('12%', ribbon)
+            self.assertNotIn('qwen3-8b', ribbon)
+
+    async def test_ribbon_shows_rate_while_generating(self):
+        session = ScriptSession([ev('text', kind='context', used=9000, maximum=76800, rate=31), delta('x')],
+                                block=True)
+        app = self.app(session)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'go')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: '31 tok/s' in app.screen.query_one('#ribbon').plain)
+            session.release.set()
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            self.assertNotIn('tok/s', app.screen.query_one('#ribbon').plain)
 
     async def test_queued_task_event_shows_status(self):
         from App.tui.widgets import StatusNote
@@ -332,7 +357,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press(*'go')
             await pilot.press('enter')
             await self.wait_for(pilot, lambda: session.calls and app.runner.busy)
-            self.assertIn('esc interrupt', app.screen.query_one('#statusbar').plain)
+            self.assertIn('esc stop', app.screen.query_one('#hints').plain)
             await pilot.press('escape')
             await self.wait_for(pilot, lambda: session.cancels >= 1)
             await pilot.pause(0.05)
@@ -357,7 +382,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press('tab')
             await pilot.pause()
             self.assertEqual(app.mode, 'plan')
-            self.assertTrue(text_of(app.screen.query_one('#mode-line')).startswith('Plan · '))
+            self.assertTrue(app.screen.query_one('#hints').plain.startswith('plan'))
             await self.send(app, pilot, 'b')
             await pilot.press('tab')
             self.assertEqual(app.mode, 'chat')
@@ -534,7 +559,7 @@ class TurnBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([u.text for u in transcript.query(UserMessage)], ['one', 'two', 'three'])
             self.assertEqual([a.text for a in transcript.query(AnswerBlock)], ['ok', 'ok', 'ok'])
             self.assertFalse(app.runner.busy)
-            self.assertNotIn('esc interrupt', app.screen.query_one('#statusbar').plain)
+            self.assertNotIn('esc stop', app.screen.query_one('#hints').plain)
 
     async def test_result_text_shows_after_reset_without_deltas(self):
         from App.tui.widgets import AnswerBlock

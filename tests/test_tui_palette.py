@@ -226,7 +226,7 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: ('set_backend', 'strata', 'Gemma Fast') in session.client.calls)
             await self.wait_for(pilot, lambda: 'Backend switched to Strata.' in toasts)
             await self.wait_for(pilot, lambda: app.backend_name == 'Strata')
-            self.assertIn('Strata', str(app.screen.query_one('#mode-line').content))
+            self.assertIn('Strata', str(app.screen.query_one('#home-top').content))
             self.assertEqual(session.calls, [])  # Nothing went to the model.
             # The palette's Backend entry opens the same picker; llama.cpp needs no preset.
             session.client.backend_data = {'backend': 'strata', 'strata': {'preset': 'Gemma Fast', 'installed': True}}
@@ -783,8 +783,7 @@ class FinalReviewTests(PaletteTests):
             idle.append(ev('model', path=r'C:\models\gemma-12b.gguf'))  # Broadcast between turns.
             await self.wait_for(pilot, lambda: 'Model switched to gemma-12b.' in toasts)
             self.assertEqual(app.model_name, 'gemma-12b')
-            mode_line = app.chat.query_one('#mode-line').render()
-            self.assertIn('gemma-12b', getattr(mode_line, 'plain', str(mode_line)))
+            self.assertIn('gemma-12b', app.chat.query_one('#ribbon').plain)
         self.assertTrue(taken_while_busy)
         self.assertNotIn(True, taken_while_busy)  # Never during a turn: those events are run_turn's.
 
@@ -806,7 +805,7 @@ class FinalReviewTests(PaletteTests):
             idle.append(ev('model', path='Gemma Fast', unloaded=False, backend='strata', switched=True))
             await self.wait_for(pilot, lambda: 'Backend switched to Strata.' in toasts)
             await self.wait_for(pilot, lambda: app.model_name == 'Gemma Fast' and app.backend_name == 'Strata')
-            self.assertIn('Gemma Fast · Strata', str(app.screen.query_one('#mode-line').content))
+            self.assertIn('Gemma Fast · Strata', str(app.screen.query_one('#home-top').content))
             self.assertEqual(toasts.count('Backend switched to Strata.'), 1)
 
     async def test_failed_reconnect_says_queued_items_wait(self):

@@ -328,7 +328,7 @@ class VernaApp(App):
         self.refresh_changes()
         self.in_thread(self._load_branch, 'branch')
         self.set_interval(IDLE_POLL_SECONDS, self.apply_idle_events)
-        self.theme_changed_signal.subscribe(self, lambda _theme: self.refresh_side())
+        self.theme_changed_signal.subscribe(self, lambda _theme: self.refresh_info())
         if (self.options.prompt or '').strip():  # `verna "fix the tests"`: send it once, now.
             # A worker task, not a callback: submit awaits the screen switch.
             self.run_worker(self.submit(self.options.prompt), group='initial-prompt', exit_on_error=False)
@@ -390,14 +390,14 @@ class VernaApp(App):
         if isinstance(state.get('context'), int) and state['context'] > 0:
             self.context_max = state['context']
             self.cmd_state.setdefault('ctx_max', self.context_max)
-            if self.chat is not None and self.chat.is_mounted and self.chat.statusbar.maximum is None:
-                self.chat.statusbar.set_context(maximum=self.context_max)
+            if self.chat is not None and self.chat.is_mounted and self.chat.ribbon.maximum is None:
+                self.chat.ribbon.set_context(maximum=self.context_max)
         if 'skills' in extra:
             self.active_skills = extra['skills']
             self.cmd_state['skills'] = extra['skills']
         if 'title' in extra:
             self.conversation_title = extra['title']
-        self.refresh_side()
+        self.refresh_info()
 
     def _load_branch(self) -> None:
         branch = git_branch(str(self.session.folder))
@@ -406,7 +406,7 @@ class VernaApp(App):
 
     def _set_branch(self, branch: str) -> None:
         self.branch = branch
-        self.refresh_side()
+        self.refresh_info()
 
     # --- side panel ------------------------------------------------------------
 
@@ -435,11 +435,12 @@ class VernaApp(App):
             'folder': [folder, f'verna {VERSION}'],
         }
 
-    def refresh_side(self) -> None:
+    def refresh_info(self) -> None:
         chat = self.chat
         if chat is None or not chat.is_mounted:
             return
         try:
+            chat.ribbon.set_title(self.conversation_title)
             chat.side.show(self.side_info())
         except Exception:  # The panel must never break the chat.
             pass
@@ -453,7 +454,7 @@ class VernaApp(App):
         self.side_pref = not self.side_visible()
         if self.chat is not None and self.chat.is_mounted:
             self.chat.update_side()
-            self.refresh_side()
+            self.refresh_info()
 
     # --- input: messages, slash commands, !shell ----------------------------------
 
@@ -717,7 +718,7 @@ class VernaApp(App):
                 self.cost_rounds.clear()
             self.refresh_state()
             self.refresh_changes()
-        self.refresh_side()
+        self.refresh_info()
         if result.exit:
             self.action_quit_app()
         elif result.send is not None:
@@ -908,13 +909,13 @@ class VernaApp(App):
             for key, name in (('ctx_used', 'used'), ('ctx_max', 'maximum'), ('rate', 'rate')):
                 if data.get(name) is not None:
                     self.cmd_state[key] = data[name]
-            self.refresh_side()
+            self.refresh_info()
         elif kind == 'text' and data.get('kind') == 'round':
             index = 1 + sum(1 for r in self.cost_rounds if r['turn'] == self.cost_turn)
             self.cost_rounds.append(cost.from_event(data, self.cost_turn, index))
-            self.refresh_side()
+            self.refresh_info()
         elif kind in ('progress', 'tool', 'model'):
-            self.refresh_side()
+            self.refresh_info()
 
     def apply_idle_events(self) -> None:
         """Between turns (after each one, and on a timer), pick up what the host sent meanwhile:
@@ -948,7 +949,7 @@ class VernaApp(App):
             changed = True
         if changed:
             self.refresh_state()  # Backend and context size may have changed too.
-            self.refresh_side()
+            self.refresh_info()
 
     # --- approvals and menus ---------------------------------------------------
 
@@ -1253,7 +1254,7 @@ class VernaApp(App):
         self.notify(f'Backend switched to {dict(BACKENDS)[backend]}.', timeout=4)
         self.backend_name = dict(BACKENDS)[backend]
         self.refresh_state()  # The model and context follow the backend.
-        self.refresh_side()
+        self.refresh_info()
 
     # --- changes and undo ----------------------------------------------------------
 
@@ -1277,7 +1278,7 @@ class VernaApp(App):
         if generation is not None and generation != self._changes_gen:
             return  # A newer count was requested (or fresher data arrived).
         self.changes_count = count
-        self.refresh_side()
+        self.refresh_info()
 
     def action_changes(self) -> None:
         self.in_thread(lambda: self._load_changes(False), 'changes')

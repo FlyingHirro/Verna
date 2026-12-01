@@ -228,17 +228,16 @@ class CockpitTuiTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause()
             await self.send(app, pilot, 'hi')
-            bar = app.screen.query_one('#statusbar').plain
-            self.assertIn('ctx 9000/76800 (12%)', bar)
+            bar = app.screen.query_one('#ribbon').plain
+            self.assertIn('12%', bar)
             self.assertIn('98% cached', bar)  # 8722 of 8900, the last round.
-            self.assertIn('31 tok/s', bar)
 
     async def test_status_bar_without_cache_counts_shows_no_share(self):
         app = self.app(ScriptSession([round_event(900, None, 10, None, None, 1.0), delta('ok')]))
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause()
             await self.send(app, pilot, 'hi')
-            self.assertNotIn('cached', app.screen.query_one('#statusbar').plain)
+            self.assertNotIn('cached', app.screen.query_one('#ribbon').plain)
 
     async def test_side_panel_cost_section_shows_this_turn(self):
         session = ScriptSession(self.script())

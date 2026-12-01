@@ -27,26 +27,30 @@ HomeScreen {
     text-align: center;
 }
 
-#input-panel {
+/* The prompt band (home and chat): mode sigil, then the prompt. No border. */
+#dock {
     width: 100%;
-    max-width: 78;
     height: auto;
-    background: $surface;
-    border-left: outer $mode-chat;
+    background: $verna-dock;
     padding: 1 2 1 2;
 }
 
-/* The bar follows the mode (Tab), as on the chat screen. */
-#input-panel.-auto {
-    border-left: outer $mode-auto;
+#home #dock {
+    max-width: 78;
 }
 
-#input-panel.-plan {
-    border-left: outer $mode-plan;
+#prompt-row {
+    width: 100%;
+    height: auto;
+}
+
+#sigil {
+    width: 2;
+    height: 1;
 }
 
 #prompt {
-    width: 100%;
+    width: 1fr;
     height: auto;
     min-height: 1;
     max-height: 8;
@@ -61,20 +65,20 @@ HomeScreen {
 }
 
 #prompt .text-area--placeholder {
-    color: $verna-muted;
+    color: $verna-faint;
 }
 
-#mode-line {
+#home-top {
+    width: 100%;
     height: 1;
+    padding: 0 2;
     margin-top: 1;
 }
 
-#hints {
+#home #hints {
     width: 100%;
     max-width: 78;
-    height: 1;
     margin-top: 1;
-    text-align: right;
 }
 
 #tip {
@@ -216,24 +220,16 @@ StatusNote {
     margin: 0 0 1 0;
 }
 
-#chat-input {
+#chat-main #dock {
+    margin: 1 0 0 0;
+}
+
+#ribbon {
     width: 100%;
-    height: auto;
-    margin: 1 2 0 2;
-    background: $surface;
-    border-left: outer $mode-chat;
-    padding: 1 2 1 2;
+    padding: 0 2;
 }
 
-#chat-input.-auto {
-    border-left: outer $mode-auto;
-}
-
-#chat-input.-plan {
-    border-left: outer $mode-plan;
-}
-
-#statusbar {
+ChatScreen #hints {
     dock: bottom;
     height: 1;
     width: 100%;
