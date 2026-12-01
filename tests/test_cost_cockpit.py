@@ -26,6 +26,18 @@ def fp(messages, tools=TOOLS, think=True):
 
 
 class FormattingTests(unittest.TestCase):
+    def test_receipt_text(self):
+        from App.tui import cost
+        rounds = [{'prompt_tokens': 9000, 'generated_tokens': 200, 'cached_tokens': 7920}] * 2
+        self.assertEqual(cost.receipt_text(rounds, 24.2), '24s · 2 rounds · 18.4k tokens · 88% cached')
+        self.assertEqual(cost.receipt_text([], 3), '3s · 0 rounds')
+        self.assertEqual(cost.receipt_text([{'prompt_tokens': None, 'generated_tokens': None}], 65), '1m 05s · 1 round')
+
+    def test_duration(self):
+        from App.tui import cost
+        self.assertEqual(cost.duration(24.4), '24s')
+        self.assertEqual(cost.duration(125), '2m 05s')
+
     def test_short_token_counts(self):
         from App.tui import cost
         self.assertEqual([cost.short(n) for n in (950, 2000, 8722, 12400, 48000, None)],
@@ -246,6 +258,19 @@ class CockpitTuiTests(unittest.IsolatedAsyncioTestCase):
             await self.send(app, pilot, 'again')  # A new turn: only its own rounds.
             await self.wait_for(pilot, lambda: '1 round' in text_of(cost))
             self.assertNotIn('re-read', text_of(cost))
+
+    async def test_receipt_line_closes_the_turn(self):
+        from App.tui.widgets import Receipt
+        app = self.app(ScriptSession(self.script()))
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'hi')
+            await pilot.pause()
+            receipts = list(app.chat.transcript.query(Receipt))
+            self.assertEqual(len(receipts), 1)
+            text = receipts[0].plain
+            self.assertRegex(text, r'^\d+s · 2 rounds · ')
+            self.assertTrue(text.endswith('98% cached'), text)
 
     async def test_cost_command_prints_the_conversation_round_table(self):
         from App.tui.widgets import CommandOutput

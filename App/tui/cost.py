@@ -53,6 +53,25 @@ def cached_share(item: dict):
     return round(100 * min(cached, prompt) / prompt)
 
 
+def duration(value) -> str:
+    """24.4 -> '24s', 125 -> '2m 05s'."""
+    value = max(0, int(round(value)))
+    return f'{value}s' if value < 60 else f'{value // 60}m {value % 60:02d}s'
+
+
+def receipt_text(rounds, seconds) -> str:
+    """The line under a finished turn: '24s · 3 rounds · 18.2k tokens · 88% cached' (what is known)."""
+    parts = [duration(seconds), f"{len(rounds)} round{'s' if len(rounds) != 1 else ''}"]
+    counts = [_count(r.get(name)) for r in rounds for name in ('prompt_tokens', 'generated_tokens')]
+    known = [c for c in counts if c is not None]
+    if known:
+        parts.append(short(sum(known)) + ' tokens')
+    share = cached_share(rounds[-1]) if rounds else None
+    if share is not None:
+        parts.append(f'{share}% cached')
+    return ' · '.join(parts)
+
+
 def re_read(item: dict):
     """Prompt tokens the server had to read (all of them when it did not say what it reused)."""
     prompt, cached = item.get('prompt_tokens'), item.get('cached_tokens')

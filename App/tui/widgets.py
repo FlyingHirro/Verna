@@ -500,8 +500,8 @@ class AnswerBlock(Markdown):
 
 
 class ThinkingLine(Block):
-    """``⠋ Thinking…`` while the model reasons, then ``Thought for Ns``; click / Ctrl+T shows
-    the reasoning text."""
+    """``◐ thinking…`` while the model reasons, then ``∴ thought for Ns  ctrl+t to read``; click /
+    Ctrl+T shows the reasoning text."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -545,18 +545,31 @@ class ThinkingLine(Block):
         self.toggle()
 
     def content(self, colours):
-        muted = colours['verna-muted']
+        from App.tui.glyphs import g
+        faint, muted = colours['verna-faint'], colours['verna-muted']
         line = Text(no_wrap=True, overflow='ellipsis')
         if self.done:
-            line.append(f'Thought for {self.seconds}s', style=f'italic {muted}')
+            line.append(f"{g('thought')} thought for {self.seconds}s", style=faint)
             if self.text.strip():
-                line.append(' ▾' if self.expanded else ' ▸', style=muted)
+                line.append('  ctrl+t to read' if not self.expanded else '  ctrl+t to hide', style=faint)
         else:
-            line.append(SPINNER[self._frame % len(SPINNER)] + ' ', style=colours['primary'])
-            line.append('Thinking…', style=f'italic {muted}')
+            spinner = g('spinner')
+            line.append(spinner[self._frame // 3 % len(spinner)] + ' ', style=colours['primary'])
+            line.append('thinking…', style=faint)
         if self.expanded and self.text.strip():
-            return Group(line, Text(self.text.strip(), style=f'italic {muted}'))
+            return Group(line, Text(self.text.strip(), style=muted))
         return line
+
+
+class Receipt(Block):
+    """The line closing a finished turn, right-aligned: '24s · 3 rounds · 18.2k tokens · 88% cached'."""
+
+    def __init__(self, text: str, **kwargs):
+        super().__init__(**kwargs)
+        self.text = text
+
+    def content(self, colours):
+        return Text(self.text, style=colours['verna-faint'], justify='right', no_wrap=True, overflow='ellipsis')
 
 
 class ToolLine(Block):
@@ -992,6 +1005,10 @@ class Transcript(VerticalScroll):
             children[-1].set_steps(steps)
             return children[-1]
         return self._add(PlanChecklist(steps))
+
+    def receipt(self, text: str) -> Receipt:
+        self._close_answer()
+        return self._add(Receipt(text))
 
     def status(self, text: str, tone: str = 'muted') -> StatusNote:
         self._close_answer()

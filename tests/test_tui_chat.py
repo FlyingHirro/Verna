@@ -181,7 +181,8 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await self.send(app, pilot, 'q')
             line = self.transcript(app).query_one(ThinkingLine)
-            self.assertTrue(line.plain.startswith('Thought for '), line.plain)
+            self.assertTrue(line.plain.startswith('∴ thought for '), line.plain)
+            self.assertIn('ctrl+t to read', line.plain)
             self.assertNotIn('Let me think', line.plain)
             line.toggle()
             await pilot.pause()
@@ -189,7 +190,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             # A live line shows the spinner text.
             live = ThinkingLine()
             await self.transcript(app).mount(live)
-            self.assertIn('Thinking…', live.plain)
+            self.assertIn('thinking…', live.plain)
 
     async def test_tools_form_a_tree_then_fold(self):
         from App.tui.work import ToolGroup

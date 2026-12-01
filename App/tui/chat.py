@@ -118,6 +118,7 @@ class ChatScreen(Screen):
     # --- turn lifecycle ---------------------------------------------------------
 
     def begin_turn(self, text: str) -> None:
+        self._turn_started = time.monotonic()
         self._started.clear()
         self._answered = False
         self._queued_shown = False
@@ -141,10 +142,21 @@ class ChatScreen(Screen):
         elif status == 'error':
             transcript.status('The request failed.' + (f' {result.text}' if result.text else ''), 'error')
         if status in ('completed', 'incomplete'):
+            self.add_receipt()
             from App.evidence import ledger_line
             line = ledger_line(getattr(result, 'ledger', None))
             if line:
                 transcript.status(line)
+
+    def add_receipt(self) -> None:
+        """The turn's receipt line: time, model rounds, tokens, cache (App.tui.cost)."""
+        from App.tui.cost import receipt_text
+        app = self.app
+        turn = getattr(app, 'cost_turn', None)
+        rounds = [r for r in getattr(app, 'cost_rounds', []) if r.get('turn') == turn]
+        started = getattr(self, '_turn_started', None)
+        seconds = time.monotonic() - started if started is not None else 0
+        self.transcript.receipt(receipt_text(rounds, seconds))
 
     def turn_event(self, event: dict) -> None:
         kind = event.get('kind')

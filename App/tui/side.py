@@ -74,8 +74,8 @@ def _clip(text, width) -> str:
 
 
 def _duration(seconds) -> str:
-    seconds = max(0, int(seconds))
-    return f'{seconds}s' if seconds < 60 else f'{seconds // 60}m {seconds % 60:02d}s'
+    from App.tui.cost import duration
+    return duration(int(seconds))
 
 
 def _last_notable(*texts) -> str:
