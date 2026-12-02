@@ -234,7 +234,7 @@ class ChatScreen(Screen):
                 sub = data.get('kind')
                 if sub == 'delta':
                     text = str(data.get('text') or '')
-                    self._answered = self._answered or bool(text)
+                    self._answered = self._answered or bool(text.strip())
                     if text and not self.ribbon.generating:
                         self.ribbon.set_generating(True)
                     transcript.answer_delta(text)

@@ -3,6 +3,7 @@
 Transcript blocks draw themselves in ``render()`` with the current theme's colours, so a
 theme switch recolours what is already on screen. Each has ``plain`` (its text) for tests.
 """
+import re
 import time
 
 from rich.console import Group
@@ -356,9 +357,34 @@ class AnswerBlock(Markdown):
             await self._last
 
 
+_SENTENCE_END = re.compile(r'(?<=[.!?])\s+')
+
+
+def _clip_to(text: str, width: int) -> str:
+    width = max(1, width)
+    return text if len(text) <= width else text[:max(0, width - 1)].rstrip() + '…'
+
+
+def first_sentence(text, width: int) -> str:
+    """The reasoning's first sentence on one line, cut to ``width`` with '…'."""
+    flat = ' '.join(str(text or '').split())
+    if not flat:
+        return ''
+    return _clip_to(_SENTENCE_END.split(flat, 1)[0], width)
+
+
+def last_sentence(text, width: int) -> str:
+    """The sentence being written right now (the live thinking line's tail)."""
+    flat = ' '.join(str(text or '').split())
+    if not flat:
+        return ''
+    parts = [part for part in _SENTENCE_END.split(flat) if part]
+    return _clip_to(parts[-1] if parts else flat, width)
+
+
 class ThinkingLine(Block):
-    """``◐ thinking…`` while the model reasons, then ``∴ thought for Ns  ctrl+t to read``; click /
-    Ctrl+T shows the reasoning text."""
+    """While the model reasons: the spinner, the seconds so far and the sentence it is writing.
+    Then ``∴ 23s  <first sentence>``; click / Ctrl+T shows the whole reasoning."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -383,8 +409,7 @@ class ThinkingLine(Block):
 
     def add(self, text: str) -> None:
         self.text += text
-        if self.expanded:
-            self.refresh(layout=True)
+        self.refresh(layout=self.expanded)
 
     def finish(self) -> None:
         if self.done:
@@ -405,14 +430,22 @@ class ThinkingLine(Block):
         from App.tui.glyphs import g
         faint, muted = colours['verna-faint'], colours['verna-muted']
         line = Text(no_wrap=True, overflow='ellipsis')
+        width = (self.size.width or 100)
         if self.done:
-            line.append(f"{g('thought')} thought for {self.seconds}s", style=faint)
-            if self.text.strip():
-                line.append('  ctrl+t to read' if not self.expanded else '  ctrl+t to hide', style=faint)
+            head = f"{g('thought')} {self.seconds}s"
+            line.append(head, style=faint)
+            if self.text.strip() and not self.expanded:
+                line.append('  ' + first_sentence(self.text, width - len(head) - 2), style=f'italic {muted}')
         else:
             spinner = g('spinner')
+            elapsed = int(time.monotonic() - self.started)
             line.append(spinner[self._frame // 3 % len(spinner)] + ' ', style=colours['primary'])
-            line.append('thinking…', style=faint)
+            if self.text.strip():
+                head = f'{elapsed}s'
+                line.append(head, style=faint)
+                line.append('  ' + last_sentence(self.text, width - len(head) - 4), style=f'italic {muted}')
+            else:
+                line.append('thinking…', style=faint)
         if self.expanded and self.text.strip():
             return Group(line, Text(self.text.strip(), style=muted))
         return line
@@ -749,9 +782,12 @@ class Transcript(VerticalScroll):
     def answer_delta(self, text: str) -> None:
         if not text:
             return
+        if self._answer is None and not text.strip():
+            return  # Whitespace between thinking and tool calls: no empty block, no gap.
         self.thinking_done()
         if self._answer is None:
             self._group = None
+            text = text.lstrip()
             self._answer = self._add(AnswerBlock())
         self._answer.feed(text)
         if not self._flush_due:
