@@ -37,6 +37,14 @@ def tool_summary(name, detail) -> str:
     action = args.get('action') or args.get('operation') or args.get('acao')
     if isinstance(action, str):
         parts.append(action)
+    paths = args.get('paths')
+    if isinstance(paths, list) and paths and all(isinstance(p, str) for p in paths):
+        shown = ', '.join(paths[:2]) + (f' +{len(paths) - 2}' if len(paths) > 2 else '')
+        return _one_line(' '.join([*parts, shown]))
+    argv = args.get('argv')
+    if not args.get('command') and isinstance(argv, list) and argv:
+        words = [f'"{w}"' if isinstance(w, str) and (' ' in w or not w) else str(w) for w in argv]
+        return _one_line(' '.join([*parts, '$ ' + ' '.join(words)]))
     for key in _TARGET_KEYS:
         value = args.get(key)
         if isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip():
