@@ -19,12 +19,11 @@ HomeScreen {
 }
 
 /* Same width as the input panel so the wordmark centres over it (align moves the group). */
-#logo {
+#greeting {
     width: 100%;
     max-width: 78;
     height: auto;
     margin-bottom: 2;
-    text-align: center;
 }
 
 /* The prompt band (home and chat): mode sigil, then the prompt. No border. */
@@ -81,12 +80,11 @@ HomeScreen {
     margin-top: 1;
 }
 
-#tip {
+#recent {
     width: 100%;
     max-width: 78;
-    height: 1;
+    height: auto;
     margin-top: 2;
-    text-align: center;
 }
 
 /* The newest night-shift replay report, shown once (App.night_shift). */

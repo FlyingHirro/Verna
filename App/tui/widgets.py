@@ -18,8 +18,6 @@ from App.cli.render import _one_line, _result_error, parse_args, tool_ok
 
 # Fallbacks for the theme variables the screens read (see VernaApp.get_theme_variable_defaults).
 PALETTE = {
-    'verna-ver': '#8a90a3',   # Home wordmark (removed with the logo).
-    'verna-na': '#e9e7e2',
     'verna-text': '#e9e7e2',
     'verna-muted': '#aaaeb9',
     'verna-faint': '#8a90a3',

@@ -36,7 +36,8 @@ from App.tui.modals import HelpModal
 from App.tui import pickers
 from App.tui.pickers import (ListModal, PickerModal,
                              SkillsModal)
-from App.tui.screens import PALETTE, HomeScreen, git_branch
+from App.tui.screens import HomeScreen, git_branch
+from App.tui.widgets import PALETTE
 
 MODES = ('chat', 'auto', 'plan')
 QUIT_PRESS_SECONDS = 2.0  # Ctrl+C twice on an empty box within this long quits.
@@ -75,7 +76,7 @@ VERNA_LIGHT = Theme(  # DESIGN.md "Papel".
     warning='#8a6512',
     error='#ad3549',
     dark=False,
-    variables={'verna-ver': '#666b78', 'verna-na': '#292d37', 'verna-text': '#292d37', 'verna-muted': '#5e6370',
+    variables={'verna-text': '#292d37', 'verna-muted': '#5e6370',
                'verna-faint': '#666b78', 'verna-dock': '#f1f0ed', 'verna-sheet': '#ffffff',
                'verna-highlight': '#e7e7e5', 'mode-chat': '#4e5ea3', 'mode-auto': '#3d7a5a', 'mode-plan': '#8a6512',
                'diff-add': '#2f7a52', 'diff-del': '#ad3549'},
@@ -93,7 +94,7 @@ VERNA_CONTRAST = Theme(
     warning='#ffd700',
     error='#ff5f5f',
     dark=True,
-    variables={'verna-ver': '#bcbcbc', 'verna-na': '#ffffff', 'verna-text': '#ffffff', 'verna-muted': '#d0d0d0',
+    variables={'verna-text': '#ffffff', 'verna-muted': '#d0d0d0',
                'verna-faint': '#bcbcbc', 'verna-dock': '#0c0c0c', 'verna-sheet': '#1c1c1c',
                'verna-highlight': '#303030', 'mode-chat': '#ffffff', 'mode-auto': '#5fff5f', 'mode-plan': '#ffd700',
                'diff-add': '#5fff5f', 'diff-del': '#ff5f5f'},
@@ -1071,6 +1072,11 @@ class VernaApp(App):
         card = self.active_card()
         if card is not None and card.handle_key(key):
             return True
+        if isinstance(self.screen, HomeScreen):
+            conversation = self.screen.resume_key(key)
+            if conversation is not None:
+                self.call_later(self.handle_line, f'/resume {conversation}')
+                return True
         if self.glance_open() and key in ('d', 'u'):
             self.action_changes() if key == 'd' else self.action_undo()
             return True

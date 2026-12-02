@@ -98,20 +98,22 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.02)
         await pilot.pause()
 
-    async def test_home_shows_logo_input_hints_and_footer(self):
+    async def test_home_shows_greeting_input_hints_and_footer(self):
+        from App.tui.greetings import GREETINGS
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
             await self.settle(app, pilot)
             screen = app.screen
-            self.assertGreaterEqual(len(text_of(screen.query_one('#logo')).splitlines()), 5)
+            self.assertIn(text_of(screen.query_one('#greeting')), GREETINGS)
+            self.assertTrue(text_of(screen.query_one('#home-top')).startswith('◆ verna'))
             self.assertEqual(screen.query_one('#hints').plain, 'chat  tab to switch   @ file   ! shell   / command')
-            self.assertIn('engine: desktop', text_of(screen.query_one('#footer-right')))
-            self.assertTrue(text_of(screen.query_one('#footer-right')).startswith('verna '))
             self.assertIn('qwen3-8b · llama.cpp', text_of(screen.query_one('#home-top')))
+            self.assertEqual(text_of(screen.query_one('#footer-right')), 'f1 keys')  # No conversations here.
+            self.assertFalse(screen.query_one('#recent').display)
             prompt = screen.query_one('#prompt')
-            self.assertIn('Ask anything', str(prompt.placeholder))
+            self.assertEqual(str(prompt.placeholder), 'What are we doing?')
             self.assertIs(app.focused, prompt)
-            self.assertIn('Tip', text_of(screen.query_one('#tip')))
+            self.assertEqual(len(list(screen.query('#logo'))) + len(list(screen.query('#tip'))), 0)
             self.assertEqual((app.mode, app.deep_next), ('chat', False))
 
     async def test_home_top_shows_model_and_backend(self):
@@ -168,15 +170,6 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             for name in ('mode-chat', 'primary', 'accent'):
                 self.assertEqual(app.theme_variables[name].lower(), '#acbafa', name)
 
-    async def test_small_terminal_uses_compact_wordmark(self):
-        app = self.app()
-        async with app.run_test(size=(58, 20)) as pilot:
-            await pilot.pause()
-            self.assertEqual(text_of(app.screen.query_one('#logo')), 'V E R N A')
-            await pilot.resize_terminal(120, 40)
-            await pilot.pause()
-            self.assertGreaterEqual(len(text_of(app.screen.query_one('#logo')).splitlines()), 5)
-
     async def test_home_renders_unicode_folder(self):
         folder = 'C:\\Área\\proj ✓'
         app = self.app(FakeSession(folder=folder))
@@ -184,25 +177,60 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             await self.settle(app, pilot)
             self.assertIn(folder, text_of(app.screen.query_one('#footer-left')))
 
-    async def test_footer_shows_git_branch_and_owner(self):
-        with patch('App.tui.screens.git_branch', return_value='verna-tui'):
-            app = self.app(FakeSession(folder=r'C:\work\verna', owner='cli'))
-            app.session.connection.owned = (object(), object())
+    async def test_footer_shows_git_branch_and_clean_mark(self):
+        folder = 'C:/work/verna'
+        with patch('App.tui.screens.git_branch', return_value='verna-tui'), \
+                patch('App.tui.screens.git_clean', return_value=True):
+            app = self.app(FakeSession(folder=folder))
             async with app.run_test(size=(120, 40)) as pilot:
                 await self.settle(app, pilot)
-                self.assertEqual(text_of(app.screen.query_one('#footer-left')), r'C:\work\verna:verna-tui')
-                self.assertIn('engine: this terminal', text_of(app.screen.query_one('#footer-right')))
+                await pilot.pause(0.2)
+                self.assertEqual(text_of(app.screen.query_one('#footer-left')), folder + '  verna-tui ✓')
+        with patch('App.tui.screens.git_branch', return_value='main'), \
+                patch('App.tui.screens.git_clean', return_value=False):
+            app = self.app(FakeSession(folder=folder))
+            async with app.run_test(size=(120, 40)) as pilot:
+                await self.settle(app, pilot)
+                await pilot.pause(0.2)
+                self.assertEqual(text_of(app.screen.query_one('#footer-left')), folder + '  main')
 
-    async def test_tip_rotates(self):
-        from App.tui import screens
-        self.assertGreaterEqual(len(screens.TIPS), 6)
-        app = self.app()
+    def test_recent_rows_and_greeting(self):
+        import random
+        from App.tui.greetings import GREETINGS, pick_greeting
+        from App.tui.screens import recent_rows
+        convs = [{'id': n, 'titulo': f'Chat {n}', 'atualizado_em': 1_700_000_000, 'mensagens': 12} for n in range(4)]
+        rows = recent_rows(convs)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0][:2], ('0', 'Chat 0'))
+        self.assertTrue(rows[0][2].endswith(' · 12 messages'), rows[0][2])
+        self.assertEqual(recent_rows([{'id': 5, 'title': 'T'}])[0][2].count('messages'), 0)
+        self.assertGreaterEqual(len(GREETINGS), 15)
+        self.assertIn(pick_greeting(random.Random(1)), GREETINGS)
+
+    async def test_home_lists_recent_conversations_and_numbers_resume(self):
+        from tests.test_tui_palette import rich_session
+        session = rich_session('C:/proj')
+        app = self.app(session)
         async with app.run_test(size=(120, 40)) as pilot:
+            await self.settle(app, pilot)
+            recent = app.screen.query_one('#recent')
+            deadline = time.monotonic() + 5
+            while 'Write docs' not in text_of(recent) and time.monotonic() < deadline:
+                await pilot.pause(0.05)
+            self.assertTrue(recent.display)
+            self.assertIn('pick up where you left off', text_of(recent))
+            self.assertIn('1  Fix the tests', text_of(recent))
+            self.assertIn('2  Write docs', text_of(recent))
+            self.assertEqual(text_of(app.screen.query_one('#footer-right')), '1–2 resume   f1 keys')
+            await pilot.press('x', '2')  # Text in the box: digits are typing.
             await pilot.pause()
-            first = text_of(app.screen.query_one('#tip'))
-            app.screen.next_tip()
-            await pilot.pause()
-            self.assertNotEqual(text_of(app.screen.query_one('#tip')), first)
+            self.assertEqual(app.screen.query_one('#prompt').text, 'x2')
+            app.screen.query_one('#prompt').clear()
+            await pilot.press('2')
+            deadline = time.monotonic() + 5
+            while session.conversation_id != 9 and time.monotonic() < deadline:
+                await pilot.pause(0.05)
+            self.assertEqual(session.conversation_id, 9)
 
     async def test_ctrl_d_quits_with_code_zero(self):
         app = self.app()
@@ -235,19 +263,6 @@ class HomeScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await pilot.pause()
         self.assertIn('[tool protocol] engine diagnostics', log.getvalue())
-
-
-class LogoTests(unittest.TestCase):
-    def test_logo_lines_dimensions(self):
-        from App.tui.logo import logo_lines
-        lines = logo_lines(120, 40)
-        self.assertGreaterEqual(len(lines), 5)
-        self.assertEqual(len({len(line) for line in lines}), 1)
-        self.assertLessEqual(max(len(line) for line in lines), 60)
-        self.assertTrue(any('█' in line for line in lines))
-        self.assertEqual(logo_lines(64, 20), lines)
-        self.assertEqual(logo_lines(63, 40), ['V E R N A'])
-        self.assertEqual(logo_lines(120, 19), ['V E R N A'])
 
 
 class RunTuiTests(unittest.TestCase):
