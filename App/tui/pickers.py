@@ -15,7 +15,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from App.tui.modals import hint_text
+from App.tui.modals import header_width, hint_text, sheet_header
 from App.tui.widgets import palette
 
 LIST_HINTS = (('↑↓', ' choose  '), ('enter', ' select  '), ('esc', ' cancel'))
@@ -87,7 +87,7 @@ class ListModal(ModalScreen):
     def compose(self) -> ComposeResult:
         colours = palette(self.app)
         with Vertical(classes='modal-card picker-card'):
-            yield Static(Text(self.heading, style=f"bold {colours['foreground']}"), classes='modal-title')
+            yield Static(sheet_header(self.heading, self.hints, colours, header_width(self.app)), classes='modal-title')
             yield Input(placeholder=self.placeholder, id='picker-search', compact=True)
             yield OptionList(id='picker-options')
             yield Static(hint_text(self.hints, colours), classes='modal-hints')

@@ -267,18 +267,20 @@ FinderSheet {
 /* --- dialogs: approvals, menus, keys ------------------------------------- */
 
 HelpModal {
-    align: center middle;
+    align: center bottom;
     background: $background 70%;
 }
 
+/* Pickers and dialogs are sheets: full width, from the bottom, title and keys on the first row. */
 .modal-card {
-    width: 90%;
-    max-width: 96;
+    width: 100%;
+    max-width: 100%;
     height: auto;
     max-height: 90%;
     background: $verna-sheet;
-    border: round $verna-faint;
-    padding: 1 2;
+    border: none;
+    border-top: solid $verna-faint;
+    padding: 0 2 1 2;
 }
 
 /* An approval / menu / plan card in the transcript (its border is drawn by the card). */
@@ -314,9 +316,7 @@ HelpModal {
 }
 
 .modal-hints {
-    width: 100%;
-    height: 1;
-    margin-top: 1;
+    display: none;  /* The keys sit in the sheet's header row. */
 }
 
 #menu-options {
@@ -387,12 +387,12 @@ CommandOutput {
 /* --- pickers: models, effort, sessions, skills, files, themes ------------- */
 
 PickerModal, SkillsModal, ChangesModal, UndoModal {
-    align: center middle;
+    align: center bottom;
     background: $background 70%;
 }
 
 .picker-card {
-    max-width: 80;
+    max-width: 100%;
 }
 
 #picker-search {

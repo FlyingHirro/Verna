@@ -28,6 +28,26 @@ KEYS = (
 )
 
 
+def sheet_header(title: str, hints, colours, width: int) -> Text:
+    """A sheet's first row, ``width`` columns: the title at the left, the keys at the right,
+    a rule between them."""
+    from App.tui.glyphs import g
+    keys = '   '.join(f'{key}{label.rstrip()}' for key, label in hints)
+    room = max(1, width - len(keys) - 2)
+    title = title if len(title) <= room - 2 else title[:max(1, room - 3)] + '…'
+    fill = max(1, width - len(title) - len(keys) - 2)
+    line = Text(no_wrap=True, overflow='crop')
+    line.append(title, style=f"bold {colours['foreground']}")
+    line.append(' ' + g('h') * fill + ' ', style=colours.get('verna-faint', colours['foreground']))
+    line.append(keys, style=colours.get('verna-muted', colours['foreground']))
+    return line
+
+
+def header_width(app) -> int:
+    """Columns inside a sheet (it spans the screen, less its side padding)."""
+    return max(20, app.size.width - 4)
+
+
 def hint_text(hints, colours) -> Text:
     text = Text()
     for key, label in hints:
@@ -56,7 +76,8 @@ class HelpModal(ModalScreen):
             body.append(keys.ljust(width), style=f"bold {colours['primary']}")
             body.append(what + ('\n' if n < len(KEYS) - 1 else ''), style=colours['foreground'])
         with Vertical(id='help-card', classes='modal-card'):
-            yield Static(Text('Keys', style=f"bold {colours['foreground']}"), classes='modal-title')
+            yield Static(sheet_header('Keys', (('esc', ' close'),), colours, header_width(self.app)),
+                         classes='modal-title')
             yield Static(body, id='help-keys')
             yield Static(hint_text((('esc', ' close'),), colours), classes='modal-hints')
 

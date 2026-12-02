@@ -17,7 +17,7 @@ from textual.widgets import OptionList, SelectionList, Static
 from textual.widgets.option_list import Option
 
 from App.cli.client import HostError, HostLost
-from App.tui.modals import hint_text
+from App.tui.modals import header_width, hint_text, sheet_header
 from App.tui.widgets import palette
 
 NO_PREVIEW = 'No preview (binary, too large or unavailable)'
@@ -113,11 +113,19 @@ class ChangesModal(ModalScreen):
         self.show_tasks()
 
     def _title(self, text: str) -> None:
-        colours = palette(self.app)
-        self.query_one('#changes-title', Static).update(Text(text, style=f"bold {colours['foreground']}"))
+        self._head = text
+        self._header()
 
     def _hints(self, hints) -> None:
+        self._hint_pairs = hints
         self.query_one('#changes-hints', Static).update(hint_text(hints, palette(self.app)))
+        self._header()
+
+    def _header(self) -> None:
+        title = getattr(self, '_head', 'Changes')
+        hints = getattr(self, '_hint_pairs', TASK_HINTS)
+        self.query_one('#changes-title', Static).update(
+            sheet_header(title, hints, palette(self.app), header_width(self.app)))
 
     def _fill(self, rows) -> None:
         colours = palette(self.app)
@@ -241,7 +249,9 @@ class UndoModal(ModalScreen):
                     label.append('  ' + str(entry['state']), style=colours['verna-muted'])
                 files.add_option((label, str(entry.get('path')), True))
             files.highlighted = 0
-        self.query_one('#undo-title', Static).update(Text(title, style=f"bold {colours['foreground']}"))
+        self._undo_title = title
+        self.query_one('#undo-title', Static).update(
+            sheet_header(title, UNDO_HINTS, colours, header_width(self.app)))
         files.focus()
 
     @property
@@ -319,6 +329,8 @@ class UndoModal(ModalScreen):
         self.query_one('#undo-scroll').display = True
         self.query_one('#undo-results', Static).update(text)
         self.query_one('#undo-hints', Static).update(hint_text(DONE_HINTS, colours))
+        self.query_one('#undo-title', Static).update(
+            sheet_header(getattr(self, '_undo_title', 'Undo'), DONE_HINTS, colours, header_width(self.app)))
 
     @property
     def results_plain(self) -> str:
