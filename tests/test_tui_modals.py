@@ -388,8 +388,12 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(pilot, lambda: isinstance(app.screen, HelpModal))
             text = app.screen.text
             for key in ('Enter', 'Shift+Enter', 'Ctrl+J', 'Alt+Enter', 'Tab', 'Ctrl+P', 'Ctrl+T', 'Ctrl+O',
-                        'Ctrl+D', 'Ctrl+C', 'Esc', 'F1'):
+                        'Ctrl+D', 'Ctrl+C', 'Esc', 'F1', 'Ctrl+G', 'Ctrl+L', 'Ctrl+K', '1–3'):
                 self.assertIn(key, text)
+            self.assertIn('finder', text)
+            self.assertIn('glance', text)
+            self.assertNotIn('side panel', text)
+            self.assertNotIn('command palette', text)
             await pilot.press('escape')
             await self.wait_for(pilot, lambda: not isinstance(app.screen, HelpModal))
 

@@ -256,19 +256,26 @@ turn in the same conversation.
 
 ### Full-screen app
 
-- **Home screen**: block-letter VERNA logo (a compact wordmark on small
-  terminals), the input box, the `mode · model · backend` line, rotating tips,
-  and a footer with `folder:branch` and the engine owner (desktop or this terminal).
-- **Chat screen**: user blocks; streamed Markdown answers; a `Thinking…` line that
-  collapses to "Thought for Ns"; compact tool lines with bordered output, diffs
-  and errors; `update_plan` as a checklist; queued/waiting status. The footer
-  shows `esc interrupt`, `ctx used/max (%)`, the last round's cached share,
-  tok/s and `ctrl+p commands`.
-- **Side panel**: shown automatically at 120 columns or wider, toggled with
-  Ctrl+B. It shows the title, context, a **Cost** section (this turn's rounds,
-  prefill vs decode seconds, and the latest cache-miss reason such as
-  `re-read 48k: tool list changed`), model and backend, effort, permission,
-  engine owner, active skills, plan, files changed and version.
+One full-width column in the desktop app's Grafite (dark) / Papel (light) colours. Design:
+`docs/superpowers/specs/2026-12-01-tui-redesign-design.md`.
+
+- **Home screen**: `◆ verna` with the model and backend, a greeting in Verna's voice, the
+  prompt, and this folder's three most recent conversations (`1`–`3` on an empty prompt
+  resumes one). The footer shows the folder, the branch (`✓` when clean) and the keys.
+- **Chat screen**: a top line with the conversation title, model · backend, a context meter
+  and the last round's cached share (the live tok/s while tokens stream). A narrow gutter says
+  who is speaking (`you` / `verna`; `›` / `◆` below 100 columns).
+  - Thinking is one dim line (`∴ thought for 6s`, Ctrl+T reads it).
+  - Tool steps form a tree under the answer (verb, target, time); edits show `+N −M` and a
+    3-line diff, failures their error line. When the turn ends the tree folds to one line
+    (`▸ 7 steps · read 3 · edited 2 · ran 2`); click it or press Ctrl+O to open it.
+  - A receipt line closes each turn: time, model rounds, tokens, cached share.
+  - While a plan runs, a one-line plan strip sits above the prompt.
+  - The bottom line shows the mode and only the keys that work right now.
+- **Glance** (Ctrl+G, or Ctrl+B / `/glance` / `/side`): a sheet above the prompt with
+  CONTEXT (meter, use, cache, why the prompt was re-read), CHANGES (files with `+/−`; `d` diff,
+  `u` undo), RUNNING (background commands) and SESSION (model, effort, permission, mode,
+  skills, engine, folder, version). Esc closes it.
 - **Cost cockpit** (`App/cache_ledger.py`): after every model round the core
   reports prompt, cached and generated tokens, prefill/decode time, and why
   the prompt prefix was re-read if it was ("system prompt changed", "tool list
@@ -281,25 +288,27 @@ turn in the same conversation.
   - **Auto**: an autonomous task.
   - **Plan**: that turn alone runs `read_only`. The session's own permission
     does not change.
-- **Ctrl+P palette**: fuzzy search over every slash command plus these power
-  tools:
-  - Sessions, Model, Backend, Files (`@` fuzzy file finder), Skills browser.
-  - Changes (diffs), Undo (per-file confirmation), Theme, Toggle side panel,
-    Toggle deep research, Copy last answer, Export conversation (Markdown file
-    in the folder), Keys.
+- **Finder**: one search above the prompt. `/` searches commands (with their current
+  value and key), then files and conversations; `@word` searches the folder's files; `#`
+  searches this folder's conversations. Ctrl+P types `/`, Ctrl+L types `#`. ↑↓ choose, Tab
+  completes, Enter runs / attaches / opens, Esc closes and keeps the text. Pickers and
+  dialogs (model, theme, changes, undo, keys) slide up from the bottom as sheets.
 - **Input**:
   - `@path` attaches an existing file. `@name` selects a tool or activates a
     skill.
   - `!command` runs in the folder and sends its output with the next message.
-- Approvals show the tool, action, target and preview. Press `y` for yes, `a`
-  to always allow exactly what the hint names (for example ``python -m pytest``
-  in that folder, or pages on one site), or `n` / Esc for no. Commands typed
-  while a turn runs wait in a queue (read-only ones run at once).
+- Approvals, Verna's menu questions and the end of a plan-mode turn are cards in the
+  conversation. An approval shows the tool, action, target and preview: `y` once, `a` to always
+  allow exactly what the hint names (for example ``python -m pytest`` in that folder), `n` / Esc
+  for no (then you may say why in the prompt). Menus take `1`–`9` or ↑↓ Enter. A plan card takes
+  `y` (switch to Auto and go) or `n` (keep planning). If you are typing when a card arrives, press
+  Tab first. Commands typed while a turn runs wait in a queue (read-only ones run at once).
 - After a turn that changed files or ran checks, a dim line states the facts:
   files changed, tests passed or failed (and whether on the current files),
   failed commands or changes.
-- Themes: `verna-dark` (default), `verna-light`, `verna-contrast`. The choice is
-  saved in `cli-tui.json`.
+- Themes: `verna-dark` (default, Grafite), `verna-light` (Papel), `verna-contrast`. The
+  choice is saved in `cli-tui.json`. `verna --ascii` (or `VERNA_ASCII=1`) draws with ASCII
+  only; a plain Windows console gets it automatically.
 
 ### Slash commands
 
@@ -319,7 +328,7 @@ turn in the same conversation.
 | `/keep [note]` | Save the last finished task as a night-shift replay case (git repo with a test command) |
 | `/backend [llamacpp\|strata]` | Switch the inference backend (picks a Strata preset) |
 | `/changes`, `/undo` | Files changed in this conversation with diffs; restore them |
-| `/theme [dark\|light\|contrast]`, `/copy`, `/export`, `/files`, `/side`, `/keys`, `/restart` | TUI helpers; `/restart` relaunches Verna so its own code changes take effect |
+| `/theme [dark\|light\|contrast]`, `/copy`, `/export`, `/files`, `/glance` (`/side`), `/keys`, `/restart` | TUI helpers; `/restart` relaunches Verna so its own code changes take effect |
 | `/exit` (`/quit`) | Leave |
 
 ### Keys
@@ -328,15 +337,17 @@ turn in the same conversation.
 |---|---|
 | Enter | Send |
 | Shift+Enter / Ctrl+J / Alt+Enter | New line. `App/tui/keys.py` patches Textual's Windows input so Shift+Enter works |
-| Esc | Interrupt the turn (press twice to stop waiting). In a dialog: deny or cancel |
+| Esc | Close Glance, answer a waiting card with its default, else interrupt the turn (press twice to stop waiting) |
 | Ctrl+C | Interrupt while busy, clear the box, or quit when pressed twice on an empty box |
 | Ctrl+D (Ctrl+Q) | Quit. A pending approval is answered no and a running turn is cancelled |
 | Tab | Complete the highlighted slash command while typing; on an empty box, cycle mode Chat / Auto / Plan |
-| Ctrl+P | Command palette |
-| Ctrl+B | Side panel |
+| Ctrl+P / Ctrl+L | Finder on commands (`/`) / on conversations (`#`) |
+| Ctrl+G (Ctrl+B) | Glance |
+| y / a / n, 1–9 | Answer the card waiting on you (Tab first while typing) |
+| 1–3 | Home: resume a recent conversation |
 | Ctrl+T | Show / hide thinking |
-| Ctrl+O | Expand the last tool output |
-| Ctrl+L / Ctrl+K | Sessions / model |
+| Ctrl+O | Expand the running step's output, or open / fold the newest tool tree |
+| Ctrl+K | Model |
 | PageUp / PageDown, Ctrl+Home / Ctrl+End | Scroll the conversation |
 | F1 | Key list |
 
@@ -545,7 +556,7 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
      While this turn's background commands run, each later tool result carries a
      compact `services` field only when something new happened: new
      error/warning lines (at most 8 per command) and exit codes. The model never
-     has to spend a round polling; the TUI side panel lists running services.
+     has to spend a round polling; the TUI's Glance lists running services.
 6. **Permissions.** `tools/registry.py` (`requer_confirmacao`) marks risky calls,
    and `tools/permissions.py` applies the level (table below). Approvals go to
    the client that owns the task. A declined call is final, and the same call
