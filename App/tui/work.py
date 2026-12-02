@@ -14,7 +14,8 @@ from App.tui.glyphs import g
 from App.tui.widgets import Block, ToolLine
 
 TICK_SECONDS = 0.25  # How often running steps redraw their spinner and elapsed time.
-NAME_WIDTH_CAP = 14  # The tool-name column never grows past this.
+NAME_WIDTH_CAP = 14  # The tool-name column never grows past this...
+NAME_WIDTH_MIN = 11  # ...and is at least this wide, so groups line up (len('run_command')).
 
 
 def tool_name(name) -> str:
@@ -30,7 +31,8 @@ def _seconds(total: float) -> str:
 
 
 def summary_text(steps) -> tuple:
-    """('7 steps · file_ops 5 · run_command 2 · 4.5s', failed) for [(name, state, seconds), ...]."""
+    """('7 steps · file_ops 5 · run_command 2 · 4.5s', failed, stopped) for [(name, state, seconds)];
+    a step cut off by the end of the turn is 'stopped', not failed."""
     counts = {}
     for name, _state, _seconds_taken in steps:
         counts[name] = counts.get(name, 0) + 1
@@ -41,7 +43,8 @@ def summary_text(steps) -> tuple:
     if known:
         parts.append(_seconds(sum(known)))
     failed = sum(1 for _name, state, _s in steps if state == 'error')
-    return ' · '.join(parts), failed
+    stopped = sum(1 for _name, state, _s in steps if state == 'stopped')
+    return ' · '.join(parts), failed, stopped
 
 
 def _plural(n: int, word: str, more: bool = False) -> str:
@@ -130,12 +133,14 @@ class GroupSummary(Block):
         self.group = group
 
     def content(self, colours):
-        text, failed = summary_text(self.group.steps())
+        text, failed, stopped = summary_text(self.group.steps())
         line = Text(no_wrap=True, overflow='ellipsis')
         line.append(g('closed' if self.group.folded else 'open') + ' ', style=colours['verna-faint'])
         line.append(text, style=colours['verna-muted'])
         if failed:
             line.append(f' · {failed} failed', style=colours['error'])
+        if stopped:
+            line.append(f' · {stopped} stopped', style=colours['verna-faint'])
         return line
 
     def on_click(self) -> None:
@@ -167,7 +172,8 @@ class ToolGroup(Vertical):
     @property
     def name_width(self) -> int:
         """The tool-name column: the longest name in the group, capped."""
-        return min(NAME_WIDTH_CAP, max((len(tool_name(line.tool)) for line in self.lines), default=0))
+        longest = max((len(tool_name(line.tool)) for line in self.lines), default=0)
+        return min(NAME_WIDTH_CAP, max(NAME_WIDTH_MIN, longest))
 
     def add_line(self, line: ToolLine) -> ToolLine:
         widened = len(tool_name(line.tool)) > self.name_width and self.name_width < NAME_WIDTH_CAP
@@ -184,7 +190,8 @@ class ToolGroup(Vertical):
         return line
 
     def steps(self) -> list:
-        return [(tool_name(line.tool), line.state, line.duration) for line in self.lines]
+        return [(tool_name(line.tool), 'stopped' if line.state == 'error' and line.reason == 'cancelled' else line.state,
+                 line.duration) for line in self.lines]
 
     @property
     def failed(self) -> int:
@@ -192,8 +199,8 @@ class ToolGroup(Vertical):
 
     @property
     def summary_plain(self) -> str:
-        text, failed = summary_text(self.steps())
-        return text + (f' · {failed} failed' if failed else '')
+        text, failed, stopped = summary_text(self.steps())
+        return text + (f' · {failed} failed' if failed else '') + (f' · {stopped} stopped' if stopped else '')
 
     def _tick(self) -> None:
         running = [line for line in self.lines if line.state == 'running']

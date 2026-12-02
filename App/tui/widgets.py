@@ -510,7 +510,15 @@ class ToolLine(Block):
         return g('last') if self.last else g('branch')
 
     def _target(self) -> str:
-        return self.summary
+        """The summary without the '$ ' a command carries (the tool column already says so)."""
+        return self.summary[2:] if self.summary.startswith('$ ') else self.summary
+
+    def _reason(self) -> str:
+        """The failure reason, without an 'exit code N' the fact column already shows."""
+        reason = self.reason
+        if self.fact.startswith('exit ') and reason.lower().startswith('exit code'):
+            reason = reason.split(':', 1)[1].strip() if ':' in reason else ''
+        return reason
 
     def _fact(self) -> str:
         if self.counts is not None:
@@ -536,8 +544,8 @@ class ToolLine(Block):
             text += ' ' + self._fact()
         if self.state == 'ok' and isinstance(self.duration, (int, float)):
             text += f' {self.duration:.1f}s'
-        if self.state == 'error' and self.reason:
-            text += '\n' + self.reason
+        if self.state == 'error' and self._reason():
+            text += '\n' + self._reason()
         return text
 
     def content(self, colours):
@@ -548,7 +556,7 @@ class ToolLine(Block):
         label = self.name + (' ' + g('fail') if failed else '')
         left.append(label.ljust(self._name_width() + (2 if failed else 0)) + '  ',
                     style=colours['error'] if failed else colours['verna-muted'])
-        left.append(self.summary, style=colours['foreground'])
+        left.append(self._target(), style=colours['foreground'])
         right = Text(no_wrap=True)
         if self.counts is not None:
             right.append(f'+{self.counts[0]}', style=colours['diff-add'])
@@ -563,11 +571,11 @@ class ToolLine(Block):
         grid.add_column(ratio=1, no_wrap=True)
         grid.add_column(justify='right', no_wrap=True)
         grid.add_row(left, right)
-        if failed and self.reason:
+        if failed and self._reason():
             rail = '  ' if self.last else g('pipe') + ' '
             reason = Text(no_wrap=True, overflow='ellipsis')
             reason.append(rail + '  ', style=colours['verna-faint'])
-            reason.append(self.reason, style=colours['error'])
+            reason.append(self._reason(), style=colours['error'])
             return Group(grid, reason)
         return grid
 

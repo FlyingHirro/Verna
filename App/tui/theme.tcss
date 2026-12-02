@@ -165,10 +165,16 @@ UserMessage {
     width: 100%;
 }
 
+/* Rhythm: a turn's work (thinking lines, tool steps, plan) is one dense log with no blank
+   rows; prose, cards and the receipt get one blank row around them (margins collapse). */
 AnswerBlock {
-    margin: 0 0 1 0;
+    margin: 1 0 1 0;
     padding: 0;
     background: transparent;
+}
+
+AnswerBlock:first-child, .card:first-child {
+    margin-top: 0;
 }
 
 AnswerBlock > MarkdownBlock:last-child {
@@ -176,8 +182,8 @@ AnswerBlock > MarkdownBlock:last-child {
 }
 
 ThinkingLine {
-    padding: 0 0 0 1;
-    margin: 0 0 1 0;
+    padding: 0;
+    margin: 0;
 }
 
 ToolLine {
@@ -185,7 +191,7 @@ ToolLine {
 }
 
 .tool-group {
-    margin: 0 0 1 0;
+    margin: 0;
 }
 
 /* Inside a tool group a diff preview or expanded output sits under its step, unboxed. */
@@ -208,7 +214,7 @@ ToolBlock.-error {
 }
 
 PlanChecklist {
-    margin: 0 0 1 0;
+    margin: 0;
     padding: 0 2;
     border-left: outer $verna-faint;
 }
@@ -223,7 +229,7 @@ PlanChecklist {
 Receipt {
     width: 100%;
     content-align: right top;
-    margin: 0 0 1 0;
+    margin: 1 0 0 0;
 }
 
 StatusNote {
@@ -289,7 +295,7 @@ HelpModal {
 
 /* An approval / menu / plan card in the transcript (its border is drawn by the card). */
 .card {
-    margin: 0 0 1 0;
+    margin: 1 0 1 0;
 }
 
 .modal-title {

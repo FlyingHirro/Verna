@@ -12,9 +12,14 @@ class WorkTests(unittest.TestCase):
     def test_summary_counts_by_tool_name_with_total_time(self):
         from App.tui import work
         steps = [('file_ops', 'ok', 0.1)] * 5 + [('run_command', 'error', 3.0), ('run_command', 'ok', 1.0)]
-        self.assertEqual(work.summary_text(steps), ('7 steps · file_ops 5 · run_command 2 · 4.5s', 1))
-        self.assertEqual(work.summary_text([('grep', 'ok', None)]), ('1 step · grep 1', 0))
-        self.assertEqual(work.summary_text([('grep', 'ok', 75.0)]), ('1 step · grep 1 · 1m 15s', 0))
+        self.assertEqual(work.summary_text(steps), ('7 steps · file_ops 5 · run_command 2 · 4.5s', 1, 0))
+        self.assertEqual(work.summary_text([('grep', 'ok', None)]), ('1 step · grep 1', 0, 0))
+        self.assertEqual(work.summary_text([('grep', 'ok', 75.0)]), ('1 step · grep 1 · 1m 15s', 0, 0))
+
+    def test_summary_counts_stopped_steps_apart(self):
+        from App.tui import work
+        steps = [('run_command', 'error', 1.0), ('run_command', 'stopped', None)]
+        self.assertEqual(work.summary_text(steps), ('2 steps · run_command 2 · 1.0s', 1, 1))
 
     def test_tool_name(self):
         from App.tui import work

@@ -268,6 +268,22 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             line = self.transcript(app).query_one(ToolGroup).lines[0]
             self.assertTrue(line.plain.startswith('└ file_ops read VERNA.md 2 lines '), line.plain)
 
+    async def test_failed_command_row_is_not_repeated(self):
+        from App.tui.work import ToolGroup
+        failed = {'result_version': 1, 'ok': False, 'status': 'error', 'error': {'code': 'error', 'message': 'exit code 1'},
+                  'data': {'exit_code': 1, 'running': False, 'exit_code_expected': False}}
+        session = ScriptSession([tool('run_command', {'argv': ['npm', 'test']}),
+                                 tool('run_command', failed, done=True, status='error')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            group = self.transcript(app).query_one(ToolGroup)
+            group.toggle()
+            await pilot.pause()
+            self.assertEqual(group.lines[0].plain.split(chr(10)), [group.lines[0].plain])  # No second line.
+            self.assertTrue(group.lines[0].plain.startswith('└ run_command ✗ npm test exit 1'), group.lines[0].plain)
+
     async def test_text_between_tools_starts_new_group(self):
         from App.tui.work import ToolGroup
         ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}
@@ -432,6 +448,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             group = self.transcript(app).query_one(ToolGroup)
             self.assertEqual([line.state for line in group.lines], ['error'])
             self.assertIn('cancelled', group.lines[0].plain)
+            self.assertTrue(group.summary_plain.endswith('· 1 stopped'), group.summary_plain)
             await pilot.pause(0.6)
             self.assertIsNone(group._timer)
 
