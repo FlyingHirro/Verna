@@ -33,8 +33,8 @@ from App.tui.changes import ChangesModal, UndoModal, changed_rows, changed_tasks
 from App.tui.chat import ChatScreen
 from App.tui.cards import ApprovalCard, Card, MenuCard, PlanCard
 from App.tui.modals import HelpModal
-from App.tui.palette import VernaCommands
-from App.tui.pickers import (NEW_CONVERSATION, FileFinderModal, ListModal, PickerModal, SessionsModal,
+from App.tui import pickers
+from App.tui.pickers import (ListModal, PickerModal,
                              SkillsModal)
 from App.tui.screens import PALETTE, HomeScreen, git_branch
 
@@ -242,13 +242,13 @@ class VernaApp(App):
 
     CSS_PATH = 'theme.tcss'
     TITLE = 'Verna'
-    ENABLE_COMMAND_PALETTE = True
-    COMMANDS = {VernaCommands}
+    ENABLE_COMMAND_PALETTE = False  # Ctrl+P opens the finder on commands instead.
     BINDINGS = [
         Binding('tab', 'cycle_mode', 'modes', priority=True, show=False),
         Binding('ctrl+d', 'quit_app', 'quit', priority=True, show=False),
         Binding('ctrl+c', 'ctrl_c', 'interrupt / quit', priority=True, show=False),
         Binding('f1', 'help', 'keys', priority=True, show=False),
+        Binding('ctrl+p', "open_finder('/')", 'finder', priority=True, show=False),
         Binding('ctrl+g', 'toggle_glance', 'glance', priority=True, show=False),
         Binding('ctrl+b', 'toggle_glance', 'glance', priority=True, show=False),
         Binding('ctrl+l', 'sessions', 'sessions', priority=True, show=False),
@@ -290,6 +290,7 @@ class VernaApp(App):
         self._request = None      # (waiting Card, its reply) while an approval/menu waits.
         self._local_card = None   # A card of the app's own (a plan-mode turn's), not a host request.
         self._custom_for = None   # The menu card the next submitted line answers.
+        self._finder_cache = {}   # 'files' / 'conversations' -> rows (None while loading).
         self._expired = set()     # Request ids the host closed before their dialog opened.
         self._last_ctrl_c = 0.0
         self._quitting = False
@@ -337,7 +338,7 @@ class VernaApp(App):
             # A worker task, not a callback: submit awaits the screen switch.
             self.run_worker(self.submit(self.options.prompt), group='initial-prompt', exit_on_error=False)
         elif self.options.resume is True and commands.current_conversation(self.session) is None:
-            self.action_sessions(from_queue=True)  # `verna -r` without an id: pick one of this folder's chats.
+            self.call_after_refresh(self.open_finder, '#')  # `verna -r` without an id: pick a chat.
 
     def on_print(self, event: events.Print) -> None:
         """Engine diagnostics printed while the app runs go to the CLI's engine log."""
@@ -790,40 +791,66 @@ class VernaApp(App):
 
     # @ file finder
 
-    def on_prompt_input_mention_requested(self, message) -> None:
-        self.open_file_finder(message.input, '@')
+    def action_open_finder(self, prefix: str = '/') -> None:
+        self.open_finder(prefix)
 
-    def open_file_finder(self, prompt, inserted: str = '') -> None:
-        """Search the folder's files; the chosen path goes after ``inserted`` (the '@' just
-        typed), and cancelling removes ``inserted`` again."""
-        if self.list_modal_open():
+    def open_finder(self, prefix: str = '/') -> None:
+        """Ctrl+P ('/') and Ctrl+L ('#'): start a finder search in the empty prompt."""
+        prompt = next(iter(self.screen.query('#prompt')), None)
+        if prompt is None:
             return
+        if not prompt.text.strip():
+            prompt.load_text(prefix)
+            prompt.move_cursor(prompt.document.end)
+        prompt.focus()
+        prompt.sync_hints()
 
-        def chosen(path, prompt=prompt):
-            if not prompt.is_mounted:
-                return
-            if path:
-                prompt.insert(path + ' ')
-            elif inserted:
-                row, column = prompt.cursor_location
-                start = column - len(inserted)
-                if start >= 0 and prompt.document.get_line(row)[start:column] == inserted:
-                    prompt.delete((row, start), (row, column))
-            prompt.focus()
+    def finder_source(self, kind: str) -> tuple:
+        """(rows, still loading) for the finder: the folder's files or its conversations, each
+        loaded once in the background (a scan never blocks typing)."""
+        cache = self._finder_cache
+        if kind not in cache:
+            cache[kind] = None
+            loader = self._scan_files if kind == 'files' else self._list_conversations
+            self.in_thread(loader, 'finder-' + kind)
+        rows = cache[kind]
+        return (rows or []), rows is None
 
-        self.push_screen(FileFinderModal(str(self.session.folder)), callback=chosen)
+    def _scan_files(self) -> None:
+        try:
+            rows = pickers.list_files(str(self.session.folder))
+        except Exception:
+            rows = []
+        self._from_worker(self._finder_loaded, 'files', rows)
+
+    def _list_conversations(self) -> None:
+        try:
+            listing = getattr(self.session.client, 'conversations', None)
+            rows = listing(self.session.folder) or [] if listing is not None else []
+        except Exception:
+            rows = []
+        self._from_worker(self._finder_loaded, 'conversations', rows)
+
+    def _finder_loaded(self, kind: str, rows) -> None:
+        self._finder_cache[kind] = list(rows)
+        for sheet in self.screen.query('#finder'):
+            sheet.refresh_results()
+
+    def changed_paths(self) -> frozenset:
+        return frozenset(path for _state, path, _a, _r in self.changed_files)
 
     def action_files(self) -> None:
+        """The palette's Files entry: type '@' (with a space before it when needed)."""
         prompt = next(iter(self.screen.query('#prompt')), None)
         if prompt is None:
             return
         row, column = prompt.cursor_location
         line = prompt.document.get_line(row)
-        if self.list_modal_open():
+        if line[:column].endswith('@'):
+            prompt.focus()
             return
-        inserted = '@' if column == 0 or line[column - 1:column].isspace() else ' @'
-        prompt.insert(inserted)
-        self.open_file_finder(prompt, inserted)
+        prompt.insert('@' if column == 0 or line[column - 1:column].isspace() else ' @')
+        prompt.focus()
 
     # --- turns ---------------------------------------------------------------
 
@@ -1193,37 +1220,9 @@ class VernaApp(App):
         self.run_command_line('/model')
 
     def action_sessions(self, from_queue: bool = False) -> None:
-        if not from_queue and self.must_wait():
-            self.queue('/sessions')
-            return
-        if self.list_modal_open():
-            return
-        self._inflight += 1  # Ends when the modal is answered (and what it started is done).
-        self.in_thread(self._load_sessions, 'sessions')
-
-    def _load_sessions(self) -> None:
-        session = self.session
-        try:
-            convs = session.client.conversations(session.folder) or []
-        except HostLost:
-            self._from_worker(self._lost_during_command)
-            self._from_worker(self._end_work)
-            return
-        except Exception as exc:
-            self._from_worker(self.notify, f'Could not list the conversations: {exc}', severity='error')
-            self._from_worker(self._end_work)
-            return
-        self._from_worker(self._open_sessions, convs, commands.current_conversation(session))
-
-    def _open_sessions(self, convs, current) -> None:
-        def chosen(value):
-            if value == NEW_CONVERSATION:
-                self.call_later(self.handle_line, '/new', from_queue=True)
-            elif value is not None:
-                self.work(lambda: self._command('resume', f'/resume {value}'))
-            self._end_work()
-
-        self.push_screen(SessionsModal(convs, current=current), callback=chosen)
+        """Ctrl+L, /sessions: the finder on this folder's conversations (listed fresh)."""
+        self._finder_cache.pop('conversations', None)
+        self.open_finder('#')
 
     def action_skills(self, from_queue: bool = False) -> None:
         if not from_queue and self.must_wait():

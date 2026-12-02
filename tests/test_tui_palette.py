@@ -137,7 +137,6 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
                [n.plain for n in app.chat.transcript.query(CommandOutput)]
 
     async def test_palette_lists_every_cli_command(self):
-        from textual.command import CommandPalette
         from App.tui import palette
         session = rich_session(self.folder)
         app = self.app(session)
@@ -154,12 +153,13 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('/' + name, names)
             model = next(e for e in palette.entries(app) if e.name == '/model')
             self.assertEqual(model.key, 'ctrl+k')
-            await pilot.press('ctrl+p')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, CommandPalette))
-            await pilot.press(*'theme')
+            await pilot.press('ctrl+p')  # The finder, on commands.
+            await pilot.pause()
+            await pilot.press(*'them')
             await pilot.pause(0.3)
+            self.assertIn('/theme', app.screen.query_one('#finder').plain)
             with tempfile.TemporaryDirectory() as shots:
-                app.save_screenshot('palette.svg', path=shots)
+                app.save_screenshot('finder.svg', path=shots)
             await pilot.press('escape')
 
     async def test_slash_model_opens_picker_and_switches(self):
@@ -277,31 +277,6 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press('escape')
             await self.wait_for(pilot, lambda: not app.queued and not app._inflight)
 
-    async def test_sessions_modal_opens_conversation(self):
-        from App.tui.pickers import SessionsModal
-        session = rich_session(self.folder)
-        app = self.app(session)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            await pilot.press('ctrl+l')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, SessionsModal))
-            await pilot.press(*'fix')  # Search narrows the list.
-            await pilot.pause(0.1)
-            self.assertEqual(app.screen.visible_ids(), [7])
-            await pilot.press('enter')
-            await self.wait_for(pilot, lambda: session.conversation_id == 7)
-            await self.wait_for(pilot, lambda: app.chat is not None and app.screen is app.chat
-                                and any(w.plain == 'why red?' for w in app.chat.transcript.query('UserMessage')))
-            self.assertIn(('conversation', 'open', {'conversation_id': 7}), session.client.calls)
-
-    async def test_bare_resume_opens_sessions_modal_at_start(self):
-        from App.tui.pickers import SessionsModal
-        session = rich_session(self.folder)
-        app = self.app(session, options=cli_args.Options(resume=True))
-        async with app.run_test(size=(100, 30)) as pilot:
-            await self.wait_for(pilot, lambda: isinstance(app.screen, SessionsModal))
-            await pilot.press('escape')
-
     async def test_skills_modal_toggles(self):
         from App.tui.pickers import SkillsModal
         session = rich_session(self.folder)
@@ -318,8 +293,8 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press('enter')
             await self.wait_for(pilot, lambda: ('set_skill', 'tdd', False) in session.client.calls)
 
-    async def test_file_finder_inserts_relative_path_and_skips_vendor_dirs(self):
-        from App.tui.pickers import FileFinderModal, list_files
+    async def test_list_files_skips_vendor_dirs(self):
+        from App.tui.pickers import list_files
         root = Path(self.folder)
         for rel in ('src/app.py', 'src/util.py', 'README.md', 'node_modules/x/app.js', '.git/config',
                     '.venv/lib/site.py', '__pycache__/a.pyc', 'dist/app.js', 'build/app.js'):
@@ -329,18 +304,19 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
         files = list_files(self.folder)
         self.assertEqual(sorted(files), ['README.md', 'src/app.py', 'src/util.py'])
         self.assertEqual(len(list_files(self.folder, limit=2)), 2)
+
+    async def test_palette_files_entry_adds_one_at(self):
         session = rich_session(self.folder)
         app = self.app(session)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            await pilot.press(*'look at ', '@')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, FileFinderModal))
-            await self.wait_for(pilot, lambda: app.screen.loaded)
-            await pilot.press(*'util')
-            await pilot.pause(0.1)
-            await pilot.press('enter')
-            await self.wait_for(pilot, lambda: not isinstance(app.screen, FileFinderModal))
-            self.assertEqual(app.screen.query_one('#prompt').text, 'look at @src/util.py ')
+            await pilot.press(*'look at')
+            app.action_files()  # From the palette: ' @' is added and the finder opens on files.
+            await pilot.pause()
+            app.action_files()  # Never a second '@'.
+            await pilot.pause()
+            self.assertEqual(app.screen.query_one('#prompt').text, 'look at @')
+            self.assertEqual(app.screen.query_one('#finder').scope, 'files')
 
     async def test_copy_and_export(self):
         session = rich_session(self.folder, [delta('The **answer**.')])
@@ -555,7 +531,7 @@ class ReviewFixTests(PaletteTests):
         self.assertIsNone(picked['value'])
 
     async def test_changing_commands_wait_for_the_turn(self):
-        from App.tui.pickers import PickerModal, SessionsModal
+        from App.tui.pickers import PickerModal
         from App.tui.widgets import CommandOutput
         session = rich_session(self.folder, [delta('working')], block=True)
         session.block_seconds = 30
@@ -565,21 +541,18 @@ class ReviewFixTests(PaletteTests):
             await self.type_line(pilot, 'go')
             await self.wait_for(pilot, lambda: app.runner.busy and app.chat is not None)
             await self.type_line(pilot, '/model')
-            await pilot.press('ctrl+l')
             await self.type_line(pilot, '/context')  # Read-only: runs now.
             await self.wait_for(pilot, lambda: any('Context:' in w.plain
                                                    for w in app.chat.transcript.query(CommandOutput)))
             self.assertNotIsInstance(app.screen, PickerModal)
-            self.assertEqual(app.queued, ['/model', '/sessions'])
+            self.assertEqual(app.queued, ['/model'])
             self.assertIn('Queued: /model', self.notes(app))
             self.assertNotIn('set_model', [c[0] for c in session.client.calls])
             session.release.set()
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             await self.wait_for(pilot, lambda: isinstance(app.screen, PickerModal))  # /model, after the turn.
             await pilot.press('down', 'enter')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, SessionsModal))  # Then Ctrl+L.
-            self.assertIn(('set_model', r'C:\models\gemma-12b.gguf'), session.client.calls)
-            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: ('set_model', r'C:\models\gemma-12b.gguf') in session.client.calls)
             await self.wait_for(pilot, lambda: not app.queued and not app._inflight)
         self.assertEqual([c['text'] for c in session.calls], ['go'])
 
@@ -627,27 +600,6 @@ class ReviewFixTests(PaletteTests):
         self.assertTrue(second.closed)
         self.assertTrue(conn.closed)
         self.assertNotIn(second, app.created)
-
-    async def test_cancelled_file_finder_removes_the_at(self):
-        from App.tui.pickers import FileFinderModal
-        session = rich_session(self.folder)
-        app = self.app(session)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            await pilot.press(*'look at ', '@')
-            await self.wait_for(pilot, lambda: isinstance(app.screen, FileFinderModal))
-            await pilot.press('escape')
-            await self.wait_for(pilot, lambda: not isinstance(app.screen, FileFinderModal))
-            self.assertEqual(app.screen.query_one('#prompt').text, 'look at ')
-            app.action_files()  # From the palette: '@' (or ' @') is added, and removed on cancel.
-            await self.wait_for(pilot, lambda: isinstance(app.screen, FileFinderModal))
-            app.action_files()  # Never a second finder on top.
-            await pilot.pause()
-            self.assertEqual(sum(isinstance(s, FileFinderModal) for s in app.screen_stack), 1)
-            await pilot.press('escape')
-            await self.wait_for(pilot, lambda: not isinstance(app.screen, FileFinderModal))
-            self.assertEqual(app.screen.query_one('#prompt').text, 'look at ')
-
 
 class LifecycleFixTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

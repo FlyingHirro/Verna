@@ -12,7 +12,8 @@ from App.cli import commands
 from App.tui import logo
 from App.tui.bars import HintLine
 from App.tui.glyphs import g
-from App.tui.widgets import PALETTE, CommandHints, PromptInput, palette
+from App.tui.finder import FinderSheet
+from App.tui.widgets import PALETTE, PromptInput, palette
 
 PLACEHOLDER = 'Ask anything… "Fix the failing tests"'
 TIP_SECONDS = 15
@@ -100,7 +101,7 @@ class HomeScreen(Screen):
         yield Static(id='home-top')
         with Vertical(id='home'):
             yield Logo(id='logo')
-            yield CommandHints(id='command-hints')
+            yield FinderSheet(id='finder')
             with Vertical(id='dock'):
                 with Horizontal(id='prompt-row'):
                     yield Static(id='sigil')

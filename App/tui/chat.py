@@ -16,6 +16,7 @@ from App.cli.render import parse_args, tool_ok, tool_summary
 from App.tui.bars import HintLine, PlanStrip, Ribbon
 from App.tui.cost import cached_share
 from App.tui.screens import show_sigil
+from App.tui.finder import FinderSheet
 from App.tui.glance import GlanceSheet, Services
 
 INCOMPLETE_TEXT = {
@@ -24,7 +25,7 @@ INCOMPLETE_TEXT = {
     'plan_pending': 'Finished with plan steps still pending.',
     '': 'Finished, but Verna marked the task incomplete.',
 }
-from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, CommandHints, PromptInput, Transcript,
+from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, PromptInput, Transcript,
                              is_plan_tool, tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
@@ -60,7 +61,7 @@ class ChatScreen(Screen):
                 yield Transcript(id='transcript')
                 yield GlanceSheet(id='glance')
                 yield PlanStrip(id='plan-strip')
-                yield CommandHints(id='command-hints')
+                yield FinderSheet(id='finder')
                 with Vertical(id='dock'):
                     with Horizontal(id='prompt-row'):
                         yield Static(id='sigil')
@@ -309,7 +310,7 @@ class ChatScreen(Screen):
     def action_interrupt(self) -> None:
         """Esc while busy: cancel the turn (again: stop waiting for it). Off the UI thread,
         since cancelling talks to the host. Esc also closes the command autofill."""
-        self.query_one(CommandHints).hide()
+        self.query_one(FinderSheet).hide()
         if self.glance.display:
             self.glance.display = False  # Esc closes Glance first.
             self.show_hints()

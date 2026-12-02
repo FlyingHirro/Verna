@@ -1,14 +1,10 @@
-"""The Ctrl+P command palette: every CLI slash command (``App.cli.commands.COMMANDS``) plus the
-full-screen app's own actions, with fuzzy search and key hints."""
+"""Every CLI slash command (``App.cli.commands.COMMANDS``) plus the full-screen app's own actions,
+with descriptions and key hints, for the finder (``App.tui.finder``)."""
 from dataclasses import dataclass
 from typing import Callable
 
-from rich.text import Text
-from textual.content import Content
-from textual.command import DiscoveryHit, Hit, Hits, Provider
 
 from App.cli import commands
-from App.tui.widgets import palette
 
 DESCRIPTIONS = {
     'help': 'Show the commands',
@@ -70,31 +66,3 @@ def entries(app) -> list:
         items.append(Entry('/' + name, what[:1].upper() + what[1:], TUI_COMMAND_KEYS.get(name, ''),
                            lambda name=name: app.run_command_line(f'/{name}')))
     return items
-
-
-def _display(app, entry: Entry, name: Content) -> Content:
-    """The command name (matched letters highlighted) and its key in the muted colour."""
-    if not entry.key:
-        return name
-    return name + Content.from_rich_text(Text('  ' + entry.key, style=palette(app)['verna-muted']))
-
-
-class VernaCommands(Provider):
-    """Command palette provider for ``VernaApp``."""
-
-    async def discover(self) -> Hits:
-        for entry in entries(self.app):
-            yield DiscoveryHit(_display(self.app, entry, Content(entry.name)), entry.run, text=entry.name,
-                               help=entry.help)
-
-    async def search(self, query: str) -> Hits:
-        matcher = self.matcher(query)
-        for entry in entries(self.app):
-            score = matcher.match(entry.name)
-            if score <= 0:
-                score = matcher.match(entry.help) * 0.5
-                name = Content(entry.name)
-            else:
-                name = matcher.highlight(entry.name)
-            if score > 0:
-                yield Hit(score, _display(self.app, entry, name), entry.run, text=entry.name, help=entry.help)

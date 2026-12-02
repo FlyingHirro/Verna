@@ -1,12 +1,10 @@
 """Searchable list dialogs: ``PickerModal`` (the ``pick`` of slash commands: models, effort,
-permission, themes), ``SessionsModal`` (this folder's conversations), ``SkillsModal`` and
-``FileFinderModal`` (``@`` in the prompt).
+permission, themes) and ``SkillsModal``. ``list_files`` and ``match_score`` also serve the finder.
 
 Each is a card with a search box over a list; the current item is marked with ``●``. Typing
 filters (substring first, then in-order letters), ↑↓ move, Enter chooses, Esc cancels (None).
 """
 import os
-import threading
 import time
 
 from rich.text import Text
@@ -191,33 +189,6 @@ def _when(ts) -> str:
         return ''
 
 
-NEW_CONVERSATION = 'new'
-
-
-class SessionsModal(ListModal):
-    """This folder's conversations (title, last activity, messages when known); returns the
-    chosen conversation id, or ``'new'``."""
-
-    placeholder = 'Search conversations'
-
-    def __init__(self, conversations, *, current=None, **kwargs):
-        items = [(NEW_CONVERSATION, '+ New conversation', '')]
-        for conv in conversations or []:
-            if not isinstance(conv, dict) or conv.get('id') is None:
-                continue
-            parts = [_when(conv.get('atualizado_em') or conv.get('updated_at'))]
-            count = conv.get('messages', conv.get('mensagens'))
-            if isinstance(count, int):
-                parts.append(f'{count} messages')
-            parts.append(f"#{conv['id']}")
-            items.append((conv['id'], conv.get('titulo') or conv.get('title') or 'Untitled',
-                          ' · '.join(p for p in parts if p)))
-        super().__init__('Sessions', items, current=current, **kwargs)
-
-    def visible_ids(self) -> list:
-        return [value for value in self.shown if value != NEW_CONVERSATION]
-
-
 class SkillsModal(ListModal):
     """Skills with their descriptions, active ones marked; returns the skill to turn on / off."""
 
@@ -236,44 +207,3 @@ class SkillsModal(ListModal):
     @property
     def text(self) -> str:
         return '\n'.join(f'{name}  {detail}' for name, _label, detail in self.items)
-
-
-class FileFinderModal(ListModal):
-    """Fuzzy search over the folder's files; returns a '/'-separated relative path."""
-
-    placeholder = 'Search files'
-
-    def __init__(self, folder: str, **kwargs):
-        super().__init__('Attach a file', **kwargs)
-        self.folder = folder
-        self.loaded = False
-        self.stop = threading.Event()  # Set when the dialog closes: the scan ends early.
-
-    def on_mount(self) -> None:
-        super().on_mount()
-        self.run_worker(self._scan, thread=True, group='file-finder', exit_on_error=False)
-
-    def on_unmount(self) -> None:
-        self.stop.set()
-
-    def dismiss(self, result=None):
-        self.stop.set()
-        return super().dismiss(result)
-
-    def _scan(self) -> None:
-        try:
-            files = list_files(self.folder, stop=self.stop)
-        except OSError:
-            files = []
-        if self.stop.is_set() or not self.app.is_running:
-            return
-        try:
-            self.app.call_from_thread(self._loaded, files)
-        except Exception:
-            pass
-
-    def _loaded(self, files) -> None:
-        if not self.is_mounted:
-            return
-        self.set_items([(path, path, '') for path in files])
-        self.loaded = True

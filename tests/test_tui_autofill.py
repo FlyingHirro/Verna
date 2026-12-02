@@ -39,7 +39,7 @@ class AutofillTests(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
 
     def hints(self, app):
-        return app.screen.query_one('#command-hints')
+        return app.screen.query_one('#finder')
 
     def prompt(self, app):
         return app.screen.query_one('#prompt')

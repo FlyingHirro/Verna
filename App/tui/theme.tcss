@@ -248,7 +248,7 @@ ChatScreen #hints {
 
 /* Room for MAX_LINES rows + the '… N more' line + the border, capped against the screen so a
    short terminal never pushes the prompt off it; the widget sizes itself to what fits. */
-CommandHints {
+FinderSheet {
     width: 100%;
     max-width: 78;
     height: auto;
@@ -259,7 +259,7 @@ CommandHints {
     padding: 0 1;
 }
 
-#chat-main #command-hints {
+#chat-main #finder {
     max-width: 100%;
     margin: 0 2 1 2;
 }
@@ -386,7 +386,7 @@ CommandOutput {
 
 /* --- pickers: models, effort, sessions, skills, files, themes ------------- */
 
-PickerModal, SessionsModal, SkillsModal, FileFinderModal, ChangesModal, UndoModal {
+PickerModal, SkillsModal, ChangesModal, UndoModal {
     align: center middle;
     background: $background 70%;
 }
