@@ -931,6 +931,21 @@ Run a single module with
 `.\.venv\Scripts\python.exe -m unittest tests.test_local_host -v`. Pyright comes
 from `requirements-dev.txt`.
 
+The serial run uses one core. To spread the suite over every core instead:
+
+```powershell
+.\.venv\Scripts\python.exe bin\parallel_tests.py
+```
+
+Each test module runs whole in its own process, loaded as `unittest discover`
+loads it, so module-level patches behave as in a serial run. Modules that were
+slowest last time start first (timings in `.cache\test-durations.json`). Name
+modules or globs to run a subset (`bin\parallel_tests.py test_engine "test_tui_*"`),
+or use `-p PATTERN`, `-j N` (default: CPU count), `--timeout SECONDS` per module
+and `-v` for full tracebacks. The summary lists every failing test id with its
+module and worker, and the exit code is non-zero on any failure. Per-module logs
+stay in a temp folder after a failed run.
+
 ### Test conventions
 
 - Tests use `unittest` (discoverable by pytest too), with temporary databases
