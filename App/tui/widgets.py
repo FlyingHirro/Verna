@@ -181,9 +181,14 @@ class PromptInput(TextArea):
         if hints is None:
             return
         item = hints.chosen()
-        if item is not None and item.kind == 'file' and hints.span is not None:
-            row, start, end = hints.span
-            result = self.replace(item.value + ' ', (row, start), (row, end))
+        if item is not None and item.kind == 'file':
+            if hints.span is not None:  # '@word': the path replaces the word after '@'.
+                row, start, end = hints.span
+                result = self.replace(item.value + ' ', (row, start), (row, end))
+            else:  # '/query': the whole token becomes '@path '.
+                line = self.document.get_line(0)
+                lead = len(line) - len(line.lstrip())
+                result = self.replace('@' + item.value + ' ', (0, lead), (0, lead + 1 + len(hints.token)))
             self.move_cursor(result.end_location)
             hints.hide()
             return
@@ -896,6 +901,9 @@ class Transcript(VerticalScroll):
         self._close_answer()
         self._running_tools.clear()
         for group in self._turn_groups:
+            for line in group.lines:
+                if line.state == 'running':  # Cut off by a cancel: no result will come.
+                    line.finish('cancelled')
             if not group.ended:
                 group.fold()
         self._turn_groups = []

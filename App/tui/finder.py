@@ -152,6 +152,7 @@ class FinderSheet(Widget):
 
     def show_for(self, text: str, cursor=None) -> None:
         self._last = (text, cursor)
+        self.span = None
         found = trigger(text, cursor)
         if found is None:
             self.hide()
@@ -191,6 +192,7 @@ class FinderSheet(Widget):
         self.hide()
 
     def hide(self) -> None:
+        self.span = None
         self.candidates = []
         self.groups = []
         self.scanning = False

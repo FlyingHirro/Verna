@@ -781,6 +781,7 @@ class VernaApp(App):
         self._from_worker(self._shell_done, cmd, res)
 
     def _shell_done(self, cmd: str, res) -> None:
+        self._finder_cache.pop('files', None)  # A !command may have made or removed files.
         output = res.output.rstrip('\n')
         if self.chat is not None and self.chat.is_mounted:
             self.chat.transcript.shell_output(cmd, output, res.code)
@@ -930,13 +931,22 @@ class VernaApp(App):
         if self.screen is not self.chat:
             await self.switch_screen(self.chat)
 
+    def drop_local_card(self) -> None:
+        """Leaving the conversation: a waiting plan card stands down (no message is sent)."""
+        card, self._local_card = self._local_card, None
+        if card is not None and not card.done:
+            card.on_answer = None
+            card.answer('keep')
+
     async def show_home(self) -> None:
+        self.drop_local_card()
         self.chat = None
         if not isinstance(self.screen, HomeScreen):
             await self.switch_screen(HomeScreen(prompt=''))
 
     async def show_conversation(self, items) -> None:
         """A fresh chat screen with an opened conversation's saved messages."""
+        self.drop_local_card()
         self.chat = ChatScreen()
         await self.switch_screen(self.chat)
         transcript = self.chat.transcript
@@ -1064,7 +1074,9 @@ class VernaApp(App):
         if self._request is not None and not self._request[0].done:
             return self._request[0]
         card = self._local_card
-        return card if card is not None and not card.done else None
+        if card is None or card.done or not card.is_attached or card.screen is not self.screen:
+            return None
+        return card
 
     def empty_prompt_key(self, key: str) -> bool:
         """A key pressed in the empty prompt: the waiting card's keys answer it; with Glance
@@ -1130,6 +1142,7 @@ class VernaApp(App):
 
     async def on_turn_finished(self, message: TurnFinished) -> None:
         self.turns_finished += 1
+        self._finder_cache.pop('files', None)  # The turn may have made or removed files.
         result = message.result
         try:
             self.close_request()  # Cancelled with a dialog open: its answer was already 'no' / None.

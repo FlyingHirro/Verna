@@ -160,6 +160,60 @@ class FinderScreenTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await self.wait_for(pilot, lambda: 'src/util.py' in self.finder(app).plain)
 
+    async def test_escape_during_a_turn_closes_only_the_finder(self):
+        from tests.test_tui_chat import delta
+        session = rich_session(self.folder, [delta('working')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'go')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: app.runner.busy and app.chat is not None and app.screen is app.chat)
+            await pilot.press(*'/he')
+            await self.wait_for(pilot, lambda: self.finder(app).visible)
+            await pilot.press('escape')
+            await pilot.pause(0.2)
+            self.assertFalse(self.finder(app).visible)
+            self.assertEqual(session.cancels, 0)
+            self.assertEqual(self.prompt(app).text, '/he')
+            session.release.set()
+            session.cancels = 2
+
+    async def pick_file(self, app, pilot, value):
+        finder = self.finder(app)
+        await self.wait_for(pilot, lambda: any(c.value == value for c in finder.candidates))
+        while finder.chosen().value != value:
+            await pilot.press('down')
+        await pilot.press('enter')
+        await pilot.pause()
+
+    async def test_a_file_picked_from_a_slash_search_is_attached(self):
+        app = self.app(rich_session(self.folder))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'see @app')  # An earlier '@' query must not leak into the next pick.
+            await self.wait_for(pilot, lambda: self.finder(app).visible and self.finder(app).candidates)
+            self.prompt(app).clear()
+            await pilot.press(*'/util')
+            await self.pick_file(app, pilot, 'src/util.py')
+            self.assertEqual(self.prompt(app).text, '@src/util.py ')
+
+    async def test_files_made_during_a_turn_show_up_after_it(self):
+        from tests.test_tui_chat import delta
+        session = rich_session(self.folder, [delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'@uti')
+            await self.wait_for(pilot, lambda: self.finder(app).candidates)
+            self.prompt(app).clear()
+            (Path(self.folder) / 'src' / 'new_module.py').write_text('x', encoding='utf-8')
+            done = app.turns_finished
+            await pilot.press(*'hi', 'enter')
+            await self.wait_for(pilot, lambda: app.turns_finished > done)
+            await pilot.press(*'@new')
+            await self.wait_for(pilot, lambda: any(c.value == 'src/new_module.py' for c in self.finder(app).candidates))
+
     async def test_bare_resume_opens_the_finder_on_conversations(self):
         app = self.app(rich_session(self.folder), resume=True)
         async with app.run_test(size=(100, 30)) as pilot:

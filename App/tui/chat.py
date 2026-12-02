@@ -310,7 +310,10 @@ class ChatScreen(Screen):
     def action_interrupt(self) -> None:
         """Esc while busy: cancel the turn (again: stop waiting for it). Off the UI thread,
         since cancelling talks to the host. Esc also closes the command autofill."""
-        self.query_one(FinderSheet).hide()
+        finder = self.query_one(FinderSheet)
+        if finder.visible:
+            finder.dismiss()  # Esc closes the finder only; the turn and any card are left alone.
+            return
         if self.glance.display:
             self.glance.display = False  # Esc closes Glance first.
             self.show_hints()

@@ -357,6 +357,43 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(card.plain, '→ kept planning')
             self.assertIs(app.focused, app.screen.query_one('#prompt'))
 
+    async def test_plan_card_does_not_follow_to_a_new_conversation(self):
+        from App.tui.screens import HomeScreen
+        session = ScriptSession([delta('Some thoughts.')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await self.plan_mode(app, pilot)
+            await self.send(app, pilot, 'think')
+            self.assertIsNotNone(app.active_card())
+            await app.show_home()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, HomeScreen)
+            self.assertIsNone(app.active_card())
+            await pilot.press('y')
+            await pilot.pause()
+            self.assertEqual(app.screen.query_one('#prompt').text, 'y')
+            self.assertEqual(app.mode, 'plan')
+            self.assertEqual(len(session.calls), 1)
+
+    async def test_interrupted_step_stops_running(self):
+        from App.tui.work import ToolGroup
+        session = ScriptSession([tool('run_command', {'command': 'npm run dev'})], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'go')
+            await pilot.press('enter')
+            await self.wait_for(pilot, lambda: list(self.transcript(app).query(ToolGroup)))
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: session.cancels >= 1)
+            await pilot.press('escape')
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+            group = self.transcript(app).query_one(ToolGroup)
+            self.assertEqual([line.state for line in group.lines], ['error'])
+            self.assertIn('cancelled', group.lines[0].plain)
+            await pilot.pause(0.6)
+            self.assertIsNone(group._timer)
+
     async def test_chat_turn_has_no_plan_card(self):
         from App.tui.cards import PlanCard
         session = ScriptSession([delta('ok')])
