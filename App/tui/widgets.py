@@ -430,11 +430,10 @@ class Receipt(Block):
 
 
 class ToolLine(Block):
-    """One step of a tool group: ``├ read   src/app.py   0.4s`` (verb column, target, time on the
-    right). Running: a spinner and the elapsed time. Failed: ``✗`` and the reason on a second line.
-    ``last`` (set by the group) draws ``└`` instead of ``├``."""
-
-    VERB_WIDTH = 7
+    """One step of a tool group: ``├ file_ops   read VERNA.md      212 lines   0.1s`` (the tool's
+    name in a column the group sizes, the target, then one fact from the result and the time on
+    the right). Running: a spinner and the elapsed time. Failed: ``✗`` and the reason on a
+    second line. ``last`` (set by the group) draws ``└`` instead of ``├``."""
 
     def __init__(self, name: str, summary: str = '', args=None, **kwargs):
         super().__init__(**kwargs)
@@ -448,6 +447,8 @@ class ToolLine(Block):
         self.block = None
         self.pending_block = None   # (kind, title, body) mounted on the first expand.
         self.counts = None          # (added, removed) of an edit's diff.
+        self.fact = ''              # One short fact from the result: '212 lines', 'exit 0'...
+        self.fact_tone = ''         # 'error' draws the fact in the error colour.
         self.last = True
         self.group = None
         self.started = time.monotonic()
@@ -463,19 +464,25 @@ class ToolLine(Block):
         self.refresh(layout=True)
 
     @property
-    def verb(self) -> str:
-        from App.tui.work import tool_verb
-        return tool_verb(self.tool)
+    def name(self) -> str:
+        from App.tui.work import tool_name
+        return tool_name(self.tool)
+
+    def _name_width(self) -> int:
+        width = getattr(self.group, 'name_width', None)
+        return width if isinstance(width, int) else len(self.name)
 
     def _branch(self) -> str:
         from App.tui.glyphs import g
         return g('last') if self.last else g('branch')
 
     def _target(self) -> str:
-        target = self.summary
+        return self.summary
+
+    def _fact(self) -> str:
         if self.counts is not None:
-            target += f' +{self.counts[0]} −{self.counts[1]}'
-        return target
+            return f'+{self.counts[0]} −{self.counts[1]}'
+        return self.fact
 
     def _time(self) -> str:
         from App.tui.glyphs import g
@@ -488,10 +495,12 @@ class ToolLine(Block):
     @property
     def plain(self) -> str:
         from App.tui.glyphs import g
-        head = f'{self._branch()} {self.verb}'
+        head = f'{self._branch()} {self.name}'
         if self.state == 'error':
             head += ' ' + g('fail')
         text = head + (' ' + self._target() if self._target() else '')
+        if self._fact():
+            text += ' ' + self._fact()
         if self.state == 'ok' and isinstance(self.duration, (int, float)):
             text += f' {self.duration:.1f}s'
         if self.state == 'error' and self.reason:
@@ -503,14 +512,20 @@ class ToolLine(Block):
         left = Text(no_wrap=True, overflow='ellipsis')
         left.append(self._branch() + ' ', style=colours['verna-faint'])
         failed = self.state == 'error'
-        verb = (self.verb + (' ' + g('fail') if failed else '')).ljust(self.VERB_WIDTH)
-        left.append(verb + ' ', style=colours['error'] if failed else colours['verna-muted'])
+        label = self.name + (' ' + g('fail') if failed else '')
+        left.append(label.ljust(self._name_width() + (2 if failed else 0)) + '  ',
+                    style=colours['error'] if failed else colours['verna-muted'])
         left.append(self.summary, style=colours['foreground'])
+        right = Text(no_wrap=True)
         if self.counts is not None:
-            left.append(f'  +{self.counts[0]}', style=colours['diff-add'])
-            left.append(f' −{self.counts[1]}', style=colours['diff-del'])
-        right = Text(self._time(), style=colours['primary'] if self.state == 'running' else colours['verna-faint'],
-                     no_wrap=True)
+            right.append(f'+{self.counts[0]}', style=colours['diff-add'])
+            right.append(f' −{self.counts[1]}', style=colours['diff-del'])
+        elif self.fact:
+            right.append(self.fact, style=colours['error'] if self.fact_tone == 'error' else colours['verna-muted'])
+        if right.plain:
+            right.append('   ')
+        right.append(self._time().rjust(5),
+                     style=colours['primary'] if self.state == 'running' else colours['verna-faint'])
         grid = Table.grid(expand=True)
         grid.add_column(ratio=1, no_wrap=True)
         grid.add_column(justify='right', no_wrap=True)
@@ -820,6 +835,9 @@ class Transcript(VerticalScroll):
                 self._mount_after(line.block, line)
             elif body.strip() or kind == 'output':
                 line.pending_block = (kind, title, body or '(no output)')
+        if line.counts is None:
+            from App.tui.work import result_fact
+            line.fact, line.fact_tone = result_fact(name, line.args, detail)
         line.finish(status, duration, detail)
         self.last_tool = line
         return line

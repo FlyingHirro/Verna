@@ -286,7 +286,8 @@ class ChatScreen(Screen):
             self._started.setdefault(key, []).append((time.monotonic(), 'plan'))
             self.show_plan(args['plan'])
             return
-        summary = tool_summary(name, detail)
+        from App.tui.work import short_path
+        summary = short_path(tool_summary(name, detail), getattr(getattr(self.app, 'session', None), 'folder', ''))
         self._started.setdefault(key, []).append((time.monotonic(), summary))
         transcript.tool_start(name, summary, args, key=key)
 

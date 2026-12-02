@@ -181,16 +181,24 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await self.send(app, pilot, 'q')
             line = self.transcript(app).query_one(ThinkingLine)
-            self.assertTrue(line.plain.startswith('∴ thought for '), line.plain)
-            self.assertIn('ctrl+t to read', line.plain)
-            self.assertNotIn('Let me think', line.plain)
+            self.assertEqual(line.plain, '∴ 0s  Let me think more')
             line.toggle()
             await pilot.pause()
-            self.assertIn('Let me think more', line.plain)
-            # A live line shows the spinner text.
+            self.assertEqual(len(line.plain.splitlines()), 2)
+            # A live line shows the spinner text, then the latest line of reasoning.
             live = ThinkingLine()
             await self.transcript(app).mount(live)
-            self.assertIn('thinking…', live.plain)
+            self.assertTrue(live.plain.endswith('thinking…'), live.plain)
+            live.add('First I look at the tree.')
+            live.add(' Then I read VERNA.md')
+            self.assertTrue(live.plain.endswith('0s  Then I read VERNA.md'), live.plain)
+
+    def test_first_sentence(self):
+        from App.tui.widgets import first_sentence
+        self.assertEqual(first_sentence('Look at the tree. Then read it.', 80), 'Look at the tree.')
+        self.assertEqual(first_sentence('  spaced   out  ', 80), 'spaced out')
+        self.assertEqual(first_sentence('a very long thought without a stop', 12), 'a very long…')
+        self.assertEqual(first_sentence('', 20), '')
 
     async def test_tools_form_a_tree_then_fold(self):
         from App.tui.work import ToolGroup
@@ -211,21 +219,54 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             transcript = self.transcript(app)
             group = transcript.query_one(ToolGroup)
             self.assertTrue(group.folded)
-            self.assertEqual(group.summary_plain, '2 steps · read 1 · ran 1 · 1 failed')
+            self.assertTrue(group.summary_plain.startswith('2 steps · read_file 1 · run_command 1 · '), group.summary_plain)
+            self.assertTrue(group.summary_plain.endswith(' · 1 failed'), group.summary_plain)
             self.assertFalse(group.lines[0].display)
             group.toggle()
             await pilot.pause()
             self.assertFalse(group.folded)
             self.assertTrue(group.lines[0].display)
             first, second = (line.plain for line in group.lines)
-            self.assertTrue(first.startswith('├ read src/app.py'), first)
-            self.assertTrue(second.startswith('└ run ✗ '), second)
+            self.assertTrue(first.startswith('├ read_file src/app.py'), first)
+            self.assertTrue(second.startswith('└ run_command ✗ '), second)
             self.assertIn('pytest', second)
             self.assertIn('exit code 1: 3 failed', second)
             line = transcript.tool_start('grep', '"needle"')
             await pilot.pause()
-            self.assertEqual(line.plain, '└ search "needle"')
+            self.assertEqual(line.plain, '└ grep "needle"')
             self.assertEqual(len(list(transcript.query(ToolGroup))), 2)
+
+    async def test_whitespace_between_thinking_and_tools_adds_no_block(self):
+        from App.tui.widgets import AnswerBlock, ThinkingLine
+        from App.tui.work import ToolGroup
+        ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}
+        session = ScriptSession([ev('thought', text='Check the tree'), delta(chr(10) * 2),
+                                 tool('read_file', {'path': 'a.py'}), tool('read_file', ok_result, done=True, status='ok'),
+                                 delta('Done.')])
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            body = self.transcript(app).query_one(ThinkingLine).parent
+            kinds = [type(child).__name__ for child in body.children]
+            self.assertEqual(kinds[:2], ['ThinkingLine', 'ToolGroup'])
+            self.assertEqual([a.text for a in body.query(AnswerBlock)], ['Done.'])
+            self.assertEqual(len(list(body.query(ToolGroup))), 1)
+
+    async def test_step_shows_relative_path_and_its_fact(self):
+        from App.tui.work import ToolGroup
+        import os
+        folder = os.path.join('C:' + os.sep, 'projects', 'Zephyr')
+        result = {'result_version': 1, 'ok': True, 'status': 'ok', 'error': None,
+                  'data': {'path': os.path.join(folder, 'VERNA.md'), 'text': 'a' + chr(10) + 'b' + chr(10)}}
+        session = ScriptSession([tool('file_ops', {'action': 'read', 'path': os.path.join(folder, 'VERNA.md')}),
+                                 tool('file_ops', result, done=True, status='ok')], folder=folder)
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            line = self.transcript(app).query_one(ToolGroup).lines[0]
+            self.assertTrue(line.plain.startswith('└ file_ops read VERNA.md 2 lines '), line.plain)
 
     async def test_text_between_tools_starts_new_group(self):
         from App.tui.work import ToolGroup
@@ -244,7 +285,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             groups = list(self.transcript(app).query(ToolGroup))
             self.assertEqual(len(groups), 2)
             self.assertTrue(all(g.folded for g in groups))
-            self.assertEqual([g.summary_plain for g in groups], ['1 step · read 1', '1 step · read 1'])
+            self.assertTrue(all(g.summary_plain.startswith('1 step · read_file 1') for g in groups))
 
     async def test_diff_preview_shows_three_lines(self):
         from App.tui.widgets import ToolBlock
