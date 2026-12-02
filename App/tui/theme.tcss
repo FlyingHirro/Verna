@@ -218,14 +218,6 @@ PlanChecklist {
     padding: 0 2;
     border-left: outer $verna-faint;
 }
-
-#plan-strip {
-    display: none;
-    width: 100%;
-    padding: 0 2;
-    background: $verna-sheet;
-}
-
 Receipt {
     width: 100%;
     content-align: right top;
@@ -368,24 +360,27 @@ HelpModal {
     height: 100%;
 }
 
-/* Glance: four columns above the prompt (two by two when narrow). */
+/* Glance: a column at the right of the conversation (narrower when the terminal is). */
 #glance {
     display: none;
-    grid-size: 4;
-    grid-gutter: 0 2;
-    width: 100%;
-    height: auto;
+    width: 38;
+    height: 100%;
     padding: 1 2;
     background: $verna-sheet;
-    border-top: solid $verna-faint;
+    border-left: solid $verna-faint;
+    scrollbar-size-vertical: 1;
+    scrollbar-background: $verna-sheet;
+    scrollbar-color: $verna-faint;
 }
 
 ChatScreen.-narrow #glance {
-    grid-size: 2;
+    width: 30;
+    padding: 1 1;
 }
 
-.glance-column {
+.glance-section {
     height: auto;
+    margin-bottom: 1;
 }
 
 CommandOutput {

@@ -12,7 +12,7 @@ import time
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Grid
+from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from App.tui.bars import meter_text
@@ -129,7 +129,7 @@ class Services:
         return lines
 
 
-COLUMNS = ('context', 'changes', 'running', 'session')
+COLUMNS = ('plan', 'context', 'changes', 'running', 'session')
 STATE_LETTERS = {'added': 'A', 'created': 'A', 'new': 'A', 'deleted': 'D', 'removed': 'D'}
 
 
@@ -137,8 +137,21 @@ def _count_text(n) -> str:
     return f"{n} file{'s' if n != 1 else ''}" if isinstance(n, int) else '— files'
 
 
+def plan_section(steps) -> tuple:
+    """('PLAN  2/4', ['● done step', '◐ current step', '○ pending step']) for update_plan steps."""
+    from App.tui.glyphs import g
+    marks = {'completed': g('done'), 'in_progress': g('spinner')[0]}
+    done = sum(1 for _step, status in steps if status == 'completed')
+    return f'PLAN  {done}/{len(steps)}', [f"{marks.get(status, g('pending'))} {step}" for step, status in steps]
+
+
 def glance_columns(info: dict) -> list:
-    """[(title, lines)] for CONTEXT, CHANGES, RUNNING and SESSION, from ``side_info()``."""
+    """[(title, lines)] for PLAN (when there is one), CONTEXT, CHANGES, RUNNING and SESSION."""
+    return [(title, lines) for _name, title, lines in glance_sections(info)]
+
+
+def glance_sections(info: dict) -> list:
+    """[(name, title, lines)] behind ``glance_columns``; the name keys each section's widget."""
     used, maximum = info.get('used'), info.get('maximum')
     context = [meter_text(used, maximum) or '—']
     if isinstance(used, int) and isinstance(maximum, int) and maximum > 0:
@@ -172,28 +185,43 @@ def glance_columns(info: dict) -> list:
         session.append(str(info['folder']))
     if info.get('version'):
         session.append(f"verna {info['version']}")
-    return [('CONTEXT', context), (f'CHANGES  {_count_text(count)}', changes), ('RUNNING', running),
-            ('SESSION', session)]
+    sections = []
+    steps = list(info.get('plan') or [])
+    if steps:
+        sections.append(('plan', *plan_section(steps)))
+    return sections + [('context', 'CONTEXT', context), ('changes', f'CHANGES  {_count_text(count)}', changes),
+                       ('running', 'RUNNING', running), ('session', 'SESSION', session)]
 
 
-class GlanceSheet(Grid):
-    """The four columns in a grid (two by two when narrow), above the prompt. Hidden until
-    ctrl+g / ctrl+b; the prompt keeps focus while it is open."""
+class GlanceSheet(VerticalScroll):
+    """A column at the right of the conversation: PLAN (while there is one), CONTEXT, CHANGES,
+    RUNNING and SESSION, stacked. Hidden until ctrl+g / ctrl+b, or until a plan starts on a wide
+    terminal; the prompt keeps focus while it is open."""
 
     can_focus = False
 
     def compose(self) -> ComposeResult:
         for name in COLUMNS:
-            yield Static(id='glance-' + name, classes='glance-column')
+            yield Static(id='glance-' + name, classes='glance-section')
 
     def show(self, info: dict) -> None:
+        from App.tui.glyphs import g
         colours = palette(self.app)
-        for name, (title, lines) in zip(COLUMNS, glance_columns(info)):
+        sections = {name: (title, lines) for name, title, lines in glance_sections(info)}
+        current = g('spinner')[0] + ' '
+        for name in COLUMNS:
+            widget = self.query_one('#glance-' + name, Static)
+            widget.display = name in sections
+            if name not in sections:
+                continue
+            title, lines = sections[name]
             text = Text()
             text.append(title, style=colours['verna-faint'])
             for line in lines:
                 style = colours['verna-muted']
                 if name == 'changes' and line[:2] in ('A ', 'D ', 'M '):
                     style = colours['foreground']
+                if name == 'plan' and line.startswith(current):
+                    style = f"bold {colours['foreground']}"
                 text.append('\n' + line, style=style)
-            self.query_one('#glance-' + name, Static).update(text)
+            widget.update(text)

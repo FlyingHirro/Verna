@@ -13,7 +13,7 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from App.cli.render import parse_args, tool_ok, tool_summary
-from App.tui.bars import HintLine, PlanStrip, Ribbon
+from App.tui.bars import HintLine, Ribbon
 from App.tui.cost import cached_share
 from App.tui.screens import show_sigil
 from App.tui.finder import FinderSheet
@@ -59,14 +59,13 @@ class ChatScreen(Screen):
         with Horizontal(id='chat-body'):
             with Vertical(id='chat-main'):
                 yield Transcript(id='transcript')
-                yield GlanceSheet(id='glance')
-                yield PlanStrip(id='plan-strip')
                 yield FinderSheet(id='finder')
                 with Vertical(id='dock'):
                     with Horizontal(id='prompt-row'):
                         yield Static(id='sigil')
                         yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
                                           highlight_cursor_line=False, soft_wrap=True)
+            yield GlanceSheet(id='glance')
         yield HintLine('chat', id='hints')
 
     @property
@@ -77,17 +76,20 @@ class ChatScreen(Screen):
     def ribbon(self) -> Ribbon:
         return self.query_one('#ribbon', Ribbon)
 
-    @property
-    def plan_strip(self) -> PlanStrip:
-        return self.query_one('#plan-strip', PlanStrip)
-
     def show_plan(self, steps) -> None:
-        """Steps from update_plan / a progress event: the transcript's checklist, and the strip
-        above the prompt while the turn runs."""
+        """Steps from update_plan / a progress event: the transcript's checklist and Glance's PLAN
+        section. A plan opens Glance on a wide terminal unless Hiro closed it."""
         checklist = self.transcript.plan(steps)
         self._turn_steps = list(checklist.steps)
-        if self.busy:
-            self.plan_strip.show(checklist.steps)
+        app = self.app
+        app.plan_steps = list(checklist.steps)
+        opens = self.busy and not self.glance.display and app.size.width >= NARROW_WIDTH
+        if opens and not getattr(app, 'glance_closed', False):
+            self.glance.display = True
+            self.show_hints()
+        refresh = getattr(app, 'refresh_info', None)
+        if refresh is not None:
+            refresh()
 
     @property
     def hints(self) -> HintLine:
@@ -191,7 +193,6 @@ class ChatScreen(Screen):
         if not self._answered and result.text and status in ('completed', 'incomplete'):
             transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
         transcript.end_turn()
-        self.plan_strip.hide()
         prompt = next(iter(self.query('#prompt')), None)
         if prompt is not None and self.app._custom_for is None:
             prompt.placeholder = PLACEHOLDER  # A denial's 'say why' ends with the turn.
@@ -316,7 +317,8 @@ class ChatScreen(Screen):
             finder.dismiss()  # Esc closes the finder only; the turn and any card are left alone.
             return
         if self.glance.display:
-            self.glance.display = False  # Esc closes Glance first.
+            self.glance.display = False  # Esc closes Glance first, and a plan won't reopen it.
+            self.app.glance_closed = True
             self.show_hints()
             return
         card = self.app.active_card() if hasattr(self.app, 'active_card') else None

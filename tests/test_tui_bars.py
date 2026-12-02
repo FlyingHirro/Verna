@@ -39,26 +39,6 @@ class BarsTests(unittest.TestCase):
         self.assertEqual(bars.hint_parts('chat', 'waiting', 'chat', [('y', 'once'), ('n', 'no')]),
                          ('waiting on you', '', 'y once   n no'))
 
-    def test_strip_text(self):
-        from App.tui import bars
-        steps = [('A', 'completed'), ('B', 'in_progress'), ('C', None)]
-        text = bars.strip_text(steps, 60)
-        self.assertTrue(text.startswith('plan  ● A   ◐ B   ○ C'), text)
-        self.assertTrue(text.endswith('1/3'), text)
-        self.assertEqual(len(text), 60)
-
-    def test_strip_text_squeezes_done_steps_then_cuts(self):
-        from App.tui import bars
-        steps = [('Find the exit path', 'completed'), ('Wait on the child', 'in_progress'),
-                 ('Update the docs', None)]
-        text = bars.strip_text(steps, 48)
-        self.assertEqual(len(text), 48)
-        self.assertIn('1 done', text)
-        self.assertIn('◐ Wait on the child', text)
-        tight = bars.strip_text(steps, 36)
-        self.assertEqual(len(tight), 36)
-        self.assertIn('…', tight)
-        self.assertTrue(tight.endswith('1/3'))
 
 
 if __name__ == '__main__':

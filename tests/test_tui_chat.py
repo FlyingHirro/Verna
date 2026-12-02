@@ -356,22 +356,6 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(checklist.plain.splitlines(), ['● Read', '◐ Fix', '○ Test'])
             self.assertEqual(len(self.transcript(app).query(ToolLine)), 0)
 
-    async def test_plan_strip_shows_while_the_plan_runs(self):
-        plan = {'plan': [{'step': 'Read', 'status': 'completed'}, {'step': 'Fix', 'status': 'in_progress'}]}
-        session = ScriptSession([tool('update_plan', plan), delta('working')], block=True)
-        app = self.app(session)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            await pilot.press(*'go')
-            await pilot.press('enter')
-            strip = app.screen.query_one('#plan-strip')
-            await self.wait_for(pilot, lambda: strip.display)
-            self.assertIn('◐ Fix', strip.plain)
-            self.assertTrue(strip.plain.endswith('1/2'))
-            session.release.set()
-            await self.wait_for(pilot, lambda: app.turns_finished == 1)
-            self.assertFalse(strip.display)
-
     async def plan_mode(self, app, pilot):
         await pilot.pause()
         await pilot.press('tab', 'tab')

@@ -292,6 +292,8 @@ class VernaApp(App):
         self._local_card = None   # A card of the app's own (a plan-mode turn's), not a host request.
         self._custom_for = None   # The menu card the next submitted line answers.
         self._finder_cache = {}   # 'files' / 'conversations' -> rows (None while loading).
+        self.plan_steps = []      # The conversation's latest update_plan steps (Glance's PLAN).
+        self.glance_closed = False  # Hiro closed Glance: plans stop opening it.
         self._expired = set()     # Request ids the host closed before their dialog opened.
         self._last_ctrl_c = 0.0
         self._quitting = False
@@ -441,6 +443,7 @@ class VernaApp(App):
             'engine': commands.owner_label(session.connection),
             'folder': folder,
             'version': VERSION,
+            'plan': list(self.plan_steps),
         }
 
     def refresh_info(self) -> None:
@@ -461,6 +464,7 @@ class VernaApp(App):
         if chat is None or not chat.is_mounted or self.screen is not chat:
             return
         chat.glance.display = not chat.glance.display
+        self.glance_closed = not chat.glance.display  # Closed by hand: a new plan won't reopen it.
         if chat.glance.display:
             self.refresh_info()
             self.in_thread(self._load_change_counts, 'glance-diffs')
@@ -931,6 +935,9 @@ class VernaApp(App):
         if self.screen is not self.chat:
             await self.switch_screen(self.chat)
 
+    def forget_plan(self) -> None:
+        self.plan_steps = []
+
     def drop_local_card(self) -> None:
         """Leaving the conversation: a waiting plan card stands down (no message is sent)."""
         card, self._local_card = self._local_card, None
@@ -940,6 +947,7 @@ class VernaApp(App):
 
     async def show_home(self) -> None:
         self.drop_local_card()
+        self.forget_plan()
         self.chat = None
         if not isinstance(self.screen, HomeScreen):
             await self.switch_screen(HomeScreen(prompt=''))
@@ -947,6 +955,7 @@ class VernaApp(App):
     async def show_conversation(self, items) -> None:
         """A fresh chat screen with an opened conversation's saved messages."""
         self.drop_local_card()
+        self.forget_plan()
         self.chat = ChatScreen()
         await self.switch_screen(self.chat)
         transcript = self.chat.transcript

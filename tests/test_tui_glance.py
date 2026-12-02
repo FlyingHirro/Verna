@@ -3,7 +3,7 @@ import time
 import unittest
 
 from App.cli import args as cli_args
-from tests.test_tui_chat import ScriptSession, delta, ev
+from tests.test_tui_chat import ScriptSession, delta, ev, tool
 from tests.test_tui_home import temp_settings, text_of
 
 SAMPLE = {
@@ -12,6 +12,7 @@ SAMPLE = {
     'services': ['pytest -q · 12s'], 'model': 'QFN', 'backend': 'Strata', 'effort': 'medium', 'permission': 'ask',
     'mode': 'auto', 'skills': ['tdd', 'debugging'], 'engine': 'desktop', 'folder': '…\\Desktop\\Verna:main',
     'version': '2.3',
+    'plan': [('Read', 'completed'), ('Fix', 'in_progress'), ('Test', None)],
 }
 
 
@@ -19,7 +20,9 @@ class GlanceColumnTests(unittest.TestCase):
     def test_columns_and_every_value(self):
         from App.tui.glance import glance_columns
         columns = glance_columns(SAMPLE)
-        self.assertEqual([title for title, _lines in columns], ['CONTEXT', 'CHANGES  2 files', 'RUNNING', 'SESSION'])
+        self.assertEqual([title for title, _lines in columns],
+                         ['PLAN  1/3', 'CONTEXT', 'CHANGES  2 files', 'RUNNING', 'SESSION'])
+        self.assertEqual(columns[0][1], ['● Read', '◐ Fix', '○ Test'])
         text = '\n'.join(line for _title, lines in columns for line in lines)
         for expected in ('15,400 of 32,768', '47%', '88% cached last round', 're-read: tool list changed',
                          'M App/verna_cli.py  +14 −3', 'A tests/test_restart.py', 'd diff   u undo',
@@ -30,6 +33,7 @@ class GlanceColumnTests(unittest.TestCase):
     def test_empty_columns(self):
         from App.tui.glance import glance_columns
         columns = dict(glance_columns({'changes_count': 0, 'changes': [], 'services': [], 'skills': []}))
+        self.assertNotIn('PLAN', ' '.join(columns))  # No plan, no section.
         self.assertEqual(columns['RUNNING'], ['nothing now'])
         self.assertIn('nothing changed', columns['CHANGES  0 files'])
         self.assertIn('no re-reads', columns['CONTEXT'])
@@ -98,19 +102,62 @@ class GlanceScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(calls, ['changes', 'undo'])
 
-    async def test_narrow_glance_stacks_two_by_two(self):
+    async def test_glance_is_a_column_on_the_right(self):
         session = ScriptSession([delta('ok')])
         app = self.app(session)
-        async with app.run_test(size=(80, 36)) as pilot:
+        async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause()
             await self.send(app, pilot, 'hi')
             await pilot.press('ctrl+g')
             await pilot.pause()
-            self.assertEqual(app.chat.query_one('#glance').styles.grid_size_columns, 2)
-            await pilot.resize_terminal(120, 36)
+            glance, transcript = app.chat.query_one('#glance'), app.chat.query_one('#transcript')
+            self.assertEqual(glance.region.right, app.size.width)
+            self.assertGreaterEqual(glance.region.x, transcript.region.right)
+            self.assertGreater(glance.region.height, 20)  # The whole height beside the conversation.
+            wide = glance.region.width
+            await pilot.resize_terminal(80, 36)
             await pilot.pause()
-            self.assertEqual(app.chat.query_one('#glance').styles.grid_size_columns, 4)
+            self.assertLess(app.chat.query_one('#glance').region.width, wide)
 
+    async def test_a_plan_opens_glance_and_lists_its_steps(self):
+        plan = {'plan': [{'step': 'Read', 'status': 'completed'}, {'step': 'Fix', 'status': 'in_progress'}]}
+        session = ScriptSession([tool('update_plan', plan), delta('working')], block=True)
+        app = self.app(session)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            await pilot.press(*'go', 'enter')
+            await self.wait_for(pilot, lambda: app.chat is not None and app.chat.query_one('#glance').display)
+            plan_text = text_of(app.chat.query_one('#glance-plan'))
+            self.assertIn('PLAN  1/2', plan_text)
+            self.assertIn('◐ Fix', plan_text)
+            self.assertEqual(len(list(app.chat.query('#plan-strip'))), 0)  # No one-line strip any more.
+            session.release.set()
+            await self.wait_for(pilot, lambda: app.turns_finished == 1)
+
+    async def test_a_closed_glance_stays_closed_for_the_next_plan(self):
+        plan = {'plan': [{'step': 'Read', 'status': 'in_progress'}]}
+        session = ScriptSession([tool('update_plan', plan), delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'one')
+            self.assertTrue(app.chat.query_one('#glance').display)
+            await pilot.press('ctrl+g')
+            await pilot.pause()
+            await self.send(app, pilot, 'two')
+            self.assertFalse(app.chat.query_one('#glance').display)
+
+    async def test_a_plan_does_not_open_glance_on_a_narrow_terminal(self):
+        plan = {'plan': [{'step': 'Read', 'status': 'in_progress'}]}
+        session = ScriptSession([tool('update_plan', plan), delta('ok')])
+        app = self.app(session)
+        async with app.run_test(size=(80, 36)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'one')
+            self.assertFalse(app.chat.query_one('#glance').display)
+            await pilot.press('ctrl+g')
+            await pilot.pause()
+            self.assertIn('Read', text_of(app.chat.query_one('#glance-plan')))
 
 if __name__ == '__main__':
     unittest.main()
