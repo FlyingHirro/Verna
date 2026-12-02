@@ -92,7 +92,7 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(app.active_card())
             marks = [c.plain.split(' ')[0] for c in cards]
             self.assertEqual(marks, ['✓', '✓', '✗', '✗'])
-            self.assertTrue(cards[0].plain.startswith('✓ allowed once: '))
+            self.assertEqual(cards[0].plain, '✓ allowed once: file_ops (write) -> x.txt')
             self.assertTrue(cards[1].plain.startswith('✓ allowed for this conversation: '))
             self.assertTrue(all('\n' not in c.plain for c in cards))
 

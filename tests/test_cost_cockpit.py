@@ -264,6 +264,7 @@ class CockpitTuiTests(unittest.IsolatedAsyncioTestCase):
             text = receipts[0].plain
             self.assertRegex(text, r'^\d+s · 2 rounds · ')
             self.assertTrue(text.endswith('98% cached'), text)
+            self.assertEqual(receipts[0].styles.content_align_horizontal, 'right')
 
     async def test_cost_command_prints_the_conversation_round_table(self):
         from App.tui.widgets import CommandOutput

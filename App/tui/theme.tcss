@@ -220,6 +220,12 @@ PlanChecklist {
     background: $verna-sheet;
 }
 
+Receipt {
+    width: 100%;
+    content-align: right top;
+    margin: 0 0 1 0;
+}
+
 StatusNote {
     padding: 0 0 0 1;
     margin: 0 0 1 0;

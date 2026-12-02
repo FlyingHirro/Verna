@@ -183,12 +183,20 @@ class ApprovalCard(Card):
     def hint_keys(self) -> list:
         return list(confirm_hints(self.data))
 
+    @property
+    def what(self) -> str:
+        """What was asked, short: a command's own line, else the header without its lead-in."""
+        rows = preview(self.data)
+        if rows and preview_kind(self.data) == 'command':
+            return rows[0][1]
+        return self.header.split(': ', 1)[-1]
+
     def resolved_text(self, value) -> str:
         if value == 'yes':
-            return f"{g('ok')} allowed once: {self.header}"
+            return f"{g('ok')} allowed once: {self.what}"
         if value == 'conversation':
-            return f"{g('ok')} allowed for this conversation: {self.scope or self.header}"
-        return f"{g('fail')} denied: {self.header}"
+            return f"{g('ok')} allowed for this conversation: {self.scope or self.what}"
+        return f"{g('fail')} denied: {self.what}"
 
     def body_lines(self, colours) -> list:
         lines = [Text(self.header, style=f"bold {colours['foreground']}", no_wrap=True, overflow='ellipsis')]
