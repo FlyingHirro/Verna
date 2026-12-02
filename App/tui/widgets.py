@@ -557,13 +557,13 @@ class ToolLine(Block):
         left.append(label.ljust(self._name_width() + (2 if failed else 0)) + '  ',
                     style=colours['error'] if failed else colours['verna-muted'])
         left.append(self._target(), style=colours['foreground'])
-        right = Text(no_wrap=True)
+        right = Text('  ', no_wrap=True)  # A gap a cut target can never close.
         if self.counts is not None:
             right.append(f'+{self.counts[0]}', style=colours['diff-add'])
             right.append(f' −{self.counts[1]}', style=colours['diff-del'])
         elif self.fact:
             right.append(self.fact, style=colours['error'] if self.fact_tone == 'error' else colours['verna-muted'])
-        if right.plain:
+        if right.plain.strip():
             right.append('   ')
         right.append(self._time().rjust(5),
                      style=colours['primary'] if self.state == 'running' else colours['verna-faint'])

@@ -65,3 +65,18 @@ class WorkTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StepRowTests(unittest.TestCase):
+    def test_a_cut_target_never_touches_the_fact(self):
+        from rich.console import Console
+        from App.tui.widgets import PALETTE, ToolLine, _THEME_FALLBACKS
+        line = ToolLine('file_ops', 'read src/canvas.js, dev/ipc-harness/server.py, more/and/more/files.py')
+        line.fact = '3 files'
+        line.state = 'ok'
+        line.duration = 0.0
+        import io
+        console = Console(width=60, record=True, color_system=None, file=io.StringIO())
+        console.print(line.content({**PALETTE, **_THEME_FALLBACKS}))
+        row = console.export_text().splitlines()[0]
+        self.assertIn('…  3 files', row)
