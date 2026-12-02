@@ -27,9 +27,9 @@ from textual.theme import Theme
 from App.cli import approvals, commands
 from App.cli import reconnect as shared_reconnect
 from App.cli.client import HostLost
-from App.tui import RESTART_EXIT_CODE, cost, side
+from App.tui import RESTART_EXIT_CODE, cost, glance
 from App.tui.bridge import ConfirmRequest, MenuRequest, RequestExpired, TurnEvent, TurnFinished, TurnRunner
-from App.tui.changes import ChangesModal, UndoModal, changed_tasks, count_files
+from App.tui.changes import ChangesModal, UndoModal, changed_rows, changed_tasks, count_files
 from App.tui.chat import ChatScreen
 from App.tui.cards import ApprovalCard, Card, MenuCard, PlanCard
 from App.tui.modals import HelpModal
@@ -37,7 +37,6 @@ from App.tui.palette import VernaCommands
 from App.tui.pickers import (NEW_CONVERSATION, FileFinderModal, ListModal, PickerModal, SessionsModal,
                              SkillsModal)
 from App.tui.screens import PALETTE, HomeScreen, git_branch
-from App.tui.widgets import PlanChecklist
 
 MODES = ('chat', 'auto', 'plan')
 QUIT_PRESS_SECONDS = 2.0  # Ctrl+C twice on an empty box within this long quits.
@@ -111,7 +110,8 @@ TUI_COMMAND_HELP = (  # The full-screen app's own slash commands: (name, argumen
     ('export', '', 'write the conversation to a Markdown file here'),
     ('sessions', '', "this folder's conversations (Ctrl+L)"),
     ('files', '', 'attach a file (@)'),
-    ('side', '', 'show or hide the side panel (Ctrl+B)'),
+    ('glance', '', 'session details, changes and running commands (Ctrl+G)'),
+    ('side', '', 'same as /glance'),
     ('keys', '', 'every key binding (F1)'),
     ('changes', '', 'files changed in this conversation, with diffs'),
     ('undo', '', 'restore files Verna changed'),
@@ -249,11 +249,12 @@ class VernaApp(App):
         Binding('ctrl+d', 'quit_app', 'quit', priority=True, show=False),
         Binding('ctrl+c', 'ctrl_c', 'interrupt / quit', priority=True, show=False),
         Binding('f1', 'help', 'keys', priority=True, show=False),
-        Binding('ctrl+b', 'toggle_side', 'side panel', priority=True, show=False),
+        Binding('ctrl+g', 'toggle_glance', 'glance', priority=True, show=False),
+        Binding('ctrl+b', 'toggle_glance', 'glance', priority=True, show=False),
         Binding('ctrl+l', 'sessions', 'sessions', priority=True, show=False),
         Binding('ctrl+k', 'model', 'model', priority=True, show=False),
     ]
-    MODAL_BLOCKED = frozenset({'cycle_mode', 'toggle_side', 'sessions', 'model'})
+    MODAL_BLOCKED = frozenset({'cycle_mode', 'toggle_glance', 'sessions', 'model'})
 
     mode = reactive('chat')
     model_name = reactive('')
@@ -274,6 +275,7 @@ class VernaApp(App):
         self._host_threads = set()  # Daemon threads making host calls (see in_thread).
         self._threads_lock = threading.Lock()
         self.changes_count = None  # Files changed in this conversation (None: unknown).
+        self.changed_files = []    # [(state, path, added, removed)] for Glance.
         self.queued = []
         self.created = []         # Sessions made by reconnecting (closed by run_tui).
         self.cmd_state = {}       # ctx_used, ctx_max, rate, skills: what /status and /context read.
@@ -283,7 +285,6 @@ class VernaApp(App):
         self.conversation_title = ''
         self.active_skills = []
         self.branch = ''
-        self.side_pref = None     # None: shown when wide enough; True / False after Ctrl+B.
         self._sending = False     # A submit is switching to the chat screen before its turn starts.
         self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
         self._request = None      # (waiting Card, its reply) while an approval/menu waits.
@@ -411,31 +412,33 @@ class VernaApp(App):
         self.branch = branch
         self.refresh_info()
 
-    # --- side panel ------------------------------------------------------------
+    # --- Glance (session details) ---------------------------------------------------
 
     def side_info(self) -> dict:
+        """What Glance shows (App.tui.glance.glance_columns)."""
         from App.verna_cli import VERSION
         session = self.session
-        steps = []
-        if self.chat is not None and self.chat.is_mounted:
-            plans = list(self.chat.transcript.query(PlanChecklist))
-            steps = plans[-1].steps if plans else []
-        folder = side.short_folder(str(session.folder)) + (f':{self.branch}' if self.branch else '')
+        folder = glance.short_folder(str(session.folder)) + (f':{self.branch}' if self.branch else '')
+        rounds = [r for r in self.cost_rounds if r['turn'] == self.cost_turn]
+        misses = [r.get('cache_miss') for r in rounds if r.get('cache_miss')]
         return {
             'title': self.conversation_title or 'New conversation',
-            'context': side.context_lines(self.cmd_state.get('ctx_used'),
-                                          self.cmd_state.get('ctx_max') or self.context_max),
-            'cost': cost.side_lines([r for r in self.cost_rounds if r['turn'] == self.cost_turn]),
-            'model': [self.model_name or '…', self.backend_name] if self.backend_name else [self.model_name or '…'],
+            'used': self.cmd_state.get('ctx_used'),
+            'maximum': self.cmd_state.get('ctx_max') or self.context_max,
+            'cached': cost.cached_share(rounds[-1]) if rounds else None,
+            'cache_miss': misses[-1] if misses else None,
+            'changes_count': self.changes_count,
+            'changes': list(self.changed_files),
+            'services': self.chat.services.lines() if self.chat is not None else [],
+            'model': self.model_name or '…',
+            'backend': self.backend_name,
             'effort': getattr(session, 'effort', None) or 'default',
             'permission': getattr(session, 'permission', None) or 'ask',
+            'mode': self.mode,
+            'skills': list(self.active_skills),
             'engine': commands.owner_label(session.connection),
-            'skills': list(self.active_skills) or ['none'],
-            'plan': side.plan_lines(steps),
-            'services': self.chat.services.lines() if self.chat is not None else [],
-            'changes': [f"{self.changes_count} file{'s' if self.changes_count != 1 else ''}"]
-            if self.changes_count is not None else '—',
-            'folder': [folder, f'verna {VERSION}'],
+            'folder': folder,
+            'version': VERSION,
         }
 
     def refresh_info(self) -> None:
@@ -444,20 +447,34 @@ class VernaApp(App):
             return
         try:
             chat.ribbon.set_title(self.conversation_title)
-            chat.side.show(self.side_info())
-        except Exception:  # The panel must never break the chat.
+            chat.glance.show(self.side_info())
+        except Exception:  # Glance must never break the chat.
             pass
 
-    def side_visible(self) -> bool:
-        if self.side_pref is not None:
-            return self.side_pref
-        return self.size.width >= side.SIDE_MIN_WIDTH
+    def glance_open(self) -> bool:
+        return self.chat is not None and self.chat.is_mounted and self.screen is self.chat and self.chat.glance.display
 
-    def action_toggle_side(self) -> None:
-        self.side_pref = not self.side_visible()
-        if self.chat is not None and self.chat.is_mounted:
-            self.chat.update_side()
+    def action_toggle_glance(self) -> None:
+        chat = self.chat
+        if chat is None or not chat.is_mounted or self.screen is not chat:
+            return
+        chat.glance.display = not chat.glance.display
+        if chat.glance.display:
             self.refresh_info()
+            self.in_thread(self._load_change_counts, 'glance-diffs')
+        chat.show_hints()
+
+    def _load_change_counts(self) -> None:
+        """Glance opened: the changed files with their +/- counts (diffs fetched off the UI thread)."""
+        try:
+            data = self.session.client.changes(diffs=True)
+        except Exception:
+            return
+        self._from_worker(self._set_changed_files, changed_rows(data, with_counts=True))
+
+    def _set_changed_files(self, rows) -> None:
+        self.changed_files = rows
+        self.refresh_info()
 
     # --- input: messages, slash commands, !shell ----------------------------------
 
@@ -582,8 +599,8 @@ class VernaApp(App):
             self.action_sessions(from_queue=True)
         elif name == 'files':
             self.action_files()
-        elif name == 'side':
-            self.action_toggle_side()
+        elif name in ('side', 'glance'):
+            self.action_toggle_glance()
         elif name == 'keys':
             self.action_help()
         elif name == 'changes':
@@ -722,6 +739,7 @@ class VernaApp(App):
         if result.refresh:
             if name in ('new', 'clear', 'resume'):
                 self.changes_count = None  # Another conversation: recount below.
+                self.changed_files = []
                 self.cost_rounds.clear()
             self.refresh_state()
             self.refresh_changes()
@@ -1021,9 +1039,15 @@ class VernaApp(App):
         return card if card is not None and not card.done else None
 
     def empty_prompt_key(self, key: str) -> bool:
-        """A key pressed in the empty prompt: the waiting card's keys answer it (True = used)."""
+        """A key pressed in the empty prompt: the waiting card's keys answer it; with Glance
+        open, d / u open the changes / undo views (True = used)."""
         card = self.active_card()
-        return card is not None and card.handle_key(key)
+        if card is not None and card.handle_key(key):
+            return True
+        if self.glance_open() and key in ('d', 'u'):
+            self.action_changes() if key == 'd' else self.action_undo()
+            return True
+        return False
 
     def await_custom_answer(self, card) -> None:
         """A menu's 'type your own answer…': the next submitted line answers ``card``."""
@@ -1340,18 +1364,23 @@ class VernaApp(App):
 
     def _count_changes(self, generation: int) -> None:
         try:
-            count = count_files(self.session.client.changes(diffs=False))
+            data = self.session.client.changes(diffs=False)
+            count = count_files(data)
+            rows = changed_rows(data)
         except HostLost:
             self._from_worker(self._lost_during_command)
             return
         except Exception:  # Best effort: the panel keeps what it had.
             return
-        self._from_worker(self._set_changes_count, count, generation)
+        self._from_worker(self._set_changes_count, count, generation, rows)
 
-    def _set_changes_count(self, count: int, generation: int | None = None) -> None:
+    def _set_changes_count(self, count: int, generation: int | None = None, rows=None) -> None:
         if generation is not None and generation != self._changes_gen:
             return  # A newer count was requested (or fresher data arrived).
         self.changes_count = count
+        if rows is not None:
+            known = {path: (added, removed) for _state, path, added, removed in self.changed_files}
+            self.changed_files = [(state, path, *known.get(path, (None, None))) for state, path, _a, _r in rows]
         self.refresh_info()
 
     def action_changes(self) -> None:

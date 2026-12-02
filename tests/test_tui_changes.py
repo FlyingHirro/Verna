@@ -1,4 +1,4 @@
-"""The changes view, the undo screen and the side panel's changes count."""
+"""The changes view, the undo screen and Glance's changes count."""
 import tempfile
 import time
 import unittest
@@ -199,7 +199,7 @@ class ChangesTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await self.type_line(pilot, 'hi')
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
-            panel = app.chat.query_one('#side-changes')
+            panel = app.chat.query_one('#glance-changes')
             await self.wait_for(pilot, lambda: '4 files' in text_of(panel))
             self.assertTrue(session.client.diffs_asked)
             self.assertNotIn(True, session.client.diffs_asked)  # The count never fetches diffs.

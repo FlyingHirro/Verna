@@ -1,10 +1,10 @@
-"""The chat screen's right column (OpenCode style): conversation title, context, cost (this
-turn's model rounds, see ``App.tui.cost``), model, effort, permission, engine, skills, plan,
-services, changes and folder. Shown when the terminal is at least ``SIDE_MIN_WIDTH`` columns
-wide; Ctrl+B toggles it.
+"""Glance (ctrl+g, ctrl+b): a sheet above the prompt with four columns: CONTEXT (meter, use,
+cache, why the prompt was re-read), CHANGES (files changed in this conversation), RUNNING (the
+turn's background commands, ``Services``) and SESSION (model, effort, permission, mode, skills,
+engine, folder, version).
 
-``SidePanel.show(info)`` takes plain values (see ``VernaApp.side_info``) and draws them with
-the theme's colours. A section listed in ``HIDDEN_WHEN_EMPTY`` is hidden when it has no lines.
+``glance_columns(info)`` turns ``VernaApp.side_info()`` into the columns' lines; ``GlanceSheet``
+draws them with the theme's colours.
 """
 import json
 import re
@@ -12,22 +12,13 @@ import time
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
+from textual.containers import Grid
 from textual.widgets import Static
 
+from App.tui.bars import meter_text
 from App.tui.widgets import palette
 from tools.services import notable
 
-SIDE_MIN_WIDTH = 120
-SECTIONS = ('title', 'context', 'cost', 'model', 'effort', 'permission', 'engine', 'skills', 'plan', 'services',
-            'changes', 'folder')
-HEADINGS = {
-    'context': 'Context', 'cost': 'Cost', 'model': 'Model', 'effort': 'Effort', 'permission': 'Permission',
-    'engine': 'Engine', 'skills': 'Skills', 'plan': 'Plan', 'services': 'Services', 'changes': 'Changes',
-    'folder': 'Folder',
-}
-HIDDEN_WHEN_EMPTY = frozenset({'services'})
-PLAN_MARKS = {'completed': '[x]', 'in_progress': '[>]'}
 COMMAND_TOOLS = ('run_command', 'execute_code')
 _SESSION_ID = re.compile(r'"session_id":\s*"([0-9a-f]{32})"')
 
@@ -54,18 +45,6 @@ def short_folder(folder: str, width: int = 28) -> str:
         if len(short) <= width:
             return short
     return '…' + text[-(width - 1):]
-
-
-def plan_lines(steps) -> list:
-    if not steps:
-        return ['—']
-    done = sum(1 for _step, status in steps if status == 'completed')
-    lines = [f'{done}/{len(steps)} done']
-    for step, status in steps[:8]:
-        lines.append(f"{PLAN_MARKS.get(status, '[ ]')} {step}")
-    if len(steps) > 8:
-        lines.append(f'… {len(steps) - 8} more')
-    return lines
 
 
 def _clip(text, width) -> str:
@@ -150,29 +129,71 @@ class Services:
         return lines
 
 
-class SidePanel(VerticalScroll):
+COLUMNS = ('context', 'changes', 'running', 'session')
+STATE_LETTERS = {'added': 'A', 'created': 'A', 'new': 'A', 'deleted': 'D', 'removed': 'D'}
+
+
+def _count_text(n) -> str:
+    return f"{n} file{'s' if n != 1 else ''}" if isinstance(n, int) else '— files'
+
+
+def glance_columns(info: dict) -> list:
+    """[(title, lines)] for CONTEXT, CHANGES, RUNNING and SESSION, from ``side_info()``."""
+    used, maximum = info.get('used'), info.get('maximum')
+    context = [meter_text(used, maximum) or '—']
+    if isinstance(used, int) and isinstance(maximum, int) and maximum > 0:
+        context.append(f'{used:,} of {maximum:,}')
+    if info.get('cached') is not None:
+        context.append(f"{info['cached']}% cached last round")
+    context.append(f"re-read: {info['cache_miss']}" if info.get('cache_miss') else 'no re-reads')
+
+    files = list(info.get('changes') or [])
+    count = info.get('changes_count', len(files) if files else None)
+    changes = []
+    for state, path, added, removed in files[:8]:
+        letter = STATE_LETTERS.get(str(state or '').lower(), str(state or 'M')[:1].upper() or 'M')
+        line = f'{letter} {path}'
+        if added is not None:
+            line += f'  +{added} −{removed or 0}'
+        changes.append(line)
+    if len(files) > 8:
+        changes.append(f'… {len(files) - 8} more')
+    changes.append('d diff   u undo' if files or count else 'nothing changed')
+
+    running = list(info.get('services') or []) or ['nothing now']
+
+    skills = list(info.get('skills') or [])
+    session = [' · '.join(p for p in (info.get('model'), info.get('backend')) if p) or '—',
+               f"effort {info.get('effort') or 'default'}", f"permission {info.get('permission') or 'ask'}",
+               f"{info.get('mode') or 'chat'} mode",
+               f"{len(skills)} skill{'s' if len(skills) != 1 else ''} on" if skills else 'no skills on',
+               f"engine {info.get('engine') or '—'}"]
+    if info.get('folder'):
+        session.append(str(info['folder']))
+    if info.get('version'):
+        session.append(f"verna {info['version']}")
+    return [('CONTEXT', context), (f'CHANGES  {_count_text(count)}', changes), ('RUNNING', running),
+            ('SESSION', session)]
+
+
+class GlanceSheet(Grid):
+    """The four columns in a grid (two by two when narrow), above the prompt. Hidden until
+    ctrl+g / ctrl+b; the prompt keeps focus while it is open."""
+
     can_focus = False
 
     def compose(self) -> ComposeResult:
-        for name in SECTIONS:
-            section = Static(id='side-' + name, classes='side-section')
-            section.display = name not in HIDDEN_WHEN_EMPTY
-            yield section
+        for name in COLUMNS:
+            yield Static(id='glance-' + name, classes='glance-column')
 
     def show(self, info: dict) -> None:
         colours = palette(self.app)
-        title = Text(str(info.get('title') or 'New conversation'), style=f"bold {colours['foreground']}")
-        self.query_one('#side-title', Static).update(title)
-        for name in SECTIONS[1:]:
-            value = info.get(name)
-            section = self.query_one('#side-' + name, Static)
-            if name in HIDDEN_WHEN_EMPTY:
-                section.display = bool(value)
-                if not value:
-                    continue
-            lines = value if isinstance(value, (list, tuple)) else [str(value if value not in (None, '') else '—')]
+        for name, (title, lines) in zip(COLUMNS, glance_columns(info)):
             text = Text()
-            text.append(HEADINGS[name], style=f"bold {colours['foreground']}")
+            text.append(title, style=colours['verna-faint'])
             for line in lines:
-                text.append('\n' + str(line), style=colours['verna-muted'])
-            section.update(text)
+                style = colours['verna-muted']
+                if name == 'changes' and line[:2] in ('A ', 'D ', 'M '):
+                    style = colours['foreground']
+                text.append('\n' + line, style=style)
+            self.query_one('#glance-' + name, Static).update(text)

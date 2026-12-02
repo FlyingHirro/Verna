@@ -16,7 +16,7 @@ from App.cli.render import parse_args, tool_ok, tool_summary
 from App.tui.bars import HintLine, PlanStrip, Ribbon
 from App.tui.cost import cached_share
 from App.tui.screens import show_sigil
-from App.tui.side import Services, SidePanel
+from App.tui.glance import GlanceSheet, Services
 
 INCOMPLETE_TEXT = {
     'cut_short': 'The answer was cut short.',
@@ -58,6 +58,7 @@ class ChatScreen(Screen):
         with Horizontal(id='chat-body'):
             with Vertical(id='chat-main'):
                 yield Transcript(id='transcript')
+                yield GlanceSheet(id='glance')
                 yield PlanStrip(id='plan-strip')
                 yield CommandHints(id='command-hints')
                 with Vertical(id='dock'):
@@ -65,7 +66,6 @@ class ChatScreen(Screen):
                         yield Static(id='sigil')
                         yield PromptInput(id='prompt', placeholder=PLACEHOLDER, compact=True,
                                           highlight_cursor_line=False, soft_wrap=True)
-            yield SidePanel(id='side')
         yield HintLine('chat', id='hints')
 
     @property
@@ -93,16 +93,10 @@ class ChatScreen(Screen):
         return self.query_one('#hints', HintLine)
 
     @property
-    def side(self) -> SidePanel:
-        return self.query_one('#side', SidePanel)
-
-    def update_side(self) -> None:
-        """Show the side panel when the app wants it (wide enough, or Ctrl+B)."""
-        visible = getattr(self.app, 'side_visible', lambda: False)()
-        self.side.display = visible
+    def glance(self) -> GlanceSheet:
+        return self.query_one('#glance', GlanceSheet)
 
     def on_resize(self, event) -> None:
-        self.update_side()
         self.apply_width()
 
     def apply_width(self) -> None:
@@ -117,7 +111,6 @@ class ChatScreen(Screen):
             self.watch(self.app, name, lambda _value: self.show_mode_line(), init=False)
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self.show_mode_line())
         self.show_mode_line()
-        self.update_side()
         self.apply_width()
         refresh_side = getattr(self.app, 'refresh_info', None)
         if refresh_side is not None:
@@ -317,6 +310,10 @@ class ChatScreen(Screen):
         """Esc while busy: cancel the turn (again: stop waiting for it). Off the UI thread,
         since cancelling talks to the host. Esc also closes the command autofill."""
         self.query_one(CommandHints).hide()
+        if self.glance.display:
+            self.glance.display = False  # Esc closes Glance first.
+            self.show_hints()
+            return
         card = self.app.active_card() if hasattr(self.app, 'active_card') else None
         if card is not None:
             card.answer_default()

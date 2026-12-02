@@ -239,24 +239,18 @@ class CockpitTuiTests(unittest.IsolatedAsyncioTestCase):
             await self.send(app, pilot, 'hi')
             self.assertNotIn('cached', app.screen.query_one('#ribbon').plain)
 
-    async def test_side_panel_cost_section_shows_this_turn(self):
+    async def test_glance_context_names_this_turns_re_read(self):
         session = ScriptSession(self.script())
         app = self.app(session)
         async with app.run_test(size=(140, 40)) as pilot:
             await pilot.pause()
             await self.send(app, pilot, 'hi')
-            cost = app.chat.query_one('#side-cost')
-            await self.wait_for(pilot, lambda: 'rounds' in text_of(cost))
-            text = text_of(cost)
-            self.assertIn('Cost', text)
-            self.assertIn('2 rounds', text)
-            self.assertIn('prefill 160.4s', text)
-            self.assertIn('decode 7.2s', text)
-            self.assertIn('re-read 48k: tool list changed', text)
+            context = app.chat.query_one('#glance-context')
+            await self.wait_for(pilot, lambda: 're-read' in text_of(context))
+            self.assertIn('98% cached last round', text_of(context))
             session.script = [round_event(9000, 8990, 20, 0.1, 1.0, 1.1), delta('ok')]
             await self.send(app, pilot, 'again')  # A new turn: only its own rounds.
-            await self.wait_for(pilot, lambda: '1 round' in text_of(cost))
-            self.assertNotIn('re-read', text_of(cost))
+            await self.wait_for(pilot, lambda: 'no re-reads' in text_of(context))
 
     async def test_receipt_line_closes_the_turn(self):
         from App.tui.widgets import Receipt

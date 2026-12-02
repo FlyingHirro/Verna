@@ -29,7 +29,7 @@ DESCRIPTIONS = {
     'quit': 'Leave Verna',
 }
 COMMAND_KEYS = {'model': 'ctrl+k', 'resume': 'ctrl+l', 'help': 'f1', 'exit': 'ctrl+d', 'quit': 'ctrl+d'}
-TUI_COMMAND_KEYS = {'sessions': 'ctrl+l', 'side': 'ctrl+b', 'keys': 'f1', 'files': '@'}
+TUI_COMMAND_KEYS = {'sessions': 'ctrl+l', 'glance': 'ctrl+g', 'side': 'ctrl+b', 'keys': 'f1', 'files': '@'}
 NEEDS_TEXT =frozenset({'rename', 'auto'})  # Put into the prompt so the rest can be typed.
 
 
@@ -52,7 +52,7 @@ def entries(app) -> list:
         Entry('Changes', 'Files changed in this conversation, with diffs', '', app.action_changes),
         Entry('Undo', 'Restore files Verna changed', '', app.action_undo),
         Entry('Theme', 'Verna dark, light or high contrast', '', app.action_theme),
-        Entry('Toggle side panel', 'Show or hide the right column', 'ctrl+b', app.action_toggle_side),
+        Entry('Glance', 'Session details, changes and running commands', 'ctrl+g', app.action_toggle_glance),
         Entry('Toggle deep research', 'Deep research for the next message', '', app.action_toggle_deep),
         Entry('Copy last answer', 'Put the last answer on the clipboard', '', app.action_copy),
         Entry('Export conversation', 'Write the conversation to a Markdown file here', '', app.action_export),

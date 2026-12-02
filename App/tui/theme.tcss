@@ -358,21 +358,24 @@ HelpModal {
     height: 100%;
 }
 
-#side {
-    width: 34;
-    height: 100%;
-    background: $surface;
-    padding: 1 2;
-    margin: 1 2 0 0;
-    scrollbar-size-vertical: 1;
-    scrollbar-background: $surface;
-    scrollbar-color: $verna-faint;
-}
-
-.side-section {
+/* Glance: four columns above the prompt (two by two when narrow). */
+#glance {
+    display: none;
+    grid-size: 4;
+    grid-gutter: 0 2;
     width: 100%;
     height: auto;
-    margin-bottom: 1;
+    padding: 1 2;
+    background: $verna-sheet;
+    border-top: solid $verna-faint;
+}
+
+ChatScreen.-narrow #glance {
+    grid-size: 2;
+}
+
+.glance-column {
+    height: auto;
 }
 
 CommandOutput {

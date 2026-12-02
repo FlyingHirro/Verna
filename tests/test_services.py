@@ -273,7 +273,7 @@ SID = 'a' * 32
 
 class ServicesTracker(unittest.TestCase):
     def tracker(self):
-        from App.tui.side import Services
+        from App.tui.glance import Services
         self.now = 100.0
         return Services(clock=lambda: self.now)
 
@@ -341,15 +341,14 @@ class ServicesPanel(unittest.IsolatedAsyncioTestCase):
             await pilot.press(*'start it')
             await pilot.press('enter')
             await self.wait_for(pilot, lambda: app.chat is not None and app.chat.is_mounted)
-            panel = app.chat.query_one('#side-services')
+            panel = app.chat.query_one('#glance-running')
             await self.wait_for(pilot, lambda: 'Failed to resolve' in text_of(panel))
-            self.assertTrue(panel.display)
             self.assertIn('npm run dev', text_of(panel))
-            self.assertIn('Services', text_of(panel))
+            self.assertIn('RUNNING', text_of(panel))
             done = app.turns_finished
             session.release.set()
             await self.wait_for(pilot, lambda: app.turns_finished > done)
-            await self.wait_for(pilot, lambda: not panel.display)
+            await self.wait_for(pilot, lambda: 'nothing now' in text_of(panel))
 
     async def test_a_service_that_ended_leaves_the_panel(self):
         from App.tui.widgets import ToolLine
@@ -366,8 +365,8 @@ class ServicesPanel(unittest.IsolatedAsyncioTestCase):
             await pilot.press('enter')
             await self.wait_for(pilot, lambda: app.chat is not None and app.chat.is_mounted)
             await self.wait_for(pilot, lambda: len(app.chat.transcript.query(ToolLine)) >= 3)
-            panel = app.chat.query_one('#side-services')
-            self.assertFalse(panel.display)
+            panel = app.chat.query_one('#glance-running')
+            self.assertIn('nothing now', text_of(panel))
             self.assertEqual(app.chat.services.lines(), [])
             session.release.set()
 
@@ -381,7 +380,7 @@ class ServicesPanel(unittest.IsolatedAsyncioTestCase):
             await pilot.press(*'hi')
             await pilot.press('enter')
             await self.wait_for(pilot, lambda: app.turns_finished > done)
-            self.assertFalse(app.chat.query_one('#side-services').display)
+            self.assertIn('nothing now', text_of(app.chat.query_one('#glance-running')))
 
 
 from tests.inference_isolation import isolate_module  # noqa: E402

@@ -146,7 +146,7 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             names = {entry.name for entry in palette.entries(app)}
             for name in commands.COMMANDS:
                 self.assertIn('/' + name, names)
-            for action in ('Sessions', 'Files', 'Skills', 'Theme', 'Toggle side panel', 'Toggle deep research',
+            for action in ('Sessions', 'Files', 'Skills', 'Theme', 'Glance', 'Toggle deep research',
                            'Copy last answer', 'Export conversation', 'Keys'):
                 self.assertIn(action, names)
             from App.tui.app import TUI_COMMANDS
@@ -381,7 +381,7 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(again.theme, 'verna-light')
 
-    async def test_side_panel_shows_context_and_toggles(self):
+    async def test_glance_shows_session_details_and_toggles(self):
         from tests.test_tui_home import text_of
         session = rich_session(self.folder, [ev('text', kind='context', used=8192, maximum=32768), delta('ok')])
         app = self.app(session)
@@ -389,37 +389,23 @@ class PaletteTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await self.type_line(pilot, 'hi')
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
-            side = app.chat.query_one('#side')
-            self.assertTrue(side.display)
-            await self.wait_for(pilot, lambda: '8,192' in text_of(side.query_one('#side-context')))
-            context = text_of(side.query_one('#side-context'))
-            self.assertIn('25%', context)
-            self.assertIn('qwen3-8b', text_of(side.query_one('#side-model')))
-            self.assertIn('ask', text_of(side.query_one('#side-permission')))
-            self.assertIn('—', text_of(side.query_one('#side-changes')))
-            self.assertIn(os.path.basename(self.folder), text_of(side.query_one('#side-folder')))
-            for name in ('title', 'effort', 'engine', 'skills', 'plan'):
-                side.query_one('#side-' + name)
+            glance = app.chat.query_one('#glance')
+            self.assertFalse(glance.display)  # On demand, even on a wide terminal.
+            await pilot.press('ctrl+g')
+            await pilot.pause()
+            self.assertTrue(glance.display)
+            context = glance.query_one('#glance-context')
+            await self.wait_for(pilot, lambda: '8,192 of 32,768' in text_of(context))
+            self.assertIn('25%', text_of(context))
+            session_text = text_of(glance.query_one('#glance-session'))
+            self.assertIn('qwen3-8b', session_text)
+            self.assertIn('permission ask', session_text)
+            self.assertIn(os.path.basename(self.folder), session_text)
             with tempfile.TemporaryDirectory() as shots:
-                app.save_screenshot('side-panel.svg', path=shots)
-            await pilot.press('ctrl+b')
+                app.save_screenshot('glance.svg', path=shots)
+            await pilot.press('ctrl+b')  # The old side-panel key toggles Glance.
             await pilot.pause()
-            self.assertFalse(side.display)
-            await pilot.press('ctrl+b')
-            await pilot.pause()
-            self.assertTrue(side.display)
-
-    async def test_side_panel_hidden_when_narrow(self):
-        session = rich_session(self.folder, [delta('ok')])
-        app = self.app(session)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            await self.type_line(pilot, 'hi')
-            await self.wait_for(pilot, lambda: app.turns_finished == 1)
-            self.assertFalse(app.chat.query_one('#side').display)
-            await pilot.press('ctrl+b')
-            await pilot.pause()
-            self.assertTrue(app.chat.query_one('#side').display)
+            self.assertFalse(glance.display)
 
     async def test_shell_escape_shows_block_and_goes_with_next_message(self):
         from App.tui.widgets import ToolBlock

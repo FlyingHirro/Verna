@@ -34,6 +34,24 @@ def changed_tasks(data) -> list:
     return [t for t in tasks or [] if isinstance(t, dict) and t.get('files')]
 
 
+def changed_rows(data, *, with_counts: bool = False) -> list:
+    """[(state, path, added, removed)] of the changed files (each path once); the counts come
+    from each file's diff when ``with_counts`` and the answer carried diffs, else None."""
+    rows, seen = [], set()
+    for task in changed_tasks(data):
+        for entry in task['files']:
+            path = str(entry.get('path'))
+            if path in seen:
+                continue
+            seen.add(path)
+            added = removed = None
+            if with_counts and isinstance(entry.get('diff'), str):
+                from App.tui.work import diff_counts
+                added, removed = diff_counts(entry['diff'])
+            rows.append((str(entry.get('state') or 'modified'), path, added, removed))
+    return rows
+
+
 def count_files(data) -> int:
     return sum(len(t['files']) for t in changed_tasks(data))
 
