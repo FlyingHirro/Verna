@@ -314,7 +314,7 @@ def taints(name, args, workspace=None):
     from tools.sensitive import sensitive_read
     if name in UNTRUSTED_SOURCES or sensitive_read(name, args, workspace):
         return True
-    if name in _READERS and (name != 'file_ops' or args.get('action') in {'read', 'grep', 'csv'}):
+    if name in _READERS and (name != 'file_ops' or args.get('action') in {'read', 'grep', 'csv', 'map'}):
         path = args.get('path')
         return isinstance(path, str) and bool(path.strip()) and not (
             workspace and _inside(_real(path, workspace), _real(workspace)))

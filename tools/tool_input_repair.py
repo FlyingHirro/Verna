@@ -43,6 +43,7 @@ _FILE_OPS_ALIASES = {
     'write': 'write', 'write_to_file': 'write', 'create_file': 'write',
     'edit': 'edit', 'edit_file': 'edit', 'str_replace': 'edit', 'replace_in_file': 'edit', 'multiedit': 'edit',
     'grep': 'grep', 'search_files': 'grep', 'file_search': 'glob', 'find_files': 'glob',
+    'repo_map': 'map', 'repomap': 'map', 'codebase_map': 'map',
     'glob': 'glob', 'ls': 'list', 'list': 'list', 'list_files': 'list', 'list_dir': 'list', 'list_directory': 'list',
 }
 _SHELL_ALIASES = {'bash', 'shell', 'sh', 'powershell', 'pwsh', 'cmd', 'terminal', 'run_shell',
@@ -218,7 +219,7 @@ def _repair(name, args, schemas):
             if target == 'file_ops':
                 if action == 'grep' and 'regex' not in args and 'pattern' in args:
                     args['regex'] = args.pop('pattern')
-                if action in {'glob', 'list', 'grep'}:
+                if action in {'glob', 'list', 'grep', 'map'}:
                     args.setdefault('path', args.pop('directory', '.') if 'directory' in args else '.')
             args = {**fixed, **{key: value for key, value in args.items() if key not in fixed}}
             how = f'"{target}" with action="{action}"' if action else f'"{target}"'

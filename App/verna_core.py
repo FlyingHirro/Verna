@@ -1454,7 +1454,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if not isinstance(args, dict):
             return False
         if name == 'file_ops':
-            return args.get('action') in {'read', 'list', 'stat', 'glob', 'grep'}
+            return args.get('action') in {'read', 'list', 'stat', 'glob', 'grep', 'map'}
         return name in {'read_pdf',
                         'web_search', 'fetch_page'}
 

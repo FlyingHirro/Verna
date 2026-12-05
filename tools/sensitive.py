@@ -23,7 +23,7 @@ _FILE_EXCEPTIONS = ('.env.example', '.env.sample', '.env.template')
 # Read-only tools and the arguments that name what they read.
 READ_TOOLS = {'file_ops': ('path', 'destination'), 'read_pdf': ('path',), 'analyze_image': ('path',),
               'analyze_video': ('path',), 'compare_field_across_files': ('path', 'paths', 'files')}
-_SEARCHES = {'list', 'glob', 'grep'}
+_SEARCHES = {'list', 'glob', 'grep', 'map'}
 
 
 def _norm(path):
