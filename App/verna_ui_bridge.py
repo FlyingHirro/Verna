@@ -197,6 +197,18 @@ class Api(VernaEngine):
         from tools import permissions
         return {'level': permissions.set_level(level)}
 
+    def obter_sandbox(self):
+        """Desktop UI only: whether autonomous runs are sandboxed, and whether that is locked."""
+        from tools import sandbox
+        return sandbox.state()
+
+    def definir_sandbox(self, enabled):
+        """Desktop UI only; never exposed to models or remote integrations. VERNA_SANDBOX wins."""
+        from tools import sandbox
+        if sandbox.env_override() is None:
+            sandbox.set_enabled(bool(enabled))
+        return sandbox.state()
+
     def obter_prazos(self):
         """Desktop settings only: answer time limits, their source and defaults."""
         from tools import model_config

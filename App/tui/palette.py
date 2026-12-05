@@ -11,6 +11,7 @@ DESCRIPTIONS = {
     'model': 'Switch the model (or unload it)',
     'effort': 'Thinking effort for this session',
     'permissions': "This session's permission level",
+    'sandbox': 'Sandbox for autonomous runs (on or off)',
     'tools': 'List the available tools',
     'new': 'Start a new conversation',
     'clear': 'Start a new conversation',

@@ -1,5 +1,6 @@
 """The operational guide reaches real payloads without replacing personality/data."""
 import copy
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -138,11 +139,22 @@ class HarnessTests(unittest.TestCase):
         core = VernaCore(None, persistir=False)
         result = {'message': {'role': 'assistant', 'content': '', 'tool_calls': [
             {'function': {'name': 'concluir_tarefa_autonoma', 'arguments': {'resumo': 'READY', 'status': 'completed'}}}]}}
-        with patch.object(core, '_consultar_com_recuperacao', return_value=result) as request:
+        with patch.dict(os.environ, {'VERNA_SANDBOX': 'off'}), \
+                patch.object(core, '_consultar_com_recuperacao', return_value=result) as request:
             self.assertEqual(core.enviar_mensagem_autonoma('Check the fixture'), 'READY')
         messages = request.call_args.args[0]['messages']
         self.assertIn(harness.load_harness(), messages[0]['content'])
         self.assertTrue(any(m.get('content') == PREFIXO_AUTONOMO + 'Check the fixture' for m in messages))
+        # With the sandbox on, its note travels with the same request, after the task.
+        core = VernaCore(None, persistir=False)
+        with patch.dict(os.environ, {'VERNA_SANDBOX': 'on'}), \
+                patch.object(core, '_consultar_com_recuperacao', return_value=result) as request:
+            self.assertEqual(core.enviar_mensagem_autonoma('Check the fixture'), 'READY')
+        task = [m['content'] for m in request.call_args.args[0]['messages']
+                if str(m.get('content', '')).startswith(PREFIXO_AUTONOMO)]
+        self.assertEqual(len(task), 1)
+        self.assertTrue(task[0].startswith(PREFIXO_AUTONOMO + 'Check the fixture\n\n[SANDBOX]'))
+        self.assertNotIn('[SANDBOX]', harness.load_harness())
         # Autonomous rules travel with the autonomous request, never in the always-on guide.
         self.assertIn('concluir_tarefa_autonoma', PREFIXO_AUTONOMO)
         self.assertIn('status=completed only for verified work', PREFIXO_AUTONOMO)

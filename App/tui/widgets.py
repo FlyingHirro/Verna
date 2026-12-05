@@ -111,7 +111,7 @@ def tool_block(args, detail):
     return None
 
 
-COMMAND_ARGS = {'model': '[name|unload]', 'effort': '[level]', 'permissions': '[level]',
+COMMAND_ARGS = {'model': '[name|unload]', 'effort': '[level]', 'permissions': '[level]', 'sandbox': '[on|off]',
                 'resume': '[id]', 'rename': '<title>', 'auto': '<task>', 'skill': '<name>'}
 COMMAND_EXTRA_HELP = {'skills': 'List skills, or turn one on or off',
                       'skill': 'Activate or release a skill'}

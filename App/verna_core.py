@@ -20,7 +20,7 @@ from tools.tool_input_repair import repair as repair_tool_input
 from tools.verification import VerificationState
 from tools.run_tests import take_receipt
 from tools.model_config import MODEL as MODELO, timeout as prazo
-from tools import tool_result, execution_control as execution, operation_guard, permissions, post_edit_check
+from tools import tool_result, execution_control as execution, operation_guard, permissions, post_edit_check, sandbox
 from App import cache_ledger
 from App.harness import build_system_prompt, merge_system_messages
 from App.prompt_context import messages_for_request
@@ -394,6 +394,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._checkpoint_source = None
         self._task_started_explicitly = False
         self._autonomous_mode = False
+        # The sandbox of the running autonomous turn (tools/sandbox.py), its refusals so far and
+        # the digests of the root's instruction files and git config/hooks at its start.
+        self._sandbox_box = None
+        self._sandbox_strikes = 0
+        self._sandbox_sentinels = {}
         self._requested_note = None
         self._route_note = None
         self._turn_data_snapshot = None
@@ -1163,6 +1168,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
     def _finalizar(self, resposta):
         self._emit_text('reset')
+        resposta = self._sandbox_epilogue(resposta)
         self.historico.append({"role": "assistant", "content": resposta})
         if self.persistir:
             conversation_store.adicionar_mensagem(self.conversation_id, "assistant", resposta)
@@ -1697,6 +1703,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
     def _project_arguments(self, name, args):
         base = self._project_folder or self._session_folder
+        box = self._sandbox_box
+        if box is not None and box.scratch and self._autonomous_mode:
+            base = box.shown  # Relative paths and default working folders follow the scratch sandbox.
         if not base or not isinstance(args, dict):
             return args
         from pathlib import Path
@@ -1987,6 +1996,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
         if nome == 'request_access':
             return self._request_access(args)
+        refusal = self._sandbox_refusal(nome, args)
+        if refusal is not None:
+            return refusal
         workspace = self._permission_workspace()
         decision = permissions.decide(nome, args, workspace, self._permission_level, self._permission_grants)
         if decision == permissions.ALLOW and permissions.unseen_egress(
@@ -2048,7 +2060,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         from App import file_undo
         with (file_undo.capture(nome, args, verify),
               post_edit_check.track(nome, args, self._edit_check_cache) as attach_diagnostics):
-            resultado = attach_diagnostics(dispatch(nome, args))
+            with sandbox.scope(self._sandbox_box if self._autonomous_mode else None):
+                resultado = attach_diagnostics(dispatch(nome, args))
         if nome in {'execute_code', 'run_command', 'process_session'}:
             # Skill scripts run in a child process. Refresh the owning runtime,
             # including after polling a command that originally yielded.
@@ -2076,6 +2089,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         before the model's first turn on this message."""
         pesquisa_profunda = bool(pesquisa_profunda)
         self._autonomous_mode = False
+        self._sandbox_box = None
         self._task_exhausted = False
         self._stop_status = None
         self._execution.info = {'conversation_id': self._action_conversation_id,
@@ -2225,6 +2239,52 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_exhausted = True
         return self._finalizar(self._mensagem_limite_rodadas(MAX_TOOL_ROUNDS_TETO, parado=False))
 
+    def _open_sandbox(self):
+        """Start this autonomous turn's sandbox, unless it is turned off."""
+        self._sandbox_strikes = 0
+        self._sandbox_box = None
+        self._sandbox_sentinels = {}
+        if not sandbox.enabled():
+            return
+        run_id = f'{self.conversation_id or "chat"}-{self._desktop_task_id or "task"}'
+        self._sandbox_box = sandbox.open_run(self._project_folder or self._session_folder, run_id)
+        self._sandbox_sentinels = sandbox.sentinel_snapshot(self._sandbox_box)
+
+    def _sandbox_refusal(self, nome, args):
+        """A blocked result when the running sandbox refuses this call, otherwise None."""
+        box = self._sandbox_box
+        if box is None or not self._autonomous_mode:
+            return None
+        if nome in {'run_command', 'execute_code', 'run_tests'}:
+            unavailable = sandbox.os_confinement_reason()
+            if unavailable:  # Not the model's doing: refused without a strike.
+                return tool_result.dumps(
+                    f'Blocked: the sandbox cannot confine commands here ({unavailable}), so {nome} is refused '
+                    'rather than run unconfined. Do not retry; finish with file tools or report what remains. '
+                    'The user can turn the sandbox off in Settings.', 'blocked')
+        reason = sandbox.check(nome, args, box)
+        if reason is None:
+            return None
+        with self._tool_state_lock:
+            self._sandbox_strikes += 1
+            strikes = self._sandbox_strikes
+        return tool_result.dumps(sandbox.refusal_message(reason, strikes), 'blocked')
+
+    def _sandbox_epilogue(self, resposta):
+        """Name instruction files and git config/hooks that changed inside the sandbox."""
+        box = self._sandbox_box
+        if box is None or not self._autonomous_mode:
+            return resposta
+        try:
+            changed = sandbox.sentinel_changes(box, self._sandbox_sentinels)
+        except OSError:
+            return resposta
+        if not changed:
+            return resposta
+        listed = ', '.join(changed)
+        return (f'{resposta}\n\n[Sandbox] Atenção: estes arquivos mudaram durante a execução e podem controlar '
+                f'o que roda depois fora do sandbox (instruções ou git): {listed}. Revise antes de usar o projeto.')
+
     def _request_access(self, args):
         """Ask the user once for the listed access; on approval, calls inside it stop asking."""
         def strings(key, limit):
@@ -2330,6 +2390,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if self._verification is None:
             self._verification = VerificationState(self._working_folder())
         texto_autonomo = PREFIXO_AUTONOMO + texto
+        self._open_sandbox()
+        if self._sandbox_box is not None:
+            texto_autonomo += "\n\n" + sandbox.note(self._sandbox_box)
         if pesquisa_profunda:
             texto_autonomo += "\n\n" + DEEP_RESEARCH_NOTE
         self._mensagem_tarefa = {"role": "user", "content": texto_autonomo}
@@ -2393,6 +2456,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     if stalled:
                         self._task_exhausted = True
                         return self._finalizar('Tarefa incompleta: ' + stalled)
+                    if self._sandbox_strikes >= sandbox.MAX_STRIKES:
+                        self._task_exhausted = True
+                        return self._finalizar(sandbox.stop_message(self._sandbox_strikes))
                     acoes_reais += len(outras)
                 narracoes_sem_progresso = 0
                 finais = [c for c in tool_calls if c["function"]["name"] == "concluir_tarefa_autonoma"]

@@ -81,8 +81,11 @@ class RuntimeSupervisor:
                 if self.guard is not None:self.driver.release_guard(self.guard);self.guard=None
 
 class WindowsJob:
-    """Kill owned children on controller exit; never attach an existing process."""
-    def __init__(self,process):
+    """Kill owned children on controller exit; never attach an existing process.
+
+    ``ui_restrictions`` (JOB_OBJECT_UILIMIT_* flags) confines sandboxed commands: it also
+    makes an unhandled crash end the process instead of waiting on an error dialog."""
+    def __init__(self,process,ui_restrictions=0):
         from ctypes import wintypes as w
         class Basic(ctypes.Structure):
             _fields_=[('process_time',ctypes.c_int64),('job_time',ctypes.c_int64),('flags',w.DWORD),('min_ws',ctypes.c_size_t),('max_ws',ctypes.c_size_t),('active',w.DWORD),('affinity',ctypes.c_size_t),('priority',w.DWORD),('scheduling',w.DWORD)]
@@ -94,8 +97,11 @@ class WindowsJob:
         self.k.AssignProcessToJobObject.argtypes=[w.HANDLE,w.HANDLE];self.k.CloseHandle.argtypes=[w.HANDLE]
         self.handle=self.k.CreateJobObjectW(None,None)
         if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
-        limits=Extended();limits.basic.flags=0x2000
-        if not self.k.SetInformationJobObject(self.handle,9,ctypes.byref(limits),ctypes.sizeof(limits)) or not self.k.AssignProcessToJobObject(self.handle,w.HANDLE(int(process._handle))):
+        limits=Extended();limits.basic.flags=0x2000|(0x400 if ui_restrictions else 0)
+        ui=w.DWORD(ui_restrictions)  # JOBOBJECT_BASIC_UI_RESTRICTIONS, information class 4
+        if (not self.k.SetInformationJobObject(self.handle,9,ctypes.byref(limits),ctypes.sizeof(limits))
+                or ui_restrictions and not self.k.SetInformationJobObject(self.handle,4,ctypes.byref(ui),ctypes.sizeof(ui))
+                or not self.k.AssignProcessToJobObject(self.handle,w.HANDLE(int(process._handle)))):
             error=ctypes.get_last_error();self.close();raise ctypes.WinError(error)
     def close(self):
         if self.handle:self.k.CloseHandle(self.handle);self.handle=None

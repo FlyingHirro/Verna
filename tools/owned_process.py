@@ -1,4 +1,7 @@
-"""Own command descendants through completion/cancellation; no filesystem sandbox."""
+"""Own command descendants through completion/cancellation.
+
+Inside a sandboxed autonomous run (``tools.sandbox.scope``) the command starts as a
+confined process instead; outside one there is no filesystem sandbox."""
 import ctypes
 import os
 import signal
@@ -8,6 +11,14 @@ from contextlib import contextmanager
 
 @contextmanager
 def owned_process(command, **kwargs):
+    from tools import sandbox
+    box = sandbox.current()
+    if box is not None:
+        if kwargs.get('text') or kwargs.get('encoding'):
+            raise ValueError('Sandboxed commands use binary pipes.')
+        with sandbox.confined_process(command, box, **kwargs) as proc:
+            yield proc
+        return
     job = None
     if os.name == 'nt':
         # Suspend before attachment so a fast child cannot escape ownership.

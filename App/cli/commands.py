@@ -175,6 +175,7 @@ HELP = """Commands
   /model [name|unload]     list models (current marked *), switch, or unload
   /effort [level]          show or set the thinking level for this session
   /permissions [level]     show or set this session's permission level
+  /sandbox [on|off]        show or set the sandbox for autonomous runs (global)
   /skills, /skill <name>   list or activate skills; /skill off [name] releases
   /tools                   list available tools
   /new, /clear             start a new conversation in this folder
@@ -341,6 +342,25 @@ def _cmd_permissions(ctx, arg):
     return CommandResult(f'Permission level set to {level} for this session.', refresh=True)
 
 
+def _cmd_sandbox(ctx, arg):
+    from tools import sandbox
+    state = sandbox.state()
+    if arg:
+        choice = arg.strip().lower()
+        if choice not in {'on', 'off'}:
+            return CommandResult(f'Unknown choice {arg}. Use /sandbox on or /sandbox off.')
+        if state['locked']:
+            return CommandResult('VERNA_SANDBOX sets the sandbox for this process; unset it to change it here.')
+        sandbox.set_enabled(choice == 'on')
+        state = sandbox.state()
+    word = 'on' if state['enabled'] else 'off'
+    lines = [f'Sandbox for autonomous runs: {word}' + (' (set by VERNA_SANDBOX)' if state['locked'] else '') + '.']
+    if state['enabled']:
+        lines.append('Writes stay in the project folder; commands run confined '
+                     f"({'available' if state['confinement'] == 'available' else 'unavailable: ' + state['confinement']}).")
+    return CommandResult('\n'.join(lines), refresh=bool(arg))
+
+
 def _cmd_tools(ctx, arg):
     tools = ctx.session.client.tools() or []
     lines = []
@@ -498,6 +518,7 @@ def _cmd_exit(ctx, arg):
 
 COMMANDS = {
     'help': _cmd_help, 'model': _cmd_model, 'effort': _cmd_effort, 'permissions': _cmd_permissions,
+    'sandbox': _cmd_sandbox,
     'tools': _cmd_tools, 'new': _cmd_new, 'clear': _cmd_new, 'resume': _cmd_resume, 'rename': _cmd_rename,
     'auto': _cmd_auto, 'deep': _cmd_deep, 'status': _cmd_status, 'context': _cmd_context,
     'history': _cmd_history, 'exit': _cmd_exit, 'quit': _cmd_exit,

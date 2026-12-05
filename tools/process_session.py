@@ -101,7 +101,9 @@ class CommandSession:
         self.timeout = timeout
         self.expected_exit_codes = list(args.get('expected_exit_codes', [0]))
         self.cleanup = cleanup
-        self.origin = {'tool': origin_tool, 'args': copy.deepcopy(args)}
+        from tools import sandbox
+        # A session started inside a sandboxed run stays confined; later polls and writes may drive it.
+        self.origin = {'tool': origin_tool, 'args': copy.deepcopy(args), 'sandboxed': sandbox.current() is not None}
         self.lease_token = None
         self.started = time.monotonic()
         self.last_access = self.started
@@ -372,6 +374,9 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
         raise ValueError('tty must be a boolean.')
     if args.get('tty') and os.name != 'nt':
         raise ValueError('tty=true currently requires Windows ConPTY.')
+    from tools import sandbox
+    if args.get('tty') and sandbox.current() is not None:
+        raise ValueError('tty=true is not available in a sandboxed run; run the command with pipes (tty=false).')
     from tools.operation_guard import command_resources
     targets = command_resources({**args, 'cwd': cwd})
     expected = args.get('expected_exit_codes', [0])

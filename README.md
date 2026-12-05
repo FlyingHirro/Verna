@@ -36,7 +36,7 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 | Memory | Global personal memory (SQLite with local embeddings and a keyword fallback), conversation history search across chats, task checkpoints that survive restarts |
 | Projects | A folder, instructions and up to 30 reference files per project. Chats belong to projects and new chats inherit the selected one. Relative paths resolve inside the project folder |
 | Tasks | Every desktop message is a task with status, plan, events and real tool calls. Main requests and routines share one serial queue (one GPU). Unfinished tasks are marked interrupted after a restart and can be resumed without replaying actions |
-| Autonomous mode | Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
+| Autonomous mode | Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly. They run in a [sandbox](#sandbox-for-autonomous-runs): writes stay in the project folder and commands run as confined Low integrity processes |
 | Approvals | Four permission levels (read-only, ask, trusted project, full access), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
 | Undo | The desktop **Changes** panel and the terminal `/undo` restore files Verna wrote or deleted, per task and per file, keeping conflicts with later edits |
 | Learning | Lessons suggested after corrections and in periodic reviews (facts, preferences or new skills). Nothing applies until approved in the **Aprendizado** panel |
@@ -149,6 +149,7 @@ All are optional. Each is read when the process starts unless noted.
 | `VERNA_INFERENCE_CONCURRENCY` (1) | Concurrent inference requests admitted by Verna. The backend must also support concurrent generation |
 | `VERNA_FFMPEG`, `VERNA_BROWSER_EXE` | FFmpeg executable for video analysis. Edge/Chrome for `desktop_open` |
 | `VERNA_PYTHON` | Python used by `bin\verna.cmd` instead of `.venv` |
+| `VERNA_SANDBOX` | `on` or `off`: the [sandbox for autonomous runs](#sandbox-for-autonomous-runs), overriding the saved setting and locking its switch. Read on every run |
 | `VERNA_DISCORD_ENABLED`, `DISCORD_BOT_TOKEN`, `DISCORD_ALLOWED_TOOLS` | Discord bot (see [Discord](#discord)) |
 | `SPOTIPY_CLIENT_ID`, `SPOTIPY_REDIRECT_URI` | Spotify PKCE (see [Spotify](#spotify)) |
 
@@ -318,6 +319,7 @@ One full-width column in the desktop app's Grafite (dark) / Papel (light) colour
 | `/model [name]`, `/model unload` | List, switch or unload models (GGUFs, or Strata presets when Strata is active). The change is global and saved |
 | `/effort [level]` | Thinking level from the model's advertised options |
 | `/permissions [level]` | This session's permission level |
+| `/sandbox [on\|off]` | Show or set the sandbox for autonomous runs (global and saved, like the desktop switch) |
 | `/skills`, `/skill <name> [task]`, `/skill off [name]` | List, activate or release skills (handled by the core) |
 | `/tools` | Available tools |
 | `/new` (`/clear`), `/resume [id]`, `/rename <title>`, `/sessions` | Conversations in this folder |
@@ -460,7 +462,7 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
 | Projects, tasks, queue, routines, artifacts, learning hooks | `App/workspace_features.py`, `tools/workspace_store.py` |
 | Terminal | `App/verna_cli.py`, `App/cli/` (args, bootstrap, client, session, commands, print mode, install, reconnect), `App/tui/`, `App/local_host.py`, `App/cli_sessions.py`, `bin/verna.cmd` |
 | Tool discovery, protocol, results | `tools/registry.py`, `tool_catalog.py`, `tool_protocol.py`, `tool_result.py` |
-| Permissions, audit, verification, cancellation | `tools/permissions.py`, `action_log.py`, `action_history.py`, `verification.py`, `verify_artifact.py`, `execution_control.py`, `operation_guard.py` |
+| Permissions, sandbox, audit, verification, cancellation | `tools/permissions.py`, `sandbox.py`, `sandbox_windows.py`, `action_log.py`, `action_history.py`, `verification.py`, `verify_artifact.py`, `execution_control.py`, `operation_guard.py` |
 | Files and commands | `tools/file_ops.py`, `file_editing.py`, `text_reader.py`, `repository_search.py`, `run_command.py`, `process_session.py`, `terminal_process.py`, `owned_process.py`, `post_edit_check.py` |
 | Undo | `App/file_undo.py` |
 | Inference | `tools/inference_backend.py`, `tools/llamacpp_backend/`, `tools/strata_backend/`, `model_config.py`, `inference_queue.py`, `inference_telemetry.py`, `inference_metrics.py`, `backend_updates.py` |
@@ -626,6 +628,55 @@ program and subcommand in that folder (chained shell text only verbatim), any
 code of that language in that folder, one site's pages, or writes in one folder.
 Discord never gets approvals: calls that need confirmation are declined. The
 global level is changed only in **Configurações → Permissões**.
+
+### Sandbox for autonomous runs
+
+Approvals decide *whether* a call runs; the sandbox (`tools/sandbox.py`) decides
+*where its effects may land*. It is on by default for every autonomous run
+(desktop autonomous switch, `/auto`, routines) and never applies to ordinary chat.
+Turn it off in **Configurações → Permissões → Sandbox no modo autônomo**, with
+`/sandbox off`, or with `VERNA_SANDBOX=off` (which locks the switch). Approvals
+still apply inside the sandbox.
+
+- **The root.** The run may write only inside the project folder (or the
+  terminal's session folder). A folder too broad to confine (the home folder or
+  one holding it, a whole Desktop/Documents/Downloads, a drive root, the temp
+  folder itself, AppData, system folders, Verna's own folder or data folder)
+  gets a scratch folder in `%USERPROFILE%\AppData\LocalLow\Verna\scratch\`
+  instead, and the model is told which folder it has.
+- **File tools** (`file_ops` writes, `write_file`) are refused outside the root,
+  and also for files that steer what runs later outside the sandbox:
+  `AGENTS.md`, `VERNA.md`, `CLAUDE.md`, `.git/config` and `.git/hooks/`.
+- **Commands** (`run_command`, `execute_code`, `run_tests`) must start inside
+  the root and run as confined processes (`tools/sandbox_windows.py`): a token
+  with no privileges at Low integrity, so they cannot write to the user's normal
+  files, folders or registry; inside a Job Object that ends the whole process
+  tree with the command and blocks other processes' windows, the clipboard,
+  system parameters, display settings, desktop switching and shutdown. Inherited
+  environment variables that look like credentials are dropped; `TEMP` and
+  pip/npm/uv caches point at `AppData\LocalLow\Verna`. `tty=true` is refused
+  (use pipes). If confinement cannot be set up, commands are refused, never run
+  unconfined.
+- **Refused outright:** desktop control, opening apps, volume, clipboard
+  writes, downloads into Downloads, MCP tools, Spotify, generated and unknown
+  tools (they run inside Verna, unconfined), and changes to memory, reminders and
+  routines (they outlive the run). Reads, web search, page fetches and the
+  headless browser stay available.
+- **Strikes.** Each refusal is a `blocked` tool result that says how many are
+  left; the third stops the run (`Modo autônomo interrompido pelo sandbox`).
+  Refusals are in the action log like every call.
+- **After the run**, the final message names any change to the instruction files
+  or git config/hooks of the root, however it happened.
+
+The first confined command in a project labels its folder Low integrity, once
+(`icacls <folder> /setintegritylevel (OI)(CI)L`, inherited by everything inside;
+recorded in the `sandbox` setting). The label stays: any Low integrity process can
+then write there. To undo it, run `icacls <folder> /setintegritylevel (OI)(CI)M`.
+
+Limits: confined code can still **read** whatever you can read and reach the
+**network**; and what it writes inside the project (scripts, `package.json`
+hooks, tests) runs unconfined when you run it yourself, so review the
+**Changes** panel first.
 
 ### Undo (Changes)
 
