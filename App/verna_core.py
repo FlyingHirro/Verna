@@ -303,6 +303,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # taxa chars/token da poda a partir do prompt_eval_count real do runtime.
         self._observacao_tokens = None
         self._tool_allowlist = None if tool_allowlist is None else frozenset(tool_allowlist)
+        # Who makes this core's model requests: 'parent' for a conversation, another name for a
+        # subagent (App/explore_agent.py), which the prompt cache snapshots under its own key.
+        self._agent_id = 'parent'
         # None follows the global level (tools/permissions.py); integrations that
         # take input from other people pin a level instead.
         self._permission_level = permission_level
@@ -2012,6 +2015,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             if approval_args != args:
                 return tool_result.dumps('Approved arguments changed; request a new confirmation.', 'blocked')
         verify()
+        if nome == 'explore':
+            from App import explore_agent
+            return explore_agent.run(self, args)
         if nome == 'load_tools':
             from tools.tool_catalog import resolve, options, DEFAULT_TOOLS
             available = [s for s in self._virtual_schemas()
@@ -2079,7 +2085,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_exhausted = False
         self._stop_status = None
         self._execution.info = {'conversation_id': self._action_conversation_id,
-                                'task_id': self._desktop_task_id, 'agent_id': 'parent'}
+                                'task_id': self._desktop_task_id, 'agent_id': self._agent_id}
         skill_reply = self._preparar_toolkit(texto)
         if isinstance(skill_reply, str):
             return self._finalizar_comando(texto, skill_reply, anexos)
@@ -2319,7 +2325,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_exhausted = False
         self._stop_status = None
         self._execution.info = {'conversation_id': self._action_conversation_id,
-                                'task_id': self._desktop_task_id, 'agent_id': 'parent'}
+                                'task_id': self._desktop_task_id, 'agent_id': self._agent_id}
         progresso = on_progresso_autonomo or self._on_progresso_autonomo
 
         pesquisa_profunda = bool(pesquisa_profunda)

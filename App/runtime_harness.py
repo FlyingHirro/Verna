@@ -156,7 +156,7 @@ class RuntimeHarness:
             owner._stream_text = ''
             owner._interrupted_text = ''
             control.info = {'conversation_id': owner._action_conversation_id,
-                            'task_id': owner._desktop_task_id, 'agent_id': 'parent'}
+                            'task_id': owner._desktop_task_id, 'agent_id': owner._agent_id}
             with execution.scope(control):
                 result = method(owner, *args, **kwargs)
                 turn_returned = True
