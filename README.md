@@ -151,6 +151,8 @@ All are optional. Each is read when the process starts unless noted.
 | `VERNA_PYTHON` | Python used by `bin\verna.cmd` instead of `.venv` |
 | `VERNA_DISCORD_ENABLED`, `DISCORD_BOT_TOKEN`, `DISCORD_ALLOWED_TOOLS` | Discord bot (see [Discord](#discord)) |
 | `SPOTIPY_CLIENT_ID`, `SPOTIPY_REDIRECT_URI` | Spotify PKCE (see [Spotify](#spotify)) |
+| `VERNA_HOOKS_CONFIG` | Another path for `config/hooks.json` (see [Hooks](#hooks)). Read on every use |
+| `VERNA_COMMAND_SANDBOX` (`1`/`0`) | Forces the [command sandbox](#command-sandbox-windows) on or off, over its saved setting |
 
 ---
 
@@ -461,7 +463,9 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
 | Terminal | `App/verna_cli.py`, `App/cli/` (args, bootstrap, client, session, commands, print mode, install, reconnect), `App/tui/`, `App/local_host.py`, `App/cli_sessions.py`, `bin/verna.cmd` |
 | Tool discovery, protocol, results | `tools/registry.py`, `tool_catalog.py`, `tool_protocol.py`, `tool_result.py` |
 | Permissions, audit, verification, cancellation | `tools/permissions.py`, `action_log.py`, `action_history.py`, `verification.py`, `verify_artifact.py`, `execution_control.py`, `operation_guard.py` |
-| Files and commands | `tools/file_ops.py`, `file_editing.py`, `text_reader.py`, `repository_search.py`, `run_command.py`, `process_session.py`, `terminal_process.py`, `owned_process.py`, `post_edit_check.py` |
+| Command sandbox, hooks | `tools/write_sandbox.py`; `App/hooks.py`, `App/core_hooks.py` |
+| Files and commands | `tools/file_ops.py`, `file_editing.py`, `text_reader.py`, `repository_search.py`, `run_command.py`, `process_session.py`, `terminal_process.py`, `owned_process.py`, `post_edit_check.py`, `repo_map.py` |
+| Explore subagent | `App/explore_agent.py`, `tools/explore.py` |
 | Undo | `App/file_undo.py` |
 | Inference | `tools/inference_backend.py`, `tools/llamacpp_backend/`, `tools/strata_backend/`, `model_config.py`, `inference_queue.py`, `inference_telemetry.py`, `inference_metrics.py`, `backend_updates.py` |
 | Browser and vision | `tools/browser*.py`, `vision_support.py`, `analyze_image.py`, `analyze_video.py` |
@@ -627,6 +631,89 @@ code of that language in that folder, one site's pages, or writes in one folder.
 Discord never gets approvals: calls that need confirmation are declined. The
 global level is changed only in **Configurações → Permissões**.
 
+### Command sandbox (Windows)
+
+Optional and off by default. When on, every `run_command`, `execute_code` and
+`run_tests` process starts through `tools/write_sandbox.py`, which runs it with a
+*write-restricted* copy of Verna's own token (the technique the Codex CLI uses
+unelevated): Windows then allows a write only where the folder's ACL also grants
+one of the token's restricting SIDs.
+
+- Writable: the command's folder (normally the project; a subfolder of an
+  already granted project uses the project's grant), a private temp folder that
+  `TEMP`/`TMP` point to, and any extra folders you allow. Each folder gets its own
+  random capability SID, granted once with `icacls`, so a command in one project
+  cannot write another.
+- Refused as a command folder: a drive root, the home folder or its parents,
+  system folders (`Windows`, `Program Files`, `ProgramData`).
+- Not contained: reads, the network, the clipboard and desktop, and places whose
+  ACL lets Everyone write. Permission dialogs work as before; this is a second
+  layer under them.
+- Fails closed: before the first contained command (and after a Windows or
+  Python update) a self-test proves that a write outside a granted folder is
+  denied and one inside is allowed. If it cannot, commands are refused with a
+  `blocked` result instead of running uncontained.
+
+```powershell
+python -m tools.write_sandbox check            # run the self-test
+python -m tools.write_sandbox on               # turn on (only if the self-test passes)
+python -m tools.write_sandbox allow D:\cache   # another writable folder; disallow removes it
+python -m tools.write_sandbox status | off
+```
+
+Results of contained commands carry `"sandbox": "writes limited to cwd"`, so an
+"Access is denied" on a write outside the project is expected, not a bug.
+
+### Hooks
+
+Commands you configure to run at points of a turn, with the protocol Claude
+Code and Codex use, so hooks written for them mostly work. They live in one
+global file, `config/hooks.json` (git-ignored; `VERNA_HOOKS_CONFIG` overrides),
+never in a project folder: a cloned repository cannot plant code that runs.
+
+| Event | Gets (JSON on stdin) | Can |
+|---|---|---|
+| `PreToolUse` | `tool_name`, `tool_input` | block the call before it runs |
+| `PostToolUse` | also `tool_response` | add feedback to the result (`hook_feedback`) |
+| `UserPromptSubmit` | `prompt` | block the message (no model call) or add context, marked as data |
+| `Stop` | `last_assistant_message`, `verification`, `evidence` (files changed, commands, tests), `stop_hook_active` | send the model back to work, at most twice per turn |
+
+Every payload also has `hook_event_name`, `cwd`, `conversation_id`, `agent_id`
+and `mode`. Exit code 2 blocks, with stderr as the reason; exit 0 may print
+`{"decision": "block", "reason": ...}` and/or `additionalContext` (top level or
+under `hookSpecificOutput`). Any other exit code or a timeout is logged as a hook
+error and never blocks. Hooks only block or add context; they never grant a
+permission. `matcher` is a regular expression that must match the whole tool name
+(empty or `*` matches all). Prompt and Stop hooks do not run for subagents.
+
+```json
+{"hooks": {
+  "PreToolUse": [{"matcher": "run_command|execute_code",
+                  "hooks": [{"type": "command", "command": "python C:\\hooks\\guard.py", "timeout": 30}]}],
+  "Stop": [{"hooks": [{"argv": ["python", "C:\\hooks\\tests_ran.py"]}]}]
+}}
+```
+
+`command` runs in PowerShell (`/bin/sh` elsewhere); `argv` runs directly.
+`timeout` is 1–600 seconds (default 60).
+
+### Repo map and explore
+
+Two loadable tools for working in unfamiliar code without filling the context:
+
+- **`repo_map`** returns a ranked outline of a folder: the definitions other files
+  use most (Python via `ast`; JS/TS, Go, Rust, Java/Kotlin/C#, Ruby and PHP via
+  patterns), ranked with PageRank over references and imports, like Aider's repo
+  map. `focus` (files or names) pulls the ranking toward what the task is about;
+  `max_chars` bounds the output. Results are cached by file size and mtime.
+- **`explore`** runs a read-only subagent with its own context: it gets
+  `file_ops`, `repo_map` and `read_pdf`, investigates a question, and only its
+  findings (with the steps it took) come back to the main conversation. It cannot
+  write, run commands, ask for approval or start another subagent; secret reads
+  are declined, untrusted reads taint the parent, and stopping the turn stops it.
+  On llama.cpp its requests are snapshotted separately (`<conversation>~explore`),
+  so the main conversation's cache survives.
+
 ### Undo (Changes)
 
 - Before eligible `file_ops` write/append/edit/delete and `write_file` calls,
@@ -711,9 +798,11 @@ checker (15 s limit) reports `unavailable` / `timeout` and never fails the edit.
 - After a message that looks like a correction.
 - Every 10 completed turns, in a background review.
 
-Both ask the model with a different prompt, which can evict the cached
-conversation on a single-conversation server, so they run only after 10 minutes
-without activity (and never while anything is generating).
+Both ask the model with a different prompt, so they run only after 10 minutes
+without activity (and never while anything is generating). With llama.cpp the
+chat's cache is not lost: the slot is snapshotted before the review and restored
+after. The wait is for the single GPU (a review decodes up to ~700 tokens, which
+would hold up the next message) and for Strata, which keeps no snapshots.
 
 A suggestion can be a **fact** (saved to memory), a **preference** (added to the
 "approved preferences" block of the system prompt), or a **skill** (written to
