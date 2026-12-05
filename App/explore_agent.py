@@ -6,7 +6,7 @@ child reads stays in the child's history; the parent receives a bounded answer i
 every file, which is what makes a small local context window last.
 
 Containment, three layers deep:
-  * tool allowlist: file_ops, read_pdf and load_tools only (no explore: one level deep);
+  * tool allowlist: file_ops, repo_map, read_pdf and load_tools only (no explore: one level deep);
   * permission level read_only: writes and execution are refused without a dialog, and
     confirmations (secret reads) are declined, never shown to the user;
   * execution scope capabilities {'read'}: tools.capabilities.check refuses anything that
@@ -23,7 +23,8 @@ from tools import execution_control as execution
 from tools import permissions, tool_result
 from tools.explore import MAX_FINDINGS
 
-CHILD_TOOLS = frozenset({'file_ops', 'read_pdf', 'load_tools'})
+CHILD_TOOLS = frozenset({'file_ops', 'repo_map', 'read_pdf', 'load_tools'})
+PRELOADED = ('repo_map',)  # in the child's first header, so it never changes mid-run
 AGENT_ID = 'explore'
 TIMEOUT = 900  # seconds; the parent's own deadline still applies
 MAX_STEPS_REPORTED = 30
@@ -31,7 +32,7 @@ MAX_STEPS_REPORTED = 30
 PROMPT = (
     '[Exploration subagent] Another conversation delegated this read-only investigation to you. '
     'You cannot edit files, run commands, use the web or ask anyone, and you do not see that '
-    'conversation. Investigate with file_ops: action=map for an outline (focus=[...] narrows it), '
+    'conversation. Investigate with repo_map for an outline (focus=[...] narrows it), then file_ops: '
     'grep/glob to locate, read with paths=[...] to read several files in one round. '
     'Then answer with findings only: file paths with line numbers, what each part does, and what '
     'you could not determine. Plain, factual and under 300 words; no personality, no plan.\n\n'
@@ -82,6 +83,7 @@ def run(parent, args):
     child._action_conversation_id = parent._action_conversation_id
     child._project_folder = parent._project_folder
     child._session_folder = parent._session_folder
+    child._loaded_tools.update(PRELOADED)
     scope = execution.ExecutionControl(timeout=TIMEOUT, parent=execution.current())
     scope.allowed_capabilities = frozenset({'read'})
     stopped = None

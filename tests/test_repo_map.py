@@ -1,4 +1,4 @@
-"""file_ops action=map: a ranked outline of the definitions a folder uses most.
+"""repo_map: a ranked outline of the definitions a folder uses most.
 
 The map is a tool result, never part of the system prompt, so a later map of a
 changed tree is appended to the history instead of re-ranking a prompt prefix
@@ -11,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-from tools import file_ops, permissions, repo_map, sensitive, tool_result
+from tools import permissions, repo_map, sensitive, tool_result
 from tools.registry import TOOLS
 from tools.tool_input_repair import repair
 
@@ -175,45 +175,48 @@ class RankingTests(unittest.TestCase):
                 repo_map.build(project.root, max_chars=50)
 
 
-class FileOpsIntegrationTests(unittest.TestCase):
-    def test_file_ops_map_returns_a_normalized_result(self):
+class ToolIntegrationTests(unittest.TestCase):
+    def test_repo_map_returns_a_normalized_result(self):
         with Project() as project:
-            raw = file_ops.run({'action': 'map', 'path': str(project.root), 'focus': ['app.py'], 'max_chars': 2000})
+            raw = repo_map.run({'path': str(project.root), 'focus': ['app.py'], 'max_chars': 2000})
         value = tool_result.normalize(raw)
         self.assertTrue(value['ok'])
         self.assertIn('pkg/core.py', value['data']['map'])
 
-    def test_map_is_in_the_schema_and_validates(self):
+    def test_it_is_a_loadable_tool_not_part_of_the_default_header(self):
+        from tools.tool_catalog import DEFAULT_TOOLS, WORKSPACE_TOOLS
         from tools.tool_protocol import validate_arguments
-        schema = next(t for t in TOOLS if t['function']['name'] == 'file_ops')['function']['parameters']
-        self.assertIn('map', schema['properties']['action']['enum'])
-        validate_arguments({'action': 'map', 'path': '.', 'focus': ['a.py', 'Engine']}, schema)
+        schema = next(t for t in TOOLS if t['function']['name'] == 'repo_map')['function']['parameters']
+        validate_arguments({'path': '.', 'focus': ['a.py', 'Engine'], 'max_chars': 3000}, schema)
+        self.assertNotIn('repo_map', DEFAULT_TOOLS | WORKSPACE_TOOLS)
+        file_ops = next(t for t in TOOLS if t['function']['name'] == 'file_ops')['function']['parameters']
+        self.assertNotIn('map', file_ops['properties']['action']['enum'])
 
-    def test_map_is_a_read_for_permissions_parallelism_secrets_and_taint(self):
+    def test_repo_map_is_a_read_for_permissions_parallelism_secrets_and_taint(self):
         from App.verna_core import VernaCore
         from tools.registry import requer_confirmacao
-        args = {'action': 'map', 'path': '.'}
-        self.assertFalse(requer_confirmacao('file_ops', args))
-        self.assertTrue(VernaCore._parallel_read('file_ops', args))
-        self.assertTrue(sensitive.sensitive_read('file_ops', {'action': 'map', 'path': str(Path.home())}))
+        args = {'path': '.'}
+        self.assertFalse(requer_confirmacao('repo_map', args))
+        self.assertEqual(permissions.decide('repo_map', args, level=permissions.READ_ONLY), permissions.ALLOW)
+        self.assertTrue(VernaCore._parallel_read('repo_map', args))
+        self.assertTrue(sensitive.sensitive_read('repo_map', {'path': str(Path.home())}))
         with Project() as project:
             outside = tempfile.mkdtemp()
             try:
-                self.assertTrue(permissions.taints('file_ops', {'action': 'map', 'path': outside}, str(project.root)))
-                self.assertFalse(permissions.taints('file_ops', {'action': 'map', 'path': str(project.root)},
-                                                    str(project.root)))
+                self.assertTrue(permissions.taints('repo_map', {'path': outside}, str(project.root)))
+                self.assertFalse(permissions.taints('repo_map', {'path': str(project.root)}, str(project.root)))
             finally:
                 os.rmdir(outside)
 
-    def test_other_harnesses_repo_map_tool_names_run_as_map(self):
-        fixed = repair('repo_map', {'path': '.'}, TOOLS)
-        self.assertEqual((fixed.name, fixed.args['action']), ('file_ops', 'map'))
+    def test_other_harnesses_repo_map_names_reach_it(self):
+        fixed = repair('repomap', {'path': '.'}, TOOLS)
+        self.assertEqual(fixed.name, 'repo_map')
 
     def test_tui_reports_how_many_definitions_were_shown(self):
         from App.tui import work
         detail = json.dumps({'result_version': 1, 'ok': True,
                              'data': {'map': 'a.py\n1| def a():', 'shown_definitions': 1}})
-        self.assertEqual(work.result_fact('file_ops', {'action': 'map'}, detail), ('1 definition', ''))
+        self.assertEqual(work.result_fact('repo_map', {}, detail), ('1 definition', ''))
 
 
 from tests.inference_isolation import isolate_module  # noqa: E402

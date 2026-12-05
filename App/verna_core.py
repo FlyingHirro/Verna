@@ -1463,8 +1463,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if not isinstance(args, dict):
             return False
         if name == 'file_ops':
-            return args.get('action') in {'read', 'list', 'stat', 'glob', 'grep', 'map'}
-        return name in {'read_pdf',
+            return args.get('action') in {'read', 'list', 'stat', 'glob', 'grep'}
+        return name in {'read_pdf', 'repo_map',
                         'web_search', 'fetch_page'}
 
     def _executar_chamadas(self, chamadas):

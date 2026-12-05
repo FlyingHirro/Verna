@@ -4,11 +4,14 @@ Aider's repo map (tree-sitter tags ranked by PageRank over a definition/referenc
 graph), without a native dependency: Python definitions come from `ast`, other
 languages from definition regexes, references from identifier counts.
 
-Delivered as a tool result (file_ops action=map), so it is appended to the history
-and never re-ranked in place: the prompt prefix llama.cpp cached stays valid. Aider
-puts its map before the chat and re-ranks it per message, which a local model pays
-for by re-reading the prompt. Tags are cached per file by (mtime_ns, size), so a
-second map of an unchanged tree only re-ranks.
+Delivered as a tool result, so it is appended to the history and never re-ranked in
+place: the prompt prefix llama.cpp cached stays valid. Aider puts its map before the
+chat and re-ranks it per message, which a local model pays for by re-reading the
+prompt. Tags are cached per file by (mtime_ns, size), so a second map of an unchanged
+tree only re-ranks.
+
+A tool of its own, loaded on demand, not a file_ops action: the always-loaded tool
+header has no room to spare at a 4096-token context (tests/test_context_continuity.py).
 """
 import ast
 from collections import Counter, defaultdict
@@ -21,6 +24,18 @@ import time
 
 from tools import execution_control
 from tools.repository_search import _paths
+from tools import toolkit_support
+
+SCHEMA = {'type': 'function', 'function': {
+    'name': 'repo_map',
+    'description': ("Ranked outline of a folder's code: the most-used definitions first (signature line and "
+                    'line number), within max_chars. Use at the start of work on unfamiliar code.'),
+    'parameters': {'type': 'object', 'properties': {
+        'path': {'type': 'string', 'description': 'Folder to map; "." is the project.'},
+        'focus': {'type': 'array', 'maxItems': 20, 'items': {'type': 'string'},
+                  'description': 'Files or names the task is about; ranks what they use first.'},
+        'max_chars': {'type': 'integer', 'minimum': 500, 'maximum': 16000, 'description': 'Default 6000.'}},
+        'required': ['path'], 'additionalProperties': False}}}
 
 DEFAULT_CHARS = 6000
 MAX_CHARS = 16000
@@ -361,3 +376,8 @@ def build(root, focus=(), max_chars=DEFAULT_CHARS):
     if skipped:
         result['skipped_files'] = skipped
     return result
+
+
+def run(args):
+    return toolkit_support.result(build(toolkit_support.path_arg(args), args.get('focus') or (),
+                                        args.get('max_chars', DEFAULT_CHARS)))

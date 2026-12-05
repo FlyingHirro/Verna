@@ -95,6 +95,7 @@ class ExploreTests(unittest.TestCase):
         for tools in child_tools:
             self.assertLessEqual(tools, CHILD_TOOLS)
             self.assertNotIn('explore', tools)
+            self.assertIn('repo_map', tools)  # preloaded: the child's header never changes mid-run
 
     def test_the_child_cannot_write_and_never_asks_the_user(self):
         self.run_turn(

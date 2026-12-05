@@ -8,13 +8,12 @@ from tools.directory_listing import list_directory
 from tools.text_reader import READ_PROPERTIES, read_text_page
 from tools.file_editing import MAX_EDIT_BYTES, EditConflict, edit_text, write_text, revision
 from tools.repository_search import search
-from tools import repo_map
 from tools import tool_result, write_file
 
 MAX_READ_FILES_SCHEMA = 20
 
-SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit by find text, by lines (after a numbered read) or by Python symbol; atomic batches, stale-read guards and dry-run diffs. Search skips dependency/cache folders by default. map: ranked outline of a folder's most-used definitions (start of a code task). Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion always requires confirmation; other mutations require it outside the active project folder and for Verna's own source. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
-    "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv", "map"]),
+SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mkdir, list, paginated recursive glob/grep and CSV. Edit by find text, by lines (after a numbered read) or by Python symbol; atomic batches, stale-read guards and dry-run diffs. Search skips dependency/cache folders by default. Verna source, skills and native tools may be edited within the user's request; restart after native changes. Deletion always requires confirmation; other mutations require it outside the active project folder and for Verna's own source. Manage generated tools with the create-tool skill. No overwrite unless overwrite=true.", {
+    "action": prop(enum=["read", "write", "append", "edit", "move", "rename", "delete", "mkdir", "list", "glob", "grep", "csv"]),
     "path": prop(), "destination": prop(),
     "lf_lines": prop("array", items=prop(), description="Rarely needed: write/append one LF after each item, for an exact LF line contract. Use text for ordinary files (quoting every line costs tokens)."),
     "text": prop(description=r"Write/append the decoded JSON string as text (up to 10 MB). In JSON arguments, \n adds a real LF byte (0A); \\n writes the two characters backslash and n. Include a final line break when requested."),
@@ -38,7 +37,6 @@ SCHEMA = schema("file_ops", "Read/write/append/edit/move/rename/delete files; mk
     "ignore_case": prop("boolean", description="Grep: case-insensitive matching."),
     "files_only": prop("boolean", description="Grep: return matching file paths once each."),
     "context_lines": prop("integer", minimum=0, maximum=3, description="Grep: surrounding lines per match, default 0."),
-    "focus": prop("array", items=prop(), maxItems=20, description="Map: files or names the task is about; ranks what they use first."),
     "include_ignored": prop("boolean", description="Search: include .git, node_modules, virtual environments and cache folders; default false."),
     "limit": prop("integer", description="List default 50/max 200; glob/grep default 100/max 1000; CSV max 10000."),
     **READ_PROPERTIES,
@@ -65,7 +63,7 @@ SCHEMA['function']['parameters']['anyOf'] = [
         {'required': ['symbol', 'replacement']}, {'required': ['edits']}, {'required': ['files']}]},
     {'properties': {'action': {'enum': ['move', 'rename']}}, 'required': ['destination']},
     {'properties': {'action': {'enum': ['grep']}}, 'required': ['regex']},
-    {'properties': {'action': {'enum': ['read', 'delete', 'mkdir', 'list', 'glob', 'csv', 'map']}}},
+    {'properties': {'action': {'enum': ['read', 'delete', 'mkdir', 'list', 'glob', 'csv']}}},
 ]
 
 
@@ -247,9 +245,6 @@ def run(args):
         return list_directory(path, args)
     if action in {"glob", "grep"}:
         return result(search(path, args))
-    if action == "map":
-        return result(repo_map.build(path, args.get("focus") or (),
-                                     args.get("max_chars", repo_map.DEFAULT_CHARS)))
     if action == "csv":
         rows, numeric, total, matched = [], {}, 0, 0
         with path.open(encoding=encoding, newline="") as f:
