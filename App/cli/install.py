@@ -1,5 +1,8 @@
-"""Add the verna bin folder to the per-user PATH."""
+"""Put `verna` on the user's PATH: the bin folder in HKCU\\Environment\\Path on Windows, a link in
+~/.local/bin elsewhere."""
 import ctypes
+import os
+from pathlib import Path
 
 try:
     import winreg
@@ -36,3 +39,26 @@ def add_to_user_path(folder: str, registry=winreg) -> bool:
     if registry is winreg:
         _broadcast_environment_change()
     return True
+
+
+def link_into_user_bin(launcher: str, bin_dir=None) -> bool:
+    """Link the POSIX launcher as ~/.local/bin/verna (the per-user bin folder most Linux
+    distributions put on PATH). Returns False if that link is already there.
+
+    Raises FileExistsError when another file named verna is in the way: it is not replaced."""
+    target = Path(launcher).resolve()
+    folder = Path(bin_dir) if bin_dir else Path.home() / '.local' / 'bin'
+    folder.mkdir(parents=True, exist_ok=True)
+    link = folder / 'verna'
+    if link.is_symlink() and link.resolve() == target:
+        return False
+    if link.exists() or link.is_symlink():
+        raise FileExistsError(f'{link} already exists and is not a link to {target}')
+    link.symlink_to(target)
+    return True
+
+
+def on_path(folder) -> bool:
+    wanted = Path(folder).resolve()
+    return any(entry and Path(entry).expanduser().resolve() == wanted
+               for entry in os.environ.get('PATH', '').split(os.pathsep))

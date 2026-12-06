@@ -47,6 +47,8 @@ def save_config(config):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding='utf-8')
+    if os.name != 'nt':
+        temporary.chmod(0o600)  # It can hold a Strata API key.
     temporary.replace(path)
 
 

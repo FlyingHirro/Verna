@@ -30,7 +30,7 @@ class MentionAndShellTests(unittest.TestCase):
 
     def test_run_shell_captures_output_in_folder(self):
         with tempfile.TemporaryDirectory() as d:
-            res = commands.run_shell('cd', d)
+            res = commands.run_shell('cd' if os.name == 'nt' else 'pwd', d)
             self.assertEqual(res.code, 0)
             self.assertEqual(os.path.normcase(os.path.realpath(res.output.strip())),
                              os.path.normcase(os.path.realpath(d)))
@@ -299,11 +299,14 @@ class CarryOverTests(unittest.TestCase):
     def test_run_shell_timeout_kills_process_tree(self):
         with tempfile.TemporaryDirectory() as d:
             start = time.monotonic()
-            res = commands.run_shell('ping -n 30 127.0.0.1', d, timeout=1)
+            # On Linux the grandchild `sleep` keeps the pipe open unless the whole group is killed.
+            slow = 'ping -n 30 127.0.0.1' if os.name == 'nt' else 'sleep 30 | cat; echo never'
+            res = commands.run_shell(slow, d, timeout=1)
             self.assertEqual(res.code, 124)
             self.assertIn('timed out', res.output)
             self.assertLess(time.monotonic() - start, 15)
 
+    @unittest.skipUnless(os.name == 'nt', 'console code pages are Windows-only')
     def test_run_shell_decodes_oem_output(self):
         import ctypes
         cp = ctypes.windll.kernel32.GetOEMCP()

@@ -1,4 +1,5 @@
-"""Native Windows ConPTY process with suspended, job-owned startup.
+"""A command in a real terminal: Windows ConPTY with suspended, job-owned startup, or a
+POSIX pseudo-terminal in its own session.
 
 No terminal emulator is required: stdout carries the merged UTF-8 VT stream.
 The session consumer drains it on a separate thread, including during close.
@@ -190,9 +191,78 @@ class TerminalProcess:
             self._handle = None
 
 
+class PosixTerminalProcess:
+    """The same interface on a POSIX pty: stdout is the pty master, stderr goes there too.
+
+    The command leads its own session (so close() stops what it started) but does not take
+    the pty as its controlling terminal: isatty() is true for its standard streams, while a
+    program that opens /dev/tty itself (a password prompt) does not find one.
+    """
+
+    def __init__(self, command, cwd, env, rows=30, cols=120):
+        import pty
+        self.rows, self.cols = rows, cols
+        self.returncode = None
+        self.stdin = self.stdout = self.stderr = None
+        self._terminal_lock = threading.RLock()
+        master, slave = pty.openpty()
+        try:
+            self._master = master
+            self._size(rows, cols)
+            env = {**env, 'TERM': env.get('TERM') or 'xterm-256color'}
+            self._proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                          start_new_session=True, close_fds=True)
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+        self.pid = self._proc.pid
+        self.stdout = os.fdopen(master, 'rb', buffering=0)
+        self.stdin = os.fdopen(os.dup(master), 'wb', buffering=0)
+
+    def _size(self, rows, cols):
+        import fcntl
+        import struct
+        import termios
+        fcntl.ioctl(self._master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+
+    def poll(self):
+        self.returncode = self._proc.poll()
+        return self.returncode
+
+    def wait(self, timeout=None):
+        self.returncode = self._proc.wait(timeout)
+        return self.returncode
+
+    def kill(self):
+        import signal
+        try:
+            os.killpg(self.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def resize(self, rows, cols):
+        with self._terminal_lock:
+            if self.stdout is None or self.stdout.closed:
+                raise ValueError('Terminal has closed.')
+            self._size(rows, cols)
+            self.rows, self.cols = rows, cols
+
+    def close(self):
+        self.kill()  # Also what the command started, as a job object would on Windows.
+        try:
+            self.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        if self.stdin is not None and not self.stdin.closed:
+            self.stdin.close()
+
+
 @contextmanager
 def terminal_process(command, cwd, env, rows=30, cols=120, **_kwargs):
-    process = TerminalProcess(command, cwd, env, rows, cols)
+    kind = TerminalProcess if os.name == 'nt' else PosixTerminalProcess
+    process = kind(command, cwd, env, rows, cols)
     try:
         yield process
     finally:

@@ -31,6 +31,11 @@ from App.core_task_state import TaskStateMixin
 from App.core_response_parsing import ResponseParsingMixin
 from App.core_hooks import HooksMixin
 
+# An absolute path a tool reports in plain text ("Chart saved at ..."): a drive path on
+# Windows, a /path elsewhere (not the // of a URL).
+OUTPUT_PATH_IN_TEXT = (r'[A-Za-z]:[\\/][^\r\n<>"|]+' if os.name == 'nt'
+                       else r'(?<![\w:/.~-])/[^\r\n<>"|]+')
+
 TOOLS_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
 
 PERSONALIDADE = (
@@ -1411,7 +1416,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                                     if isinstance(element,str):yield element
                                     elif isinstance(element,dict):yield from output_paths(element)
                 elif isinstance(value,str) and nome in {'create_chart','download_file','download_via_click'}:
-                    yield from re.findall(r'[A-Za-z]:[\\/][^\r\n<>"|]+',value)
+                    yield from re.findall(OUTPUT_PATH_IN_TEXT,value)
             for path in list(output_paths(outcome['data']))[:30]:
                 try:
                     candidate=Path(path.strip().rstrip(" .'\""))

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import tempfile
+import os
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ class CommandOutputRecoveryTests(unittest.TestCase):
         self.assertEqual(data['stdout'], 'x'*12000)
         self.assertFalse(data['truncated'])
 
+    @unittest.skipUnless(os.name == 'nt', 'PowerShell is the default shell on Windows only')
     def test_powershell_can_return_whole_discord_service_with_defaults(self):
         path = Path(__file__).resolve().parents[1]/'App/discord_service.py'
         literal = str(path).replace("'", "''")

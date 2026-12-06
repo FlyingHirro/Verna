@@ -1,12 +1,14 @@
 """Run the Strata CLI with machine-readable output; never through a shell.
 
-Strata's bundled Python is run directly (not through strata.cmd), so a timeout or a
-cancel kills the real process. Output goes to files, not pipes: a process Strata starts
-(the engine) may inherit the handles and live on, and must never keep Verna waiting.
+On Windows Strata's bundled Python is run directly (not through strata.cmd), so a
+timeout or a cancel kills the real process; elsewhere each command runs in its own process
+group and the whole group is killed. Output goes to files, not pipes: a process Strata
+starts (the engine) may inherit the handles and live on, and must never keep Verna waiting.
 """
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -22,6 +24,15 @@ class StrataError(ValueError):
 
 
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+NOT_FOUND = ('Strata não encontrado. Instale o Strata ou informe o caminho do strata.cmd.' if os.name == 'nt' else
+             'Strata não encontrado. Instale o Strata ou informe o executável strata: '
+             'verna --setup --strata-cli PATH.')
+
+
+def _spawn_options():
+    """No console window on Windows; elsewhere a process group of its own, so _kill reaches
+    whatever the launcher script started and a closed terminal does not hang it up."""
+    return {'creationflags': _NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
 
 
 def locate(configured=None):
@@ -35,7 +46,7 @@ def locate(configured=None):
     found = shutil.which('strata')
     if found:
         return Path(found)
-    raise StrataError('Strata não encontrado. Instale o Strata ou informe o caminho do strata.cmd.')
+    raise StrataError(NOT_FOUND)
 
 
 def command(configured=None):
@@ -58,7 +69,10 @@ def _kill(process):
         subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True,
                        creationflags=_NO_WINDOW, timeout=15)
     else:
-        process.kill()
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            process.kill()
     try:
         process.wait(5)
     except subprocess.TimeoutExpired:
@@ -70,7 +84,7 @@ def _execute(argv, env, timeout, check=None):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
-                                       creationflags=_NO_WINDOW)
+                                       **_spawn_options())
         except OSError as exc:
             raise StrataError(f'Não foi possível executar o Strata: {exc}') from exc
         deadline = time.monotonic() + timeout
@@ -165,7 +179,7 @@ def stream_jsonl(args, timeout, on_line, configured=None):
     try:
         process = subprocess.Popen([*prefix, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
-                                   env=env, creationflags=_NO_WINDOW)
+                                   env=env, **_spawn_options())
     except OSError as exc:
         raise StrataError(f'Não foi possível executar o Strata: {exc}') from exc
     state = {'last': None}

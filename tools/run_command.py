@@ -8,11 +8,27 @@ from pathlib import Path
 from tools import process_session
 from tools.toolkit_support import result
 
+WINDOWS = os.name == 'nt'
 COMMANDS = {
-    "list_processes": ["tasklist"],
-    "ip_config": ["ipconfig"],
+    "list_processes": ["tasklist"] if WINDOWS else ["ps", "-eo", "pid,ppid,user,%cpu,%mem,etime,comm"],
+    "ip_config": ["ipconfig"] if WINDOWS else ["ip", "address"],
     "gpu_status": ["nvidia-smi"],  # harmless no-op message on AMD systems without it
 }
+
+
+def posix_shell():
+    """The shell 'auto' means off Windows: bash, or sh where bash is not installed."""
+    return 'bash' if shutil.which('bash') else 'sh'
+
+
+# What the model is told about shell text. The Windows wording is the one the harness was
+# tuned with; elsewhere commands run in bash, so `&&` and the usual bash syntax just work.
+SHELL_TEXT = ("Shell text runs in Windows PowerShell 5.1 by default: `&&` is not a separator there (use `;`, "
+              "or shell='bash' for Git Bash). " if WINDOWS else
+              "Shell text runs in bash by default. ")
+# Off Windows each text is shorter than the Windows one: schemas are re-sent every round.
+SHELL_CHOICES = "auto = Windows PowerShell 5.1; bash/sh = Git Bash." if WINDOWS else "auto = bash."
+TTY_TEXT = "Use a real Windows ConPTY terminal. " if WINDOWS else "Use a real terminal (pty). "
 # A command still running after this many seconds keeps running in the background
 # (the result carries its session_id) instead of being killed. ``timeout`` is the hard limit.
 FOREGROUND_SECONDS = 120
@@ -26,7 +42,7 @@ EXECUTION_PROPERTIES = {
                'description': 'Checked by the harness instead of a separate verification step; unmet = failure.',
                'properties': {'exit_code': {'type': 'integer'}, 'contains': {'type': 'string'},
                               'not_contains': {'type': 'string'}, 'tests_pass': {'type': 'boolean'}}},
-    'tty': {'type': 'boolean', 'description': 'Use a real Windows ConPTY terminal. stdout is merged UTF-8 VT output; stderr is included there. Default false (pipes).'},
+    'tty': {'type': 'boolean', 'description': TTY_TEXT + 'stdout is merged UTF-8 VT output; stderr is included there. Default false (pipes).'},
     'rows': {'type': 'integer', 'minimum': 2, 'maximum': 300},
     'cols': {'type': 'integer', 'minimum': 10, 'maximum': 500},
     'resources': {'type': 'object', 'description': 'Optional declared filesystem effects for concurrent execution. read/write path arrays resolve under cwd. Declare every touched path; read/read and disjoint scopes may overlap. Cooperative coordination, not an OS sandbox. Omit for global exclusive execution.',
@@ -40,8 +56,8 @@ SCHEMA = {
         "name": "run_command",
         "description": (
             "Run a shell command or an argv array locally with filesystem/network access; requires confirmation. "
-            "Shell text runs in Windows PowerShell 5.1 by default: `&&` is not a separator there (use `;`, "
-            "or shell='bash' for Git Bash). Prefer argv for programs. Use cwd for the working directory. "
+            + SHELL_TEXT +
+            "Prefer argv for programs. Use cwd for the working directory. "
             "A command still running after 2 minutes keeps running in the background and returns its session_id "
             "(files stay editable); use process_session to poll or terminate it. For dev servers and watchers "
             "set ready (or yield_time_ms) to return sooner. Check running, exit_code and timed_out. "
@@ -62,7 +78,7 @@ SCHEMA = {
                 "argv": {"type":"array", "items":{"type":"string"}, "minItems":1,
                          "description":"Execute this argument array directly, without shell interpretation."},
                 "shell": {"type":"string", "enum":["auto", "powershell", "pwsh", "cmd", "bash", "sh"],
-                          "description":"auto = Windows PowerShell 5.1; bash/sh = Git Bash."},
+                          "description":SHELL_CHOICES},
                 "cwd": {"type":"string", "description":"Working directory; defaults to the active project."},
                 "env": {"type":"object", "additionalProperties":{"type":"string"},
                         "description":"Environment overrides; inherited environment is preserved."},
@@ -154,13 +170,14 @@ def _same_command(command, argv):
         tokens = shlex.split(command.replace('\\', '/'))
     except ValueError:
         return False
-    stem = lambda program: Path(program.replace('\\', '/')).stem.lower()  # noqa: E731
+    # python, python3 and python3.13 name one interpreter (Linux has no plain python.exe).
+    stem = lambda program: re.sub(r'(?<=python)[\d.]+$', '', Path(program.replace('\\', '/')).stem.lower())  # noqa: E731
     return bool(tokens) and stem(tokens[0]) == stem(argv[0]) and tokens[1:] == [a.replace('\\', '/') for a in argv[1:]]
 
 
 def shell_argv(command, shell='auto'):
     if shell == 'auto':
-        shell = 'powershell' if os.name == 'nt' else 'sh'
+        shell = 'powershell' if os.name == 'nt' else posix_shell()
     if shell in {'powershell', 'pwsh'}:
         command = _call_quoted_program(command)
         binary = 'powershell.exe' if shell == 'powershell' else 'pwsh'
@@ -173,7 +190,7 @@ def shell_argv(command, shell='auto'):
     if shell in {'sh', 'bash'}:
         binary = git_bash() if os.name == 'nt' else shutil.which(shell)
         if binary is None:
-            raise ValueError(f'{shell} is not installed (Git for Windows provides it)')
+            raise ValueError(f'{shell} is not installed' + (' (Git for Windows provides it)' if os.name == 'nt' else ''))
         return [str(binary), '-c', command]
     raise ValueError('Unsupported shell; use auto, powershell, pwsh, cmd, bash or sh')
 
@@ -250,7 +267,9 @@ def run(args: dict) -> str:
         return _execute([str(python), '-m', 'pip', 'install', *packages],
                         process_session.number(args, 'timeout', 300, 1, 1800), args)
     if command == 'gpu_status' and shutil.which('nvidia-smi') is None:
-        return result({'status':'incomplete', 'error':'nvidia-smi is unavailable on this system. Use gpu_stats for Windows GPU counters; NVIDIA tooling is not required.'})
+        return result({'status':'incomplete', 'error':'nvidia-smi is unavailable on this system. ' + (
+            'Use gpu_stats for Windows GPU counters; NVIDIA tooling is not required.' if WINDOWS else
+            'On AMD GPUs try rocm-smi; NVIDIA tooling is not required.')})
     if command in COMMANDS:
         return _execute(COMMANDS[command], process_session.number(args, 'timeout', 10, 1, 1800), args)
     shell = args.get('shell', 'auto')

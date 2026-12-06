@@ -418,7 +418,7 @@ class CancellationTests(Isolated):
         with patch.object(run_command.shutil, 'which', return_value=None), patch.object(run_command, '_execute') as launch:
             value = tool_result.normalize(run_command.run({'command':'gpu_status'}))
         self.assertEqual(value['status'], 'incomplete')
-        self.assertIn('gpu_stats', value['error']['message'])
+        self.assertIn('gpu_stats' if os.name == 'nt' else 'rocm-smi', value['error']['message'])
         launch.assert_not_called()
 
     def test_next_request_drops_previous_verification(self):

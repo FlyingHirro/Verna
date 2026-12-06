@@ -682,10 +682,13 @@ class SessionTests(unittest.TestCase):
 
     def test_model_flag_resolution(self):
         from App.cli.session import ModelChoiceError, resolve_model
-        models = [{"path": r"C:\models\Qwen3-8B-Q4.gguf", "name": "Qwen3 8B"},
-                  {"path": r"C:\models\gemma-3-4b.gguf", "name": "Gemma 3"},
-                  {"path": r"C:\models\sub\gemma-3-4b-it.gguf", "name": "Gemma 3"}]
-        self.assertEqual(resolve_model(r"c:\MODELS\qwen3-8b-q4.gguf", models), models[0]["path"])
+        base = r"C:\models" if os.name == "nt" else "/models"
+        models = [{"path": os.path.join(base, "Qwen3-8B-Q4.gguf"), "name": "Qwen3 8B"},
+                  {"path": os.path.join(base, "gemma-3-4b.gguf"), "name": "Gemma 3"},
+                  {"path": os.path.join(base, "sub", "gemma-3-4b-it.gguf"), "name": "Gemma 3"}]
+        if os.name == "nt":  # Paths compare without case on Windows only.
+            self.assertEqual(resolve_model(r"c:\MODELS\qwen3-8b-q4.gguf", models), models[0]["path"])
+        self.assertEqual(resolve_model(models[0]["path"], models), models[0]["path"])
         self.assertEqual(resolve_model("QWEN3-8B-Q4", models), models[0]["path"])
         self.assertEqual(resolve_model("qwen3 8b", models), models[0]["path"])
         self.assertEqual(resolve_model("gemma-3-4b", models), models[1]["path"])
@@ -814,13 +817,14 @@ class MainTests(unittest.TestCase):
             self.assertIn("[services]", log.getvalue())
 
     def test_model_flag_says_loading_and_desktop_effect(self):
-        client = FakeClient(models=[{"path": r"C:\models\qwen.gguf", "name": "Qwen", "selected": False}],
+        path = r"C:\models\qwen.gguf" if os.name == "nt" else "/models/qwen.gguf"
+        client = FakeClient(models=[{"path": path, "name": "Qwen", "selected": False}],
                             script=lambda c, rid: c.push("finished", request_id=rid, status="completed", result="ok"))
         code, out, err = self.call_main(["-p", "hi", "--model", "qwen"], lambda folder: FakeConnection(client))
         self.assertEqual((code, out), (0, "ok\n"))
         self.assertIn("Loading qwen…", err)
         self.assertIn("desktop app", err)  # FakeConnection's owner is the desktop.
-        self.assertEqual(client.selected, [r"C:\models\qwen.gguf"])
+        self.assertEqual(client.selected, [path])
 
     def test_main_print_without_prompt_exits_2_before_connecting(self):
         connect = Mock(side_effect=AssertionError("must not connect"))
@@ -940,7 +944,8 @@ class MainTests(unittest.TestCase):
 
 class ShimTests(unittest.TestCase):
     def test_shim_passes_cwd_and_args(self):
-        shim = Path(__file__).resolve().parent.parent / "bin" / "verna.cmd"
+        # bin/verna.cmd on Windows, the bin/verna shell script elsewhere.
+        shim = Path(__file__).resolve().parent.parent / "bin" / ("verna.cmd" if os.name == "nt" else "verna")
         with tempfile.TemporaryDirectory(suffix=" pasta ação") as cwd:
             env = {**os.environ, "VERNA_PYTHON": sys.executable}
             proc = subprocess.run([str(shim), "--version"], cwd=cwd, env=env, capture_output=True, timeout=60)

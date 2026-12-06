@@ -1,4 +1,5 @@
 """Approval and menu cards, newline keys (Shift+Enter on Windows), Ctrl+C, help."""
+import os
 import tempfile
 import threading
 import time
@@ -323,6 +324,7 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prompt.text, 'line one\nline two\n')
             self.assertEqual(session.calls, [])
 
+    @unittest.skipUnless(os.name == 'nt', "Textual's Windows console driver")
     async def test_shift_enter_inserts_newline(self):
         """A Shift+Enter console input record goes through Textual's Windows input thread
         (patched by install_shift_enter) and arrives as a newline, not a send."""
@@ -432,6 +434,7 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertRegex(text, rf'/{name}\b')
 
 
+@unittest.skipUnless(os.name == 'nt', "Textual's Windows console driver")
 class ShiftEnterPatchTests(unittest.TestCase):
     def test_rewrites_only_modified_enter(self):
         from textual.drivers import win32

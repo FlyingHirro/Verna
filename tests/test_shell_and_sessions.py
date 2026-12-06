@@ -15,10 +15,17 @@ GIT_BASH = run_command.git_bash()
 
 
 class TheShellIsDisclosed(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'PowerShell is the default shell on Windows only')
     def test_the_schema_names_powershell_and_its_separator(self):
         description = run_command.SCHEMA['function']['description']
         self.assertIn('PowerShell 5.1', description)
         self.assertIn('&&', description)
+
+    @unittest.skipIf(os.name == 'nt', 'bash is the default shell off Windows')
+    def test_the_schema_names_bash_elsewhere(self):
+        description = run_command.SCHEMA['function']['description']
+        self.assertIn('bash by default', description)
+        self.assertNotIn('PowerShell', description)
 
     def test_bash_never_means_the_wsl_launcher(self):
         if GIT_BASH:
@@ -26,7 +33,7 @@ class TheShellIsDisclosed(unittest.TestCase):
             self.assertNotIn('windowsapps', str(GIT_BASH).lower())
 
 
-@unittest.skipUnless(GIT_BASH, 'Git Bash not installed')
+@unittest.skipUnless(GIT_BASH and os.name == 'nt', 'Git Bash on Windows (elsewhere bash is the default shell)')
 class BashSyntaxRuns(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

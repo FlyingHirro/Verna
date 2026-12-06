@@ -1,5 +1,6 @@
 """Strata preset lifecycle and backend factory; CLI and HTTP are mocked."""
 import json
+import os
 import threading
 import time
 import unittest
@@ -14,7 +15,10 @@ PROPS = {'default_generation_settings': {'n_ctx': 65536, 'params': {}}, 'model_a
          'chat_template': '{{ enable_thinking }}', 'chat_template_caps': {'supports_tools': True},
          'modalities': {'vision': False}}
 MODELS = {'object': 'list', 'data': [{'id': 'qwen-flash'}]}
-NO_PRESET_ERROR = 'Strata não está rodando. Inicie um modelo no app Strata ou escolha um preset nas Configurações.'
+NO_PRESET_ERROR = ('Strata não está rodando. Inicie um modelo no app Strata ou escolha um preset nas Configurações.'
+                   if os.name == 'nt' else
+                   'Strata não está rodando. Inicie um modelo no app Strata ou escolha um preset '
+                   '(verna --setup --strata-preset NOME).')
 
 
 def config(preset=None, url=None, api_key=None):

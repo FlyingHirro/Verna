@@ -8,7 +8,7 @@ import weakref
 from pathlib import Path
 
 from .managed_client import ManagedClient
-from .runtime_supervisor import RuntimeSupervisor, WindowsRuntimeDriver, EmbeddingRuntimeDriver
+from .runtime_supervisor import RuntimeSupervisor, RuntimeDriver, EmbeddingRuntimeDriver
 from . import settings
 
 _lock = threading.RLock()
@@ -54,7 +54,7 @@ def configuration():
 
 
 def _new_manager(config):
-    return RuntimeSupervisor(WindowsRuntimeDriver(config, root=config.get('runtime_logs_root')))
+    return RuntimeSupervisor(RuntimeDriver(config, root=config.get('runtime_logs_root')))
 
 
 def supervisor():
@@ -117,8 +117,16 @@ def _idle():
         raise RuntimeError('Aguarde a geração terminar antes de alterar o modelo ou suas configurações.')
 
 
+def backend_required():
+    """Windows builds load the GPU backend from a separate DLL; a Linux llama-server
+    often has it built in, so there the backend library is optional."""
+    return os.name == 'nt'
+
+
 def _require_runtime(config):
-    if not config.get('executable') or not config.get('backend'):
+    if not config.get('executable') or (backend_required() and not config.get('backend')):
+        if not backend_required():
+            raise ValueError('Choose the llama-server executable first: verna --setup --server PATH --model PATH.')
         raise ValueError('Escolha o executável llama-server e o backend de GPU em Configurações → Modelo e inferência → Arquivos e servidor.')
 
 
@@ -304,9 +312,12 @@ def _candidate(changes, digest=True):
                     raise ValueError('Escolha um arquivo: ' + str(path))
                 if target_key in ('projector', 'draft') and path.suffix.lower() != '.gguf':
                     raise ValueError('Escolha um arquivo GGUF.')
-                if str(path) != candidate.get(target_key):
+                # Choosing the same file again re-pins it: a llama.cpp rebuilt in place has a
+                # new digest, and the runtime refuses a file whose digest changed.
+                if str(path) != candidate.get(target_key) or (
+                        digest and candidate.get(target_key + '_sha256') != hash_of(path)):
                     candidate[target_key], candidate[target_key + '_sha256'] = str(path), hash_of(path)
-            elif target_key in ('projector', 'draft'):
+            elif target_key in ('projector', 'draft') or (target_key == 'backend' and not backend_required()):
                 candidate.pop(target_key, None)
                 candidate.pop(target_key + '_sha256', None)
             else:

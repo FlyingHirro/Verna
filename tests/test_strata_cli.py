@@ -40,8 +40,11 @@ class LocateTests(unittest.TestCase):
         with patch.dict(os.environ, {'LOCALAPPDATA': str(self.root)}), patch('shutil.which', return_value=None):
             with self.assertRaises(cli.StrataError) as caught:
                 cli.locate(None)
-        self.assertEqual(str(caught.exception),
-                         'Strata não encontrado. Instale o Strata ou informe o caminho do strata.cmd.')
+        self.assertEqual(str(caught.exception), cli.NOT_FOUND)
+        if os.name == 'nt':
+            self.assertEqual(cli.NOT_FOUND, 'Strata não encontrado. Instale o Strata ou informe o caminho do strata.cmd.')
+        else:  # No desktop Settings on Linux: the message names the terminal setup.
+            self.assertIn('verna --setup --strata-cli', cli.NOT_FOUND)
 
     def test_strata_error_is_a_value_error_so_chat_reports_it(self):
         self.assertTrue(issubclass(cli.StrataError, ValueError))

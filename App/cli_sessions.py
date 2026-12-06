@@ -51,19 +51,24 @@ def conversations_for(folder):
 
 
 _SYSTEM_FOLDERS = ('SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData')
+# The Linux counterparts: never a trusted project, nor anything inside them.
+_POSIX_SYSTEM_FOLDERS = ('/bin', '/boot', '/dev', '/etc', '/lib', '/lib32', '/lib64', '/libx32', '/opt',
+                         '/proc', '/run', '/sbin', '/srv', '/sys', '/usr', '/var')
 
 
 def trusted_folder(folder):
     """The session folder as the "trusted project" folder, or None where that would be unsafe:
-    a drive root, the home folder or any folder above it (e.g. C:\\Users), and Windows system
-    folders (%SystemRoot%, Program Files, Program Files (x86), ProgramData) and what is inside them."""
+    a drive root, the home folder or any folder above it (e.g. C:\\Users), and system folders
+    (Windows: %SystemRoot%, Program Files, Program Files (x86), ProgramData; Linux: /etc, /usr,
+    /var, /opt and the like) and what is inside them."""
     if folder is None:
         return None
     norm = normalize(folder)
     if Path(norm).anchor == norm or _contains(norm, str(Path.home())):
         return None
-    for variable in _SYSTEM_FOLDERS:
-        system = os.environ.get(variable)
-        if system and _contains(system, norm):
-            return None
+    systems = [os.environ.get(variable) for variable in _SYSTEM_FOLDERS]
+    if os.name != 'nt':
+        systems += _POSIX_SYSTEM_FOLDERS
+    if any(system and _contains(system, norm) for system in systems):
+        return None
     return norm
