@@ -6,12 +6,12 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.IBinder;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.security.MessageDigest;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 public final class MonitorService extends Service {
@@ -22,9 +22,22 @@ public final class MonitorService extends Service {
 
     static volatile MainActivity.Session session;
     static volatile boolean running;
-    private ScheduledExecutorService worker;
+    // Battery: a PC with long-poll support holds each request until an alert changes,
+    // so the radio wakes about every 18 s at most instead of every 5 s. Older PCs are
+    // polled every 10 s, backing off to 30 s while nothing changes. Failures back off
+    // to a minute, and nothing is sent while the phone has no network.
+    private static final long MIN_GAP = 2000, LEGACY_FAST = 10000, LEGACY_SLOW = 30000, FAILURE_MAX = 60000;
+    private Thread worker;
     private NotificationManager notifications;
+    private ConnectivityManager connectivity;
+    private final Object network = new Object();
+    private volatile boolean online = true;
+    private volatile String shown;
     private long started;
+    private final ConnectivityManager.NetworkCallback watcher = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network value) { synchronized (network) { online = true; network.notifyAll(); } }
+        @Override public void onLost(Network value) { online = connectivity.getActiveNetwork() != null; }
+    };
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -33,6 +46,16 @@ public final class MonitorService extends Service {
         notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(SESSION_CHANNEL, "Monitoramento Verna", NotificationManager.IMPORTANCE_LOW));
         notifications.createNotificationChannel(new NotificationChannel(ALERT_CHANNEL, "Alertas da Verna", NotificationManager.IMPORTANCE_HIGH));
+        connectivity = getSystemService(ConnectivityManager.class);
+        online = connectivity.getActiveNetwork() != null;
+        try { connectivity.registerDefaultNetworkCallback(watcher); } catch (RuntimeException ignored) { online = true; }
+    }
+
+    private void status(String text) {
+        // Reposting an identical notification still costs an IPC and a redraw.
+        if (text.equals(shown)) return;
+        shown = text;
+        notifications.notify(SESSION_NOTIFICATION, ongoing(text));
     }
 
     private PendingIntent open(String target, int id) {
@@ -55,30 +78,63 @@ public final class MonitorService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(SESSION_NOTIFICATION, ongoing("Conectando ao computador…"));
+        shown = "Conectando ao computador…";
+        startForeground(SESSION_NOTIFICATION, ongoing(shown));
         if (worker != null) return START_NOT_STICKY;
         running = true;
         started = System.currentTimeMillis() / 1000;
-        worker = Executors.newSingleThreadScheduledExecutor();
-        worker.scheduleWithFixedDelay(() -> {
-            MainActivity.Session current = session;
-            if (current != null) poll(current);
-        }, 0, 5, TimeUnit.SECONDS);
+        worker = new Thread(this::watch, "verna-monitor");
+        worker.start();
         return START_NOT_STICKY;
     }
 
-    private void poll(MainActivity.Session current) {
-        try {
-            JSONObject data = current.json("GET", "/v2/alerts", "");
-            if (!running || current != session) return;
-            notifications.notify(SESSION_NOTIFICATION, ongoing("Alertas de aprovações, tarefas e lembretes"));
-            for (String type : new String[]{"approvals", "tasks", "reminders"}) {
-                JSONArray rows = data.getJSONArray(type);
-                for (int i = 0; i < rows.length(); i++) publish(current, type, rows.getJSONObject(i));
+    private void watch() {
+        String digest = null, previous = null;
+        long legacy = LEGACY_FAST, failure = 0;
+        while (running) {
+            try {
+                synchronized (network) {
+                    while (running && !online) {
+                        status("Sem rede. Aguardando conexão…");
+                        network.wait(TimeUnit.MINUTES.toMillis(5));
+                        online = online || connectivity.getActiveNetwork() != null;
+                    }
+                }
+                MainActivity.Session current = session;
+                if (!running || current == null) break;
+                long sent = System.currentTimeMillis();
+                long pause;
+                try {
+                    JSONObject data = current.json("GET", "/v2/alerts" + (digest == null ? "" : "?wait=" + digest), "");
+                    if (!running || current != session) continue;
+                    failure = 0;
+                    status("Alertas de aprovações, tarefas e lembretes");
+                    for (String type : new String[]{"approvals", "tasks", "reminders"}) {
+                        JSONArray rows = data.getJSONArray(type);
+                        for (int i = 0; i < rows.length(); i++) publish(current, type, rows.getJSONObject(i));
+                    }
+                    String next = data.optString("digest", "");
+                    if (!next.isEmpty()) {
+                        digest = next;
+                        pause = MIN_GAP - (System.currentTimeMillis() - sent);
+                    } else {
+                        // An older PC answers at once: poll, slower while nothing changes.
+                        String body = data.toString();
+                        legacy = body.equals(previous) ? Math.min(LEGACY_SLOW, legacy * 3 / 2) : LEGACY_FAST;
+                        previous = body;
+                        pause = legacy;
+                    }
+                } catch (Exception error) {
+                    if (!running || current != session) continue;
+                    digest = null;
+                    status("Reconectando ao computador…");
+                    failure = failure == 0 ? 5000 : Math.min(FAILURE_MAX, failure * 2);
+                    pause = failure;
+                }
+                if (pause > 0) synchronized (network) { network.wait(pause); }
+            } catch (InterruptedException stop) {
+                break;
             }
-        } catch (Exception error) {
-            if (!running || current != session) return;
-            notifications.notify(SESSION_NOTIFICATION, ongoing("Reconectando ao computador…"));
         }
     }
 
@@ -115,7 +171,8 @@ public final class MonitorService extends Service {
     @Override public void onDestroy() {
         running = false;
         session = null;
-        if (worker != null) worker.shutdownNow();
+        if (worker != null) worker.interrupt();
+        try { connectivity.unregisterNetworkCallback(watcher); } catch (RuntimeException ignored) { }
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }

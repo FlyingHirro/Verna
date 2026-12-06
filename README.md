@@ -1006,6 +1006,12 @@ How it behaves:
   approvals; model selection; conversations and projects; tasks; attachments
   (25 MB); file previews; PC screen capture; voice transcription on the PC;
   inference status; reconnect.
+- Battery: the app only talks to the PC while it is open, and it waits for the
+  phone's network instead of retrying while offline. With **Acompanhar em segundo
+  plano**, the phone sends one request that the PC holds until an alert changes
+  (for up to 18 s) through `/v2/alerts?wait=<digest>`. An older PC version
+  is polled every 10 s, slowing to 30 s while nothing changes. Battery saver
+  turns off animations and redraws streamed text less often.
 - Desktop only: the model library and paths, advanced inference settings, MCP
   setup, and file restoration (Changes).
 - Build with JDK 21 and Android SDK 36 (build-tools 36.0.0):

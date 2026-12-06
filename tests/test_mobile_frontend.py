@@ -348,6 +348,26 @@ class MobileFrontendTests(unittest.TestCase):
         self.page.evaluate('window.mobileBack()')
         self.assertEqual(self.page.locator('#chatTab').get_attribute('aria-current'), 'page')
 
+    def test_offline_phone_waits_for_the_network_instead_of_retrying(self):
+        self.pair()
+        self.context.set_offline(True)
+        polls = "fixture.calls.filter(c => c.path.startsWith('/v1/events')).length"
+        before = self.page.evaluate(polls)
+        self.page.evaluate("window.nativeResult(fixture.polls.shift(), null, 'Sem rede')")
+        self.page.wait_for_function("document.querySelector('#connectionText').textContent === 'Sem rede no celular'")
+        self.page.wait_for_timeout(1700)  # Longer than the first online retry delay.
+        self.assertEqual(self.page.evaluate(polls), before)
+        self.context.set_offline(False)
+        self.page.wait_for_function(f"{polls} > {before}")
+        self.assertEqual(self.errors, [])
+
+    def test_battery_saver_stops_animations(self):
+        self.pair()
+        self.page.evaluate('window.mobilePowerSave(true)')
+        self.assertTrue(self.page.evaluate("document.documentElement.classList.contains('power-save')"))
+        self.page.evaluate('window.mobilePowerSave(false)')
+        self.assertFalse(self.page.evaluate("document.documentElement.classList.contains('power-save')"))
+
     def test_forget_credentials_returns_to_pairing_and_clears_messages(self):
         self.pair()
         self.page.locator('#brand').click()

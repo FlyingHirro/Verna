@@ -1,6 +1,9 @@
 """Explicit, versioned companion operations over the desktop's stores and executor."""
+import hashlib
+import json
 import re
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -136,7 +139,27 @@ class MobileFeatures:
                 'loaded': runtime.get('loaded', False), 'model': runtime.get('model'),
                 'memory': inference.get('memory', {}), 'requests': requests}
 
-    def alerts(self):
+    ALERT_HOLD = 18
+    ALERT_RECHECK = 5
+
+    def alerts(self, wait=None):
+        """Current alerts and their digest. With `wait` set to the digest the phone
+        already has, hold the request until the alerts change, for up to ALERT_HOLD
+        seconds, so a background phone wakes its radio rarely instead of polling.
+        Approvals and task events wake the hold at once; reminders are rechecked
+        every ALERT_RECHECK seconds here on the PC."""
+        deadline, token, server = time.monotonic() + self.ALERT_HOLD, self.server.token, self.server.server
+        while True:
+            data = self.alert_rows()
+            digest = hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:32]
+            remaining = deadline - time.monotonic()
+            if (wait != digest or remaining <= 0 or self.server.server is not server
+                    or server is None or self.server.token != token):
+                return {**data, 'digest': digest}
+            with self.server.condition:
+                self.server.condition.wait(timeout=min(self.ALERT_RECHECK, remaining))
+
+    def alert_rows(self):
         from App.activity_inbox import events
         from tools.reminders import list_reminders
         with self.server.condition:
@@ -154,7 +177,10 @@ class MobileFeatures:
             if path == '/v2/computer':
                 return 200, self.computer()
             if path == '/v2/alerts':
-                return 200, self.alerts()
+                wait = query.get('wait', [''])[0]
+                if wait and not re.fullmatch(r'[a-f0-9]{32}', wait):
+                    raise ValueError('Resumo de alertas inválido.')
+                return 200, self.alerts(wait or None)
         if method != 'POST':
             return 404, {'error': 'Operação não encontrada.'}
         if path == '/v2/messages':

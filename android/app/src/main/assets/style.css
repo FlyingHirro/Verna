@@ -582,3 +582,9 @@ input[type="checkbox"] { width: 18px; height: 18px; margin: 0; }
   .suggestions button { display: flex; align-items: center; min-height: 52px; }
   .nav-icon { width: 48px; }
 }
+
+/* Battery saver (set by the app): no looping animations or transitions. */
+.power-save *, .power-save *::before, .power-save *::after {
+  animation: none !important; transition: none !important;
+}
+.power-save .activity::before { width: 7px; height: 7px; border: 0; background: currentColor; }

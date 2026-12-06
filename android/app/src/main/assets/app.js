@@ -84,10 +84,14 @@
   }
   // Re-rendering Markdown on every delta is quadratic in the reply length.
   // Draw the first delta at once, then at most every STREAM_INTERVAL ms.
-  const STREAM_INTERVAL = 90;
-  let streamDrawn = 0, streamTimer = 0;
+  // Battery saver stretches it to about 3 redraws a second.
+  let streamInterval = 90, streamDrawn = 0, streamTimer = 0;
+  window.mobilePowerSave = saving => {
+    streamInterval = saving ? 320 : 90;
+    document.documentElement.classList.toggle('power-save', !!saving);
+  };
   function drawStream(force = false) {
-    const wait = STREAM_INTERVAL - (performance.now() - streamDrawn);
+    const wait = streamInterval - (performance.now() - streamDrawn);
     if (!force && wait > 0) {
       if (!streamTimer) streamTimer = setTimeout(() => { streamTimer = 0; drawStream(true); }, wait);
       return;
@@ -329,6 +333,15 @@
     if (rich && changedTasks.size) workspace.changed(changedTasks, page === 'workspace');
     if (needsState) await refreshState(needsHistory || !running(), nearBottom());
   }
+  let wakeRetry = null;
+  function retryPause(delay) {
+    return new Promise(resolve => {
+      const timer = Number.isFinite(delay) ? setTimeout(done, delay) : 0;
+      function done() { clearTimeout(timer); if (wakeRetry === done) wakeRetry = null; resolve(); }
+      wakeRetry = done;
+    });
+  }
+  window.addEventListener('online', () => wakeRetry?.());
   function startPolling() {
     if (polling || !paired || paused) return;
     polling = true;
@@ -343,9 +356,12 @@
           await processEvents(data); connection(true); failures = 0;
         } catch (error) {
           if (current !== generation || paused) break;
-          connection(false, 'Reconectando ao computador…');
-          if (failures++ === 0) notice(error.message);
-          await new Promise(resolve => setTimeout(resolve, Math.min(15000, 1500 * failures)));
+          // Offline, wait for the network (checking each minute) instead of retrying; otherwise back off
+          // (1.5, 3, 6, 12, 20 s). Coming back online retries at once.
+          const offline = navigator.onLine === false;
+          connection(false, offline ? 'Sem rede no celular' : 'Reconectando ao computador…');
+          if (failures++ === 0 && !offline) notice(error.message);
+          await retryPause(offline ? 60000 : Math.min(20000, 1500 * 2 ** (failures - 1)));
         }
       }
       polling = false;
@@ -586,7 +602,7 @@
   $('approvalSheet').addEventListener('cancel', event => { event.preventDefault(); answerApproval(approval?.kind === 'confirm' ? false : null); });
   $('customAnswerForm').onsubmit = event => { event.preventDefault(); if ($('customAnswer').value.trim()) answerApproval($('customAnswer').value.trim()); };
   window.mobilePause = () => {
-    paused = true; generation++;
+    paused = true; generation++; wakeRetry?.();
     if (rich) { clearTimeout(saveTimer); saveDrafts().catch(() => {}); }
   };
   window.mobileResume = () => { if (!paused) return; paused = false; if (paired && page !== 'pair') reconnect(); };
