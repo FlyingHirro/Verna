@@ -4,6 +4,7 @@ Order: a manual address from the settings, else a running `strata launch` instan
 (the chosen preset, or any ready one when no preset is chosen), else start the preset.
 Verna only ever stops an instance it started itself.
 """
+import os
 import re
 import threading
 import time
@@ -15,8 +16,14 @@ from . import cli
 from .cli import StrataError
 from .client import descriptor
 
-NOT_RUNNING = 'Strata não está rodando. Inicie um modelo no app Strata ou escolha um preset nas Configurações.'
-WRONG_KEY = 'O Strata recusou a chave de API. Confira a chave nas Configurações ou reinicie o modelo no Strata.'
+# Where the user changes Strata settings: the desktop's Configurações, or `verna --setup` on Linux.
+_WINDOWS = os.name == 'nt'
+NOT_RUNNING = ('Strata não está rodando. Inicie um modelo no app Strata ou escolha um preset '
+               + ('nas Configurações.' if _WINDOWS else '(verna --setup --strata-preset NOME).'))
+WRONG_KEY = ('O Strata recusou a chave de API. Confira a chave '
+             + ('nas Configurações' if _WINDOWS else '(verna --setup --strata-key -)')
+             + ' ou reinicie o modelo no Strata.')
+PICK_ITS_PRESET = 'escolha o preset dele ' + ('nas Configurações' if _WINDOWS else '(verna --setup --strata-preset)')
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
 
 
@@ -164,7 +171,7 @@ class Lifecycle:
         if others:
             # Starting the preset beside another model would put two models on one GPU.
             raise StrataError(f'O Strata já está rodando {", ".join(others)}. Pare esse modelo no Strata '
-                              'ou escolha o preset dele nas Configurações.')
+                              f'ou {PICK_ITS_PRESET}.')
         return self._launch(preset, settings, check, deadline, start_timeout, epoch)
 
     def _launch(self, preset, settings, check, deadline, start_timeout, epoch):

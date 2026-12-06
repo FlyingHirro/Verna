@@ -114,6 +114,24 @@ build that loads it from a separate `libggml-*.so`. `--context` and `--port`
 set the context window and port. Everything is checked and saved together in
 `config/llamacpp.json`; the server starts with the next message.
 
+To run on a [Strata](#strata) preset instead (Strata for Linux, with `strata` on
+`PATH`):
+
+```bash
+verna --setup --use strata --strata-preset Office    # lists the saved presets; an unknown name is refused
+verna --setup --strata-cli ~/strata/bin/strata       # only when strata is not on PATH
+verna --setup --strata-url http://127.0.0.1:8080 --strata-key - < key.txt   # a server you started yourself
+verna --setup --use llamacpp                         # back to llama.cpp; the preset is kept for next time
+```
+
+`--strata-preset ""` uses whichever instance is running. `--strata-key` reads
+the key from standard input so it stays out of shell history, and the status
+only says whether one is set. The status shows the saved presets (the chosen
+one marked `*`), what Strata is running and whether the next message will
+work. Switching is refused while another Verna is running (it would keep its
+model loaded): use `/backend` or `/model` there. The llama.cpp embeddings model
+still serves memory search with Strata.
+
 What differs from Windows:
 
 | | Windows | Linux |
@@ -124,6 +142,7 @@ What differs from Windows:
 | GPU slot lock | `msvcrt` lock | `flock` |
 | Runtime libraries | `PATH` | `LD_LIBRARY_PATH` |
 | Night shift schedule | `schtasks` | a `crontab` line (`verna --replay --help`) |
+| Strata CLI | `strata.cmd` in `%LOCALAPPDATA%\Programs\Strata`, then `PATH` | `strata` on `PATH` (or `--strata-cli`); a stuck command is killed with everything it started |
 
 In the prompt, Ctrl+J or Alt+Enter inserts a newline; Shift+Enter does too in
 terminals that report it (most Linux terminals send it as a plain Enter).
@@ -233,7 +252,7 @@ working folder. In any folder, `verna` opens a session there.
 | `--effort LEVEL` | Thinking level for this session |
 | `--permission read_only\|ask\|trusted_project\|full_access` | Permission level for this session only |
 | `--auto` | Run the prompt as an autonomous task |
-| `--setup [--server PATH] [--model PATH] ...` | Show or choose the llama.cpp server and models (see [Linux](#linux-terminal-app)) |
+| `--setup [--use llamacpp\|strata] [--server PATH] [--model PATH] [--strata-preset NAME] ...` | Show or choose the chat backend: llama.cpp server and models, or a Strata preset (see [Linux](#linux-terminal-app)) |
 | `--install-path`, `--version`, `--help` | Setup and info |
 
 Interactive mode is the full-screen app only. Without the `textual` package
@@ -449,8 +468,12 @@ configured even when Strata is the chat backend.
      no preset is set).
   3. Otherwise Verna starts the preset in the background on first need.
 - Verna stops only an instance **it** started (on exit or when switching away).
-- The CLI is found at `%LOCALAPPDATA%\Programs\Strata\control\bin\strata.cmd`,
-  then on PATH (`strata.cli` overrides). The API key stays in memory.
+- The CLI is found at `%LOCALAPPDATA%\Programs\Strata\control\bin\strata.cmd`
+  (Windows), then on PATH (`strata.cli` overrides). A key read from the CLI
+  stays in memory; a manual `api_key` is saved in `config/inference.json`
+  (mode 600 on Linux).
+- On Linux, choose all of this with `verna --setup --use strata ...` (see
+  [Linux](#linux-terminal-app)).
 - If Strata is selected but unavailable, Verna shows an error. It never
   silently falls back to a different model.
 - With Strata active, `/model` and `--model` list and pick presets. They never
@@ -458,7 +481,8 @@ configured even when Strata is the chat backend.
 
 ### Switching
 
-Use **Backend de inferência** in Settings, `/backend` in the TUI, or the palette.
+Use **Backend de inferência** in Settings, `/backend` in the TUI, the palette, or
+`verna --setup --use` when no Verna is running.
 Switching is refused while a generation runs. It **releases the other backend
 first** (only one model on the GPU): moving to Strata unloads the llama.cpp chat
 runtime, and moving away from Strata stops a Verna-started instance.

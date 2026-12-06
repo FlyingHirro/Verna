@@ -49,7 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--replay", action="store_true",
                    help="replay the tasks kept with /keep against the current harness (see verna --replay --help)")
     p.add_argument("--setup", action="store_true",
-                   help="show or choose the llama.cpp server and models (see verna --setup --help)")
+                   help="show or choose the chat backend: llama.cpp server and models, or a Strata preset "
+                        "(see verna --setup --help)")
     return p
 
 
