@@ -57,41 +57,54 @@ def partial_json_response(text):
         return ''
 
 
+_ENVELOPE_PREFIX = '{"response":"'
+
+
 class PartialResponseDecoder:
     """partial_json_response for a growing stream, in linear total time.
 
-    feed() takes the whole accumulated text each time (as the stream holds it)
-    but only scans and decodes the part that arrived since the last call, and
-    returns just the newly decoded characters.
+    feed() takes only the text that arrived since the last call and returns
+    just the newly decoded characters. It keeps no copy of the whole stream:
+    only the envelope start until it is recognized, then an escape sequence
+    that has not fully arrived.
     """
 
     def __init__(self):
-        self._start = None
-        self._end = None
+        self._started = False
         self._closed = False
         self._failed = False
-        self.text = ''
+        self._pending = ''
+        self._parts = []
 
-    def feed(self, text):
-        if self._failed or self._closed:
+    @property
+    def text(self):
+        return ''.join(self._parts)
+
+    def feed(self, delta):
+        if self._failed or self._closed or not delta:
             return ''
-        if self._start is None:
-            match = _RESPONSE_START.match(text)
+        self._pending += delta
+        if not self._started:
+            match = _RESPONSE_START.match(self._pending)
             if not match:
+                # An envelope that can no longer become {"response": "..."} (a
+                # tool-call envelope) never shows text: stop buffering it.
+                if not _ENVELOPE_PREFIX.startswith(''.join(self._pending.split())):
+                    self._failed, self._pending = True, ''
                 return ''
-            self._start = self._end = match.end()
-        end, self._closed = _scan_string(text, self._end)
-        if end <= self._end:
+            self._started, self._pending = True, self._pending[match.end():]
+        end, self._closed = _scan_string(self._pending, 0)
+        if end == 0:
             return ''
         try:
-            delta = json.loads('"' + text[self._end:end] + '"')
+            decoded = json.loads('"' + self._pending[:end] + '"')
         except ValueError:
             # Same outcome as decoding the whole prefix: an invalid string shows nothing.
-            self._failed, self.text = True, ''
+            self._failed, self._pending, self._parts = True, '', []
             return ''
-        self._end = end
-        self.text += delta
-        return delta
+        self._pending = self._pending[end:]
+        self._parts.append(decoded)
+        return decoded
 
 
 def grammar_schema(schema):

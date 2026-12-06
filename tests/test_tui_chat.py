@@ -200,6 +200,35 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_sentence('a very long thought without a stop', 12), 'a very long…')
         self.assertEqual(first_sentence('', 20), '')
 
+    def test_sentences_of_a_long_reasoning_match_the_whole_text(self):
+        from App.tui import widgets
+        first_sentence, last_sentence = widgets.first_sentence, widgets.last_sentence
+        long_tail = 'Opening thought. ' + 'word ' * 3000 + 'still going'
+        cases = ['Look at the tree. Then read it.', '  a\n\tb.  c!  ', 'x. ' * 2000 + 'end here',
+                 long_tail, 'no stop ' * 2000, '. ' * 1500, 'last one.   \n ']
+        for text in cases:
+            flat = ' '.join(text.split())
+            parts = [part for part in widgets._SENTENCE_END.split(flat) if part]
+            for width in (5, 40, 100):
+                self.assertEqual(first_sentence(text, width),
+                                 widgets._clip_to(widgets._SENTENCE_END.split(flat, 1)[0], width))
+                self.assertEqual(last_sentence(text, width), widgets._clip_to(parts[-1], width))
+        self.assertEqual(last_sentence(long_tail, 30), 'word word word word word word…')
+
+    def test_streamed_text_is_joined_on_read(self):
+        from App.tui.widgets import AnswerBlock, ThinkingLine
+        line = ThinkingLine()
+        for piece in ('a', ' b', '. c'):
+            line._parts.append(piece)
+        self.assertEqual(line.text, 'a b. c')
+        self.assertEqual(line._parts, ['a b. c'])
+        answer = AnswerBlock()
+        answer.feed('Hel')
+        answer.feed('lo')
+        self.assertEqual(answer.text, 'Hello')
+        answer.reset()
+        self.assertEqual(answer.text, '')
+
     async def test_tools_form_a_tree_then_fold(self):
         from App.tui.work import ToolGroup
         ok_result = {'result_version': 1, 'ok': True, 'status': 'ok', 'data': {'text': 'x'}, 'error': None}

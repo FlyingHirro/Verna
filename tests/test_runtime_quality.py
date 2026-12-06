@@ -724,6 +724,45 @@ class TransportTests(Isolated):
             previous = preview
         self.assertEqual(previous, 'Olá\n"Hiro"')
 
+    def test_partial_decoder_takes_deltas_and_drops_tool_call_envelopes(self):
+        source = json.dumps({'response': 'Olá\n"Hiro" \\ 😀', 'tool_calls': []})
+        decoder = tool_protocol.PartialResponseDecoder()
+        shown = ''.join(decoder.feed(char) for char in source)
+        self.assertEqual(shown, 'Olá\n"Hiro" \\ 😀')
+        self.assertEqual(decoder.text, shown)
+        # A tool-call envelope is recognized early and never buffered as a whole.
+        calls = tool_protocol.PartialResponseDecoder()
+        envelope = json.dumps({'tool_calls': [{'name': 'write_file', 'arguments': {'content': 'x' * 5000}}]})
+        self.assertEqual(''.join(calls.feed(envelope[i:i + 7]) for i in range(0, len(envelope), 7)), '')
+        self.assertEqual(calls._pending, '')
+
+    def test_long_streams_keep_every_piece_and_an_interrupt_keeps_the_visible_text(self):
+        pieces = [f'tok{i} ' for i in range(5000)]
+        native = VernaCore(None, persistir=False)
+        stream = [ChatResponse(model='test', message={'role': 'assistant', 'thinking': 't', 'content': piece})
+                  for piece in pieces] + [self.chunk(done=True, done_reason='stop')]
+        body = native._acumular_stream(iter(stream), {'role': 'assistant', 'content': ''}, {}, {'thinking_chars': 0})
+        self.assertEqual(body['message']['content'], ''.join(pieces))
+        self.assertEqual(body['message']['thinking'], 't' * len(pieces))
+        self.assertEqual(native._stream_text, ''.join(pieces))
+
+        json_core = VernaCore(None, persistir=False)
+        json_core._json_tool_mode = True
+        json_core._stream_text = ''
+        source = json.dumps({'response': 'Partial answer that keeps going'})[:-12]
+
+        def chunks():
+            for char in source:
+                yield self.chunk(char)
+            json_core.cancelar_modo_autonomo()
+            yield self.chunk(' more')
+
+        message = {'role': 'assistant', 'content': ''}
+        with self.assertRaises(execution.OperationStopped):
+            json_core._acumular_stream(chunks(), message, {}, {'thinking_chars': 0})
+        self.assertEqual(json_core._interrupted_text, 'Partial answer that k')
+        self.assertEqual(message['content'], source)
+
     def test_missing_done_is_an_integration_error(self):
         core = VernaCore(None, persistir=False)
         with self.assertRaisesRegex(ValueError, 'completion marker'):
