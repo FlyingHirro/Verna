@@ -942,73 +942,89 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         native_thought_stream = ThoughtStream(reasoning_only=True)
         json_preview = PartialResponseDecoder()
         json_visible = ThoughtStream()
-        for chunk in stream:
-            execution.check()
-            if self._cancelar_autonomo.is_set():
-                self._interrupted_text = self._stream_text
-                raise execution.OperationStopped('cancelled')
-            parte = chunk.model_dump(exclude_none=True)
-            if parte.get("error"):
-                raise ValueError(str(parte["error"]))
-            if parte.get("done"):
-                done = True
-                metadata.update({k: parte[k] for k in ("done_reason", "eval_count", "prompt_eval_count", "eval_duration",
-                                                       "prompt_eval_duration", "prompt_cached_tokens") if k in parte})
-            elif parte.get("progress"):
-                self._emitir_progresso(parte["progress"])
-            delta = parte.get("message")
-            if not isinstance(delta, dict):
-                if parte.get('done'):delta = {}
-                else:continue
+        # Text arrives a token at a time: collect the pieces and join them when
+        # the stream ends (or stops). Growing one string per token copied the
+        # whole answer each time, quadratic in its length.
+        content_parts = [mensagem.get('content') or '']
+        thinking_parts = [mensagem['thinking']] if mensagem.get('thinking') else []
+        visible_parts = [self._stream_text] if self._json_tool_mode and self._stream_text else []
 
-            pensamento = delta.get("thinking")
-            _, pensamento = native_thought_stream.feed(str(pensamento or ''), final=bool(parte.get('done')))
-            if pensamento:
-                mensagem['thinking'] = mensagem.get('thinking', '') + str(pensamento)
-                metadata["thinking_chars"] += len(str(pensamento))
-                try:
-                    self._on_pensamento(str(pensamento))
-                except Exception:
-                    pass  # A UI failure cannot restart inference or replay tools.
+        def sync():
+            mensagem['content'] = ''.join(content_parts)
+            if thinking_parts:
+                mensagem['thinking'] = ''.join(thinking_parts)
+            self._stream_text = ''.join(visible_parts) if self._json_tool_mode else mensagem['content']
 
-            conteudo = delta.get("content") or ''
-            if not self._json_tool_mode:
-                conteudo, raw_thought = thought_stream.feed(str(conteudo), final=bool(parte.get('done')))
-                if raw_thought:
-                    mensagem['thinking'] = mensagem.get('thinking', '') + raw_thought
-                    metadata['thinking_chars'] += len(raw_thought)
-                    try:self._on_pensamento(raw_thought)
-                    except Exception:pass
-            if conteudo:
-                mensagem['content'] += str(conteudo)
+        try:
+            for chunk in stream:
+                execution.check()
+                if self._cancelar_autonomo.is_set():
+                    sync()
+                    self._interrupted_text = self._stream_text
+                    raise execution.OperationStopped('cancelled')
+                parte = chunk.model_dump(exclude_none=True)
+                if parte.get("error"):
+                    raise ValueError(str(parte["error"]))
+                if parte.get("done"):
+                    done = True
+                    metadata.update({k: parte[k] for k in ("done_reason", "eval_count", "prompt_eval_count", "eval_duration",
+                                                           "prompt_eval_duration", "prompt_cached_tokens") if k in parte})
+                elif parte.get("progress"):
+                    self._emitir_progresso(parte["progress"])
+                delta = parte.get("message")
+                if not isinstance(delta, dict):
+                    if parte.get('done'):delta = {}
+                    else:continue
+
+                pensamento = delta.get("thinking")
+                _, pensamento = native_thought_stream.feed(str(pensamento or ''), final=bool(parte.get('done')))
+                if pensamento:
+                    thinking_parts.append(str(pensamento))
+                    metadata["thinking_chars"] += len(str(pensamento))
+                    try:
+                        self._on_pensamento(str(pensamento))
+                    except Exception:
+                        pass  # A UI failure cannot restart inference or replay tools.
+
+                conteudo = delta.get("content") or ''
                 if not self._json_tool_mode:
-                    self._emit_text('delta', str(conteudo))
-                    self._stream_text = mensagem['content']
-                else:
-                    # Incremental: only the newly arrived part of the envelope is
-                    # scanned and decoded (re-decoding everything per chunk was
-                    # quadratic in the answer length).
-                    decoded = json_preview.feed(mensagem['content'])
-                    visible_delta, _ = json_visible.feed(decoded)
-                    if visible_delta:
-                        self._stream_text += visible_delta
-                        self._emit_text('delta', visible_delta)
+                    conteudo, raw_thought = thought_stream.feed(str(conteudo), final=bool(parte.get('done')))
+                    if raw_thought:
+                        thinking_parts.append(raw_thought)
+                        metadata['thinking_chars'] += len(raw_thought)
+                        try:self._on_pensamento(raw_thought)
+                        except Exception:pass
+                if conteudo:
+                    content_parts.append(str(conteudo))
+                    if not self._json_tool_mode:
+                        self._emit_text('delta', str(conteudo))
+                    else:
+                        # Incremental: only the newly arrived part of the envelope is
+                        # scanned and decoded (re-decoding everything per chunk was
+                        # quadratic in the answer length).
+                        decoded = json_preview.feed(str(conteudo))
+                        visible_delta, _ = json_visible.feed(decoded)
+                        if visible_delta:
+                            visible_parts.append(visible_delta)
+                            self._emit_text('delta', visible_delta)
 
-            tool_calls = delta.get("tool_calls")
-            if not isinstance(tool_calls, list):
-                continue
-            for chamada in tool_calls:
-                if not isinstance(chamada, dict):
+                tool_calls = delta.get("tool_calls")
+                if not isinstance(tool_calls, list):
                     continue
-                funcao = chamada.get("function")
-                if not isinstance(funcao, dict):
-                    continue
-                # SDK chunks contain complete calls, including their arguments.
-                # Calls in later chunks must remain distinct.
-                normalized = {"type": "function", "function": funcao}
-                if chamada.get("id"):
-                    normalized["id"] = chamada["id"]
-                chamadas[len(chamadas)] = normalized
+                for chamada in tool_calls:
+                    if not isinstance(chamada, dict):
+                        continue
+                    funcao = chamada.get("function")
+                    if not isinstance(funcao, dict):
+                        continue
+                    # SDK chunks contain complete calls, including their arguments.
+                    # Calls in later chunks must remain distinct.
+                    normalized = {"type": "function", "function": funcao}
+                    if chamada.get("id"):
+                        normalized["id"] = chamada["id"]
+                    chamadas[len(chamadas)] = normalized
+        finally:
+            sync()
 
         if not done:
             raise ValueError("Model stream ended without a completion marker.")

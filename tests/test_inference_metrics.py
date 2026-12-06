@@ -32,6 +32,15 @@ class InferenceMetricsTests(unittest.TestCase):
         self.assertEqual(result['prompt_eval_duration'],250000000)
         self.assertEqual(result['eval_count'],20)
 
+    def test_stream_assembles_tool_arguments_from_many_fragments(self):
+        content='x'*3000
+        text=json.dumps({'path':'a.py','content':content})
+        events=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'c1','function':{'name':'write_file','arguments':''}}]}}]}]
+        events+=[{'choices':[{'delta':{'tool_calls':[{'index':0,'function':{'arguments':text[i:i+3]}}]}}]} for i in range(0,len(text),3)]
+        events+=[{'choices':[{'delta':{},'finish_reason':'tool_calls'}]}]
+        call=list(verna_chunks(events,'fixture'))[-1]['message']['tool_calls'][0]
+        self.assertEqual(call['function'],{'name':'write_file','arguments':{'path':'a.py','content':content}})
+
     def test_stream_reports_live_progress_from_per_token_timings(self):
         events=[{'choices':[{'delta':{'reasoning_content':'hm'}}],
                  'timings':{'cache_n':900,'prompt_n':100,'predicted_n':5,'predicted_per_second':12.5}},

@@ -115,7 +115,9 @@ def verna_chunks(events,model):
         for call in delta.get('tool_calls') or []:
             index=call.get('index')
             if type(index) is not int or index<0:raise StreamProtocolError('Tool-call index missing')
-            slot=calls.setdefault(index,{'id':None,'name':'','arguments':''})
+            # Fragments are joined once at the finish marker: += on a dict value
+            # copies the whole string per token (quadratic for large file writes).
+            slot=calls.setdefault(index,{'id':None,'name':'','arguments':[]})
             if call.get('id'):
                 if slot['id'] and slot['id']!=call['id']:raise StreamProtocolError('Tool-call identity changed')
                 slot['id']=call['id']
@@ -124,7 +126,7 @@ def verna_chunks(events,model):
             args=function.get('arguments')
             if args is not None:
                 if not isinstance(args,str):raise StreamProtocolError('SSE arguments must be string fragments')
-                slot['arguments']+=args
+                slot['arguments'].append(args)
         message={'role':'assistant','content':delta.get('content') or ''}
         reasoning=delta.get('reasoning_content') or delta.get('reasoning')
         if reasoning:message['thinking']=reasoning
@@ -141,7 +143,7 @@ def verna_chunks(events,model):
             if reason not in ('stop','tool_calls','length'):raise StreamProtocolError('Unsupported finish reason: '+str(reason))
             for index,slot in sorted(calls.items()):
                 if not slot['id'] or not slot['name']:raise StreamProtocolError('Incomplete tool identity')
-                try:args=json.loads(slot['arguments'])
+                try:args=json.loads(''.join(slot['arguments']))
                 except ValueError as exc:raise StreamProtocolError('Incomplete/malformed tool JSON; no calls released') from exc
                 if not isinstance(args,dict):raise StreamProtocolError('Tool arguments are not an object')
                 parsed.append({'id':slot['id'],'type':'function','function':{'name':slot['name'],'arguments':args}})

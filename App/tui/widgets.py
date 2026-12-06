@@ -319,14 +319,18 @@ class AnswerBlock(Markdown):
 
     def __init__(self, **kwargs):
         super().__init__('', **kwargs)
-        self.text = ''
+        self._parts = []
         self.updates = 0
         self._pending = ''
         self._last = None
         self._ready = False  # Markdown's own mount-time update('') has run.
 
+    @property
+    def text(self) -> str:
+        return _joined(self._parts)
+
     def feed(self, text: str) -> None:
-        self.text += text
+        self._parts.append(text)
         self._pending += text
 
     def flush(self) -> None:
@@ -337,7 +341,8 @@ class AnswerBlock(Markdown):
         self._last = self.append(chunk)
 
     def reset(self) -> None:
-        self.text = self._pending = ''
+        self._parts.clear()
+        self._pending = ''
         if self._ready:
             self.updates += 1
             self._last = self.update('')
@@ -359,6 +364,24 @@ class AnswerBlock(Markdown):
 
 _SENTENCE_END = re.compile(r'(?<=[.!?])\s+')
 
+# How much of the reasoning the live line looks at first. It is redrawn every
+# spinner frame, and flattening a whole long reasoning each time grew linearly.
+_SENTENCE_WINDOW = 2048
+
+
+def _joined(parts: list) -> str:
+    """Streamed text kept as pieces, joined on read (and kept joined until more arrives).
+
+    Growing one attribute string per token copied the whole text each time."""
+    if len(parts) > 1:
+        parts[:] = [''.join(parts)]
+    return parts[0] if parts else ''
+
+
+def _has_text(text: str) -> bool:
+    """``bool(text.strip())`` without copying a long text."""
+    return bool(text) and not text.isspace()
+
 
 def _clip_to(text: str, width: int) -> str:
     width = max(1, width)
@@ -367,19 +390,34 @@ def _clip_to(text: str, width: int) -> str:
 
 def first_sentence(text, width: int) -> str:
     """The reasoning's first sentence on one line, cut to ``width`` with '…'."""
-    flat = ' '.join(str(text or '').split())
-    if not flat:
-        return ''
-    return _clip_to(_SENTENCE_END.split(flat, 1)[0], width)
+    text = str(text or '')
+    size = _SENTENCE_WINDOW
+    while True:
+        whole = size >= len(text)
+        flat = ' '.join((text if whole else text[:size]).split())
+        head = _SENTENCE_END.split(flat, 1)
+        # A sentence end inside the window settles the first sentence; past
+        # ``width`` the rest is cut off anyway.
+        if whole or len(head) > 1 or len(flat) > width:
+            return _clip_to(head[0], width) if flat else ''
+        size *= 4
 
 
 def last_sentence(text, width: int) -> str:
     """The sentence being written right now (the live thinking line's tail)."""
-    flat = ' '.join(str(text or '').split())
-    if not flat:
-        return ''
-    parts = [part for part in _SENTENCE_END.split(flat) if part]
-    return _clip_to(parts[-1] if parts else flat, width)
+    text = str(text or '')
+    size = _SENTENCE_WINDOW
+    while True:
+        whole = size >= len(text)
+        flat = ' '.join((text if whole else text[-size:]).split())
+        parts = [part for part in _SENTENCE_END.split(flat) if part]
+        # With a sentence end inside the window, the part after the last one is
+        # exactly what the whole text would give.
+        if whole or len(parts) > 1:
+            if not flat:
+                return ''
+            return _clip_to(parts[-1] if parts else flat, width)
+        size *= 4
 
 
 class ThinkingLine(Block):
@@ -388,7 +426,7 @@ class ThinkingLine(Block):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.text = ''
+        self._parts = []
         self.started = time.monotonic()
         self.seconds = None
         self.expanded = False
@@ -407,8 +445,12 @@ class ThinkingLine(Block):
         self._frame += 1
         self.refresh()
 
+    @property
+    def text(self) -> str:
+        return _joined(self._parts)
+
     def add(self, text: str) -> None:
-        self.text += text
+        self._parts.append(text)
         self.refresh(layout=self.expanded)
 
     def finish(self) -> None:
@@ -431,23 +473,24 @@ class ThinkingLine(Block):
         faint, muted = colours['verna-faint'], colours['verna-muted']
         line = Text(no_wrap=True, overflow='ellipsis')
         width = (self.size.width or 100)
+        text = self.text
         if self.done:
             head = f"{g('thought')} {self.seconds}s"
             line.append(head, style=faint)
-            if self.text.strip() and not self.expanded:
-                line.append('  ' + first_sentence(self.text, width - len(head) - 2), style=f'italic {muted}')
+            if _has_text(text) and not self.expanded:
+                line.append('  ' + first_sentence(text, width - len(head) - 2), style=f'italic {muted}')
         else:
             spinner = g('spinner')
             elapsed = int(time.monotonic() - self.started)
             line.append(spinner[self._frame // 3 % len(spinner)] + ' ', style=colours['primary'])
-            if self.text.strip():
+            if _has_text(text):
                 head = f'{elapsed}s'
                 line.append(head, style=faint)
-                line.append('  ' + last_sentence(self.text, width - len(head) - 4), style=f'italic {muted}')
+                line.append('  ' + last_sentence(text, width - len(head) - 4), style=f'italic {muted}')
             else:
                 line.append('thinking…', style=faint)
-        if self.expanded and self.text.strip():
-            return Group(line, Text(self.text.strip(), style=muted))
+        if self.expanded and _has_text(text):
+            return Group(line, Text(text.strip(), style=muted))
         return line
 
 
