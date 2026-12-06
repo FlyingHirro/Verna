@@ -4,7 +4,8 @@ from tools import execution_control
 ALL = frozenset({'read', 'write', 'execute', 'network', 'credentials'})
 READ = {'read_pdf', 'get_notes', 'list_notes',
         'conversation_history', 'compare_field_across_files', 'system_stats', 'gpu_stats',
-        'calculate', 'text_utils', 'time_flow', 'interactive_menu', 'skills', 'load_tools', 'verify_artifact', 'action_history'}
+        'calculate', 'text_utils', 'time_flow', 'interactive_menu', 'skills', 'load_tools', 'verify_artifact', 'action_history',
+        'explore', 'repo_map'}  # explore: its child is held to {'read'} itself (App/explore_agent.py)
 NETWORK = {'fetch_page', 'fetch_page_js', 'web_search', 'image_search', 'get_weather', 'stock_history'}
 
 def required(name, args):

@@ -191,8 +191,12 @@ def remove_preference(preference_id):
 # -- periodic review ---------------------------------------------------------
 
 REVIEW_EVERY = 10
-# Learning asks the model with a different prompt. On a single-conversation server that can
-# evict the cached chat, so it runs only after Hiro has been quiet this long.
+# Learning asks the model with a different prompt, so it runs only after Hiro has been quiet
+# this long. Two reasons, both still true with llama.cpp slot snapshots (prompt_cache.py saves
+# the chat's KV before a conversation-less request and restores it after):
+#  * one GPU: a review decodes up to ~700 tokens, which would hold up Hiro's next message;
+#  * Strata keeps no snapshots, so there the review really does evict the cached chat.
+# Appending the review to the live conversation (reusing its prefix) would fix neither.
 IDLE_SECONDS = 600
 _last_activity = time.monotonic()
 

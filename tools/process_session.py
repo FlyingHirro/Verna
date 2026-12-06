@@ -384,6 +384,8 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
     number(args, 'max_output_chars', 32000, 256, 64000, integer=True)
     ready_spec = parse_ready(args.get('ready'))
     port_taken = ready_spec is not None and ready_spec[0] == 'port' and port_open(ready_spec[1])
+    from tools import write_sandbox
+    argv, env, contained = write_sandbox.wrap(argv, cwd, env)  # SandboxError: refused, never run uncontained
     with _lock:
         _prune()
         if sum(not s.finished.is_set() for s in _sessions.values()) >= MAX_SESSIONS:
@@ -425,6 +427,8 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
         session.stop.set()
         session.finished.wait(3)
         raise
+    if contained:
+        report['sandbox'] = contained
     label = args.get('ready')
     if ready_spec is not None:
         report['ready'] = ready

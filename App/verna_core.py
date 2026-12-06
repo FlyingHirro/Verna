@@ -29,6 +29,7 @@ from App.core_context_budget import COMPACT_TRIGGER, ContextBudgetMixin
 from App.core_delivery import DeliveryChecksMixin
 from App.core_task_state import TaskStateMixin
 from App.core_response_parsing import ResponseParsingMixin
+from App.core_hooks import HooksMixin
 
 TOOLS_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
 
@@ -267,7 +268,7 @@ def _truncar_mensagens_iniciais(mensagens, limite_chars=MAX_HISTORICO_INICIAL_CH
     return mantidas
 
 
-class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, ResponseParsingMixin):
+class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, ResponseParsingMixin, HooksMixin):
     """
     One instance = one conversation. Callback hooks (all optional):
 
@@ -303,6 +304,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # taxa chars/token da poda a partir do prompt_eval_count real do runtime.
         self._observacao_tokens = None
         self._tool_allowlist = None if tool_allowlist is None else frozenset(tool_allowlist)
+        # Who makes this core's model requests: 'parent' for a conversation, another name for a
+        # subagent (App/explore_agent.py), which the prompt cache snapshots under its own key.
+        self._agent_id = 'parent'
         # None follows the global level (tools/permissions.py); integrations that
         # take input from other people pin a level instead.
         self._permission_level = permission_level
@@ -1310,9 +1314,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                                 if write and path != '*':
                                     self._verification.watch(path)
             execution.check()
-            from App import file_undo
-            with file_undo.action(action_id, self._desktop_task_id, self._action_conversation_id):
-                resultado = tool_result.dumps(execute())
+            hook_block = self._pre_tool_hook(nome, args)
+            if hook_block:
+                resultado = tool_result.dumps(f'Blocked by Hiro\'s PreToolUse hook: {hook_block}', 'blocked')
+            else:
+                from App import file_undo
+                with file_undo.action(action_id, self._desktop_task_id, self._action_conversation_id):
+                    resultado = tool_result.dumps(execute())
+                resultado = self._post_tool_hook(nome, args, resultado)
         except execution.OperationStopped as exc:
             resultado = tool_result.dumps(str(exc), exc.status)
         except operation_guard.FileConflict as exc:
@@ -1455,7 +1464,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return False
         if name == 'file_ops':
             return args.get('action') in {'read', 'list', 'stat', 'glob', 'grep'}
-        return name in {'read_pdf',
+        return name in {'read_pdf', 'repo_map',
                         'web_search', 'fetch_page'}
 
     def _executar_chamadas(self, chamadas):
@@ -2012,6 +2021,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             if approval_args != args:
                 return tool_result.dumps('Approved arguments changed; request a new confirmation.', 'blocked')
         verify()
+        if nome == 'explore':
+            from App import explore_agent
+            return explore_agent.run(self, args)
         if nome == 'load_tools':
             from tools.tool_catalog import resolve, options, DEFAULT_TOOLS
             available = [s for s in self._virtual_schemas()
@@ -2079,12 +2091,16 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_exhausted = False
         self._stop_status = None
         self._execution.info = {'conversation_id': self._action_conversation_id,
-                                'task_id': self._desktop_task_id, 'agent_id': 'parent'}
+                                'task_id': self._desktop_task_id, 'agent_id': self._agent_id}
         skill_reply = self._preparar_toolkit(texto)
         if isinstance(skill_reply, str):
             return self._finalizar_comando(texto, skill_reply, anexos)
+        self._stop_hook_continuations = 0
+        blocked, hook_context = self._prompt_hook(texto)
+        if blocked:
+            return self._finalizar_comando(texto, 'Mensagem bloqueada por um hook: ' + blocked, anexos)
         self._begin_task_turn(texto, resume_id, desktop_resume=resume_id is not None)
-        texto_modelo = texto
+        texto_modelo = texto + hook_context
         if pesquisa_profunda:
             texto_modelo += "\n\n" + DEEP_RESEARCH_NOTE
         self._mensagem_tarefa = {"role": "user", "content": texto_modelo}
@@ -2130,6 +2146,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
             if tool_calls:
                 finished = self._chat_completion_call(tool_calls)
+                reason = self._stop_hook_reason(finished) if finished is not None else None
+                if reason:
+                    self._append_tool_request(mensagem)
+                    for call in tool_calls:
+                        self.historico.append({'role': 'tool', 'tool_name': call['function']['name'],
+                                               'tool_call_id': call.get('id'), 'content': 'Not finished yet.'})
+                    self.historico.append(self._stop_hook_note(reason))
+                    continue
                 if finished is not None:
                     return self._finalizar(finished)
                 speculative = [c for c in tool_calls if c["function"]["name"] == "concluir_tarefa_autonoma"]
@@ -2151,6 +2175,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     if stalled:
                         self._task_exhausted = True
                         return self._finalizar('Tarefa incompleta: ' + stalled)
+                    reason = self._stop_hook_reason(answer) if answer is not None else None
+                    if reason:
+                        self.historico.append(self._stop_hook_note(reason))
+                        progrediu = True
+                        continue
                     if answer is not None:
                         return self._finalizar(answer)
                     progrediu = self._rodada_progrediu(chamadas, feitas) if chamadas else False
@@ -2220,6 +2249,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             if not resposta:
                 return self._resposta_vazia()
 
+            reason = self._stop_hook_reason(resposta)
+            if reason:
+                self.historico.append({'role': 'assistant', 'content': resposta})
+                self.historico.append(self._stop_hook_note(reason))
+                progrediu = True
+                continue
             return self._finalizar(resposta)
 
         self._task_exhausted = True
@@ -2319,17 +2354,21 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_exhausted = False
         self._stop_status = None
         self._execution.info = {'conversation_id': self._action_conversation_id,
-                                'task_id': self._desktop_task_id, 'agent_id': 'parent'}
+                                'task_id': self._desktop_task_id, 'agent_id': self._agent_id}
         progresso = on_progresso_autonomo or self._on_progresso_autonomo
 
         pesquisa_profunda = bool(pesquisa_profunda)
         skill_reply = self._preparar_toolkit(texto)
         if isinstance(skill_reply, str):
             return self._finalizar_comando(texto, skill_reply, anexos)
+        self._stop_hook_continuations = 0
+        blocked, hook_context = self._prompt_hook(texto)
+        if blocked:
+            return self._finalizar_comando(texto, 'Mensagem bloqueada por um hook: ' + blocked, anexos)
         self._begin_task_turn(texto, resume_id, desktop_resume=resume_id is not None)
         if self._verification is None:
             self._verification = VerificationState(self._working_folder())
-        texto_autonomo = PREFIXO_AUTONOMO + texto
+        texto_autonomo = PREFIXO_AUTONOMO + texto + hook_context
         if pesquisa_profunda:
             texto_autonomo += "\n\n" + DEEP_RESEARCH_NOTE
         self._mensagem_tarefa = {"role": "user", "content": texto_autonomo}
@@ -2406,6 +2445,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                             if valido and status == 'completed' and not outras else None)
                     if status not in ('completed', 'incomplete'):
                         erro = 'Use status completed or incomplete.'
+                    if valido and not erro and not outras and status == 'completed':
+                        hook_reason = self._stop_hook_reason(resumo)
+                        if hook_reason:
+                            erro = "Hiro's Stop hook did not accept this as finished: " + hook_reason
                     self.historico.append({
                         "role": "tool", "tool_name": "concluir_tarefa_autonoma",
                         'tool_call_id': final.get('id'),

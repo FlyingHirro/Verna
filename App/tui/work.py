@@ -76,6 +76,8 @@ def result_fact(name, args, detail) -> tuple:
         return '', ''
     if isinstance(data.get('files'), list):
         return _plural(len(data['files']), 'file'), ''
+    if isinstance(data.get('map'), str) and isinstance(data.get('shown_definitions'), int):
+        return _plural(data['shown_definitions'], 'definition'), ''
     if isinstance(data.get('text'), str):
         text = data['text']
         lines = text.count('\n') + (1 if text and not text.endswith('\n') else 0)

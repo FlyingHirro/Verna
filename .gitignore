@@ -38,3 +38,4 @@ client_secret*.json
 # Local scratch and agent attachments
 .codex-attachments/
 blocked.txt
+config/hooks.json

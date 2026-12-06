@@ -305,7 +305,7 @@ def unseen_egress(name, args, seen, level=None, grants=(), tainted=True):
 # Results that bring text nobody vetted into the conversation.
 UNTRUSTED_SOURCES = frozenset({'fetch_page', 'fetch_page_js', 'web_search', 'image_search', 'browser', 'mcp',
                                'gmail_manager', 'download_file', 'download_via_click', 'analyze_video'})
-_READERS = {'file_ops', 'read_pdf', 'analyze_image', 'analyze_video', 'compare_field_across_files'}
+_READERS = {'file_ops', 'read_pdf', 'analyze_image', 'analyze_video', 'compare_field_across_files', 'repo_map'}
 
 
 def taints(name, args, workspace=None):

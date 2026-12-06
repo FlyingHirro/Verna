@@ -22,6 +22,7 @@ _FILE_PATTERNS = ('.env', '.env.*', '*credential*', '*secret*', '*token*.json', 
 _FILE_EXCEPTIONS = ('.env.example', '.env.sample', '.env.template')
 # Read-only tools and the arguments that name what they read.
 READ_TOOLS = {'file_ops': ('path', 'destination'), 'read_pdf': ('path',), 'analyze_image': ('path',),
+              'repo_map': ('path',),
               'analyze_video': ('path',), 'compare_field_across_files': ('path', 'paths', 'files')}
 _SEARCHES = {'list', 'glob', 'grep'}
 
@@ -93,6 +94,7 @@ def sensitive_read(name, args, workspace=None):
     for path in _paths(name, args, workspace):
         if sensitive_file(path):
             return True
-        if name == 'file_ops' and args.get('action') in _SEARCHES and _search_reaches_secrets(path):
+        searches = (name == 'file_ops' and args.get('action') in _SEARCHES) or name == 'repo_map'
+        if searches and _search_reaches_secrets(path):
             return True
     return False
