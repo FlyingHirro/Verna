@@ -991,7 +991,7 @@ How it behaves:
 ### Android: Verna Remote
 
 `android/` contains a native Android 8+ app (`com.verna.remote`, version
-2.1.0). It controls the running PC: models, tools and data all stay on the PC.
+2.2.0). It controls the running PC: models, tools and data all stay on the PC.
 
 - On the PC, open **Configurações → Celular Android** and choose **Ativar via
   Tailscale** (the PC's Tailscale IPv4) or **Ativar na rede local**. Both use

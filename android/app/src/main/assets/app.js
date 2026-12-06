@@ -72,11 +72,32 @@
     if (name === 'workspace' && rich) workspace.render();
     if (name === 'computer') loadComputer();
     if (name === 'chat') requestAnimationFrame(() => { resizePrompt(); syncLatest(); });
+    syncTitle();
   }
   function nearBottom() { const el = $('messages'); return el.scrollHeight - el.scrollTop - el.clientHeight < 140; }
   function syncLatest() { $('latestButton').hidden = page !== 'chat' || !cid || nearBottom(); }
+  let scrollFrame = 0;
   function scrollEnd() {
-    requestAnimationFrame(() => { $('messages').scrollTop = $('messages').scrollHeight; syncLatest(); });
+    // Many stream deltas can arrive per frame; scroll once.
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => { scrollFrame = 0; $('messages').scrollTop = $('messages').scrollHeight; syncLatest(); });
+  }
+  // Re-rendering Markdown on every delta is quadratic in the reply length.
+  // Draw the first delta at once, then at most every STREAM_INTERVAL ms.
+  const STREAM_INTERVAL = 90;
+  let streamDrawn = 0, streamTimer = 0;
+  function drawStream(force = false) {
+    const wait = STREAM_INTERVAL - (performance.now() - streamDrawn);
+    if (!force && wait > 0) {
+      if (!streamTimer) streamTimer = setTimeout(() => { streamTimer = 0; drawStream(true); }, wait);
+      return;
+    }
+    clearTimeout(streamTimer); streamTimer = 0;
+    streamDrawn = performance.now();
+    const follow = nearBottom();
+    renderText($('streamText'), stream);
+    $('streamMessage').hidden = !stream && !thought;
+    if (follow) scrollEnd(); else syncLatest();
   }
   $('messages').addEventListener('scroll', syncLatest, {passive: true});
   $('latestButton').onclick = () => { scrollEnd(); $('messages').focus({preventScroll: true}); };
@@ -137,6 +158,21 @@
     node.append(label, content);
     return node;
   }
+  function setActivity(text) {
+    const activity = $('activity');
+    if (activity.textContent !== text) activity.textContent = text;
+    activity.hidden = false;
+  }
+  function syncTitle() {
+    const title = page === 'chat' && cid && $('messageList').children.length
+      ? state?.conversations?.find(item => item.id === cid)?.titulo || '' : '';
+    if ($('chatTitle').textContent !== title) $('chatTitle').textContent = title;
+    $('chatTitle').hidden = !title;
+  }
+  function greet() {
+    const hour = new Date().getHours();
+    $('greeting').textContent = hour < 5 ? 'Boa noite,' : hour < 12 ? 'Bom dia,' : hour < 18 ? 'Boa tarde,' : 'Boa noite,';
+  }
   function running() {
     const tasks = (state?.tasks || []).some(t => t.conversation_id === cid && ['queued', 'running', 'waiting', 'resuming'].includes(t.status));
     return !!activeRequest || tasks;
@@ -150,6 +186,8 @@
     $('sendButton').hidden = busy; $('stopButton').hidden = !busy;
     $('prompt').disabled = false;
     $('welcome').hidden = $('messageList').children.length > 0 || busy;
+    if (!$('welcome').hidden) greet();
+    syncTitle();
     $('streamMessage').hidden = !busy || (!stream && !thought);
     if (!busy) $('activity').hidden = true;
     syncSend();
@@ -163,8 +201,15 @@
     const data = rich ? await request('/v2/history', {conversation_id: target, offset})
       : await request(`/v1/history?conversation_id=${target}${older ? `&offset=${offset}` : ''}`);
     if (target !== cid || version !== historyVersion) return;
+    // Reuse rendered messages that did not change: a finished turn reloads the
+    // page, and parsing, sanitizing and highlighting every message again is slow.
+    const previous = new Map();
+    if (older !== true) for (const item of $('messageList').children) if (rendered.has(item)) previous.set(item.dataset.id, item);
     const nodes = data.items.map(m => {
+      const key = messageKey(m, target), kept = previous.get(String(m.id));
+      if (kept && rendered.get(kept) === key) return kept;
       const node = bubble(m.role, m.content);
+      rendered.set(node, key);
       if (rich) addMessageTools(node, m, target);
       else if (m.attachments?.length) { const info = document.createElement('p'); info.className = 'subtle'; info.textContent = 'Anexos no PC: ' + m.attachments.map(a => a.name).join(', '); node.append(info); }
       node.dataset.id = String(m.id); return node;
@@ -174,17 +219,21 @@
       const existing = new Set([...$('messageList').children].map(n => n.dataset.id));
       $('messageList').prepend(...nodes.filter(n => !existing.has(n.dataset.id)));
       $('messages').scrollTop += $('messages').scrollHeight - previousHeight;
-    } else $('messageList').replaceChildren(...nodes);
+    } else if (nodes.length !== $('messageList').children.length || nodes.some((n, i) => n !== $('messageList').children[i])) {
+      $('messageList').replaceChildren(...nodes);
+    }
     pageOffset = data.offset; $('olderButton').hidden = !data.has_more;
     syncComposer(); if (offset === undefined && follow) scrollEnd();
   }
+  const rendered = new WeakMap();
+  const messageKey = (m, conversation) => JSON.stringify([conversation, rich, m.role, m.content, m.attachments || null]);
   function restoreLive() {
     const runningRequest = (state?.requests || []).find(r => r.conversation_id === cid && r.status === 'running');
     activeRequest = runningRequest?.request_id || null;
     const live = state?.live?.[String(cid)];
     stream = live?.text || ''; thought = live?.thought || '';
     renderText($('streamText'), stream); $('thoughtText').textContent = thought; $('thoughtBlock').hidden = !thought;
-    if (running()) { $('activity').textContent = stream ? 'Verna está respondendo…' : 'Trabalhando no computador…'; $('activity').hidden = false; }
+    if (running()) setActivity(stream ? 'Verna está respondendo…' : 'Trabalhando no computador…');
     syncComposer();
   }
   async function selectChat(id) {
@@ -251,24 +300,21 @@
       if (event.seq <= cursor) continue;
       const value = event.data;
       if (event.kind === 'text' && value.conversation_id === cid) {
-        const follow = nearBottom();
         if (value.kind === 'reset') stream = '';
         if (value.kind === 'delta') stream += value.text;
-        renderText($('streamText'), stream); $('streamMessage').hidden = !stream && !thought;
-        $('activity').textContent = 'Verna está respondendo…'; $('activity').hidden = false;
-        if (follow) scrollEnd();
-        else syncLatest();
+        drawStream(value.kind === 'reset');
+        setActivity('Verna está respondendo…');
       } else if (event.kind === 'thought' && value.conversation_id === cid) {
         const follow = nearBottom();
         thought += value.text; $('thoughtText').textContent = thought; $('thoughtBlock').hidden = !thought;
         $('streamMessage').hidden = !stream && !thought;
         if (follow) scrollEnd();
       } else if (event.kind === 'tool' && value.conversation_id === cid) {
-        $('activity').textContent = (value.done ? 'Retornou: ' : 'Executando: ') + value.name; $('activity').hidden = false;
+        setActivity((value.done ? 'Retornou: ' : 'Executando: ') + value.name);
       } else if (event.kind === 'finished') {
         needsState = true;
         if (rich && pending.get(value.conversation_id)?.request_id === value.request_id) clearSent(value.conversation_id);
-        if (value.conversation_id === cid) { activeRequest = null; stream = thought = ''; needsHistory = true; }
+        if (value.conversation_id === cid) { activeRequest = null; stream = thought = ''; clearTimeout(streamTimer); streamTimer = 0; needsHistory = true; }
       } else if (event.kind === 'task') {
         changedTasks.add(value.task_id);
         needsState = true;
@@ -328,22 +374,22 @@
     $('tasksList').replaceChildren(...tasks.map(task => {
       const node = document.createElement('button'); node.className = 'task wide';
       const title = document.createElement('p'); title.className = 'task-title'; title.textContent = task.objective;
-      const status = document.createElement('span'); status.className = 'task-status ' + task.status; status.textContent = (statuses[task.status] || task.status) + ' · Abrir conversa ↗';
+      const status = document.createElement('span'); status.className = 'task-status ' + task.status; status.textContent = (statuses[task.status] || task.status) + ' · Abrir conversa';
       node.append(title, status); node.onclick = () => selectChat(task.conversation_id).catch(e => notice(e.message)); return node;
     }));
-    if (!tasks.length) { const p = document.createElement('p'); p.className = 'subtle'; p.textContent = 'Suas próximas tarefas aparecem aqui.'; $('tasksList').append(p); }
+    if (!tasks.length) { const p = document.createElement('p'); p.className = 'subtle'; p.textContent = 'Nenhuma tarefa por enquanto.'; $('tasksList').append(p); }
   }
   async function loadComputer() {
     if (!connected) { $('modelsList').textContent = 'Reconecte ao computador para consultar os modelos.'; return; }
     try {
       const data = await request(rich ? '/v2/computer' : '/v1/computer');
-      const models = (rich ? data.models : data.models.models) || [], selected = models.find(m => m.selected);
+      const models = (rich ? data.models : data.models?.models) || [], selected = models.find(m => m.selected);
       if (rich) {
         renderHealth(data);
         await loadCatalog().catch(() => {});
       } else await refreshState();
       const name = document.createElement('p'); name.className = 'model-name'; name.textContent = selected?.name || 'Nenhum modelo selecionado';
-      const hint = document.createElement('p'); hint.className = 'subtle'; hint.textContent = 'Biblioteca do computador · llama.cpp';
+      const hint = document.createElement('p'); hint.className = 'subtle'; hint.textContent = models.length + (models.length === 1 ? ' modelo' : ' modelos') + ' na biblioteca do PC · llama.cpp';
       const select = document.createElement('select'); select.className = 'model-select'; select.setAttribute('aria-label', 'Modelo no computador');
       for (const model of models) { const option = new Option(model.name, model.path, model.selected, model.selected); select.add(option); }
       const apply = document.createElement('button'); apply.className = 'primary model-apply'; apply.textContent = 'Carregar no PC'; apply.disabled = !models.length;
@@ -352,6 +398,7 @@
         try { await request('/v1/model', {path:select.value}); notice(rich ? 'Seleção de modelo atualizada.' : 'Modelo carregado no computador.'); await loadComputer(); }
         catch (error) { notice(error.message); apply.disabled = false; apply.textContent = 'Carregar no PC'; }
       };
+      select.hidden = !models.length;
       $('modelsList').replaceChildren(name, hint, select, apply);
       if (rich) $('modelsList').append(workspace.button('Descarregar', async () => {
         await request('/v2/model-unload', {}); await loadComputer();
@@ -442,17 +489,22 @@
         stream = thought = ''; $('thoughtText').textContent = ''; $('thoughtBlock').hidden = true;
         activeRequest = result.status === 'running' ? sending.request_id : null;
         syncComposer(); scrollEnd();
-        $('activity').textContent = 'Trabalhando no computador…'; $('activity').hidden = !activeRequest;
+        if (activeRequest) setActivity('Trabalhando no computador…'); else $('activity').hidden = true;
       }
       await refreshState(result.status !== 'running');
     } catch (error) { notice(error.message + ' A mensagem foi mantida; reenviar usa o mesmo pedido.'); }
     finally { starting = false; syncSend(); }
   };
+  // Where the textarea grows by itself, skip the forced layout on every key.
+  const autoSized = window.CSS?.supports?.('field-sizing', 'content') === true;
+  if (autoSized) $('prompt').style.height = 'auto';
   function resizePrompt() {
     if (page !== 'chat') return;
     const prompt = $('prompt'), follow = nearBottom();
-    prompt.style.height = '0px';
-    prompt.style.height = prompt.scrollHeight + 'px';
+    if (!autoSized) {
+      prompt.style.height = '0px';
+      prompt.style.height = prompt.scrollHeight + 'px';
+    }
     if (follow) scrollEnd();
     else syncLatest();
   }
@@ -579,21 +631,38 @@
     }
     target.replaceChildren(fragment);
     target.classList.add('formatted');
+    const live = target.id === 'streamText';
     for (const code of target.querySelectorAll('pre code')) {
+      // Highlighting waits for the finished message.
+      if (live) continue;
       if (code.textContent.length < 20000) {
         try { window.hljs?.highlightElement(code); } catch { /* Keep the code readable. */ }
       }
-      if (target.id !== 'streamText') {
-        const copy = iconAction('Copiar código', copyIcon, async () => {
-          await native('copy', code.textContent); notice('Código copiado.');
-        });
-        copy.classList.add('code-copy');
-        code.parentNode.after(copy);
-      }
+      const pre = code.parentNode, block = document.createElement('div'), head = document.createElement('div');
+      block.className = 'code-block'; head.className = 'code-head';
+      const language = /language-([\w+-]+)/.exec(code.className)?.[1];
+      head.append(document.createTextNode(language && language !== 'plaintext' ? language : 'código'));
+      const copy = iconAction('Copiar código', copyIcon, async () => {
+        await native('copy', code.textContent); notice('Código copiado.');
+      });
+      copy.classList.add('code-copy');
+      head.append(copy);
+      pre.replaceWith(block);
+      block.append(head, pre);
     }
     window.vernaMath?.render(target);
     return true;
   }
+  // One observer loads every attachment preview as it scrolls into view.
+  const lazyAttachments = new WeakMap();
+  const attachmentObserver = window.IntersectionObserver ? new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      attachmentObserver.unobserve(entry.target);
+      lazyAttachments.get(entry.target)?.().catch(() => {});
+      lazyAttachments.delete(entry.target);
+    }
+  }, {root: $('messages'), rootMargin: '200px 0px'}) : null;
   function addMessageTools(row, message, conversation) {
     const fileApi = (action, values) => request('/v2/files', {action, conversation_id: conversation, ...values});
     for (const file of message.attachments || []) {
@@ -607,14 +676,7 @@
       const open = workspace.button(file.name, show);
       slot.append(open);
       row.append(slot);
-      if (window.IntersectionObserver) {
-        const observer = new IntersectionObserver(entries => {
-          if (!entries.some(entry => entry.isIntersecting)) return;
-          observer.disconnect();
-          show().catch(() => {});
-        }, {root: $('messages')});
-        observer.observe(slot);
-      }
+      if (attachmentObserver) { lazyAttachments.set(slot, show); attachmentObserver.observe(slot); }
     }
     const text = () => row.querySelector('.message-content').innerText;
     const actions = workspace.node('div', null, 'message-actions');
@@ -926,20 +988,31 @@
     } else if (!target.children.length) target.append(workspace.node('p', 'Nenhuma conversa encontrada.'));
   }
   function renderHealth(data) {
-    const target = $('pcHealth');
-    target.replaceChildren(workspace.node('h2', 'Status do PC'), workspace.node('p', data.loaded ? 'Modelo carregado' : 'Modelo sob demanda', 'subtle'));
-    for (const [name, item] of Object.entries(data.services)) target.append(workspace.node('p', name + ' · ' + item.state, 'subtle'));
+    const target = $('pcHealth'), card = workspace.node('div', null, 'card health');
+    const row = (label, value) => {
+      const item = workspace.node('div', null, 'health-row');
+      item.append(workspace.node('span', label), workspace.node('span', value));
+      card.append(item);
+    };
+    row('Modelo', data.loaded ? 'Carregado' : 'Sob demanda');
+    for (const [name, item] of Object.entries(data.services || {})) row(name, item?.state ?? String(item));
     const memory = value => (value / (1024 ** 3)).toLocaleString('pt-BR', {maximumFractionDigits: 1}) + ' GiB';
-    if (data.memory.ram_total) target.append(workspace.node('p',
-      'RAM · ' + memory(data.memory.ram_used) + ' / ' + memory(data.memory.ram_total), 'subtle'));
-    for (const item of data.requests) {
+    const ram = data.memory || {};
+    if (ram.ram_total) {
+      row('RAM', memory(ram.ram_used) + ' / ' + memory(ram.ram_total));
+      const meter = workspace.node('div', null, 'meter'), fill = workspace.node('i');
+      fill.style.width = Math.min(100, Math.round(100 * ram.ram_used / ram.ram_total)) + '%';
+      meter.append(fill); card.append(meter);
+    }
+    for (const item of data.requests || []) {
       const metrics = [
         item.duration_ms != null ? Math.round(item.duration_ms) + ' ms' : '',
-        item.tokens_per_second != null ? item.tokens_per_second + ' tokens/s' : '',
-        item.eval_count != null ? item.eval_count + ' tokens gerados' : '',
+        item.tokens_per_second != null ? item.tokens_per_second + ' tok/s' : '',
+        item.eval_count != null ? item.eval_count + ' tokens' : '',
       ].filter(Boolean);
-      if (metrics.length) target.append(workspace.node('p', metrics.join(' · '), 'subtle'));
+      if (metrics.length) row('Última resposta', metrics.join(' · '));
     }
+    target.replaceChildren(workspace.node('h2', 'Status do PC'), card);
     updateMonitor('status').catch(() => {});
   }
   async function updateMonitor(action) {

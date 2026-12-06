@@ -43,9 +43,27 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        int surface = Color.rgb(20, 23, 19);
+        // Match the page background (style.css: Grafite dark, Papel light) so the
+        // bars and the first frame never flash a different color.
+        boolean night = (getResources().getConfiguration().uiMode
+            & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_NO;
+        int surface = night ? Color.rgb(0x18, 0x1b, 0x20) : Color.rgb(0xfa, 0xf9, 0xf6);
         getWindow().setStatusBarColor(surface);
         getWindow().setNavigationBarColor(surface);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(surface));
+        if (!night) {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                getWindow().getDecorView().post(() -> {
+                    android.view.WindowInsetsController controller = getWindow().getInsetsController();
+                    if (controller != null) controller.setSystemBarsAppearance(light, light);
+                });
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            }
+        }
         web = new WebView(this);
         web.setBackgroundColor(surface);
         FrameLayout host = new FrameLayout(this);
