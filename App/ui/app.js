@@ -273,20 +273,21 @@ function finishBoot() {
 
     setTimeout(() => {
       bootScreen.remove();
-    }, 460);
+    }, 260);
   }
 
+  // Focus the composer only if Hiro hasn't already started using something else.
   setTimeout(() => {
-    input.focus();
+    if (!document.activeElement || document.activeElement === document.body) input.focus();
   }, 100);
 }
 
 
-// espera a animação da logo terminar
+// A short beat for the logo, then straight to work.
 window.addEventListener("load", () => {
   setTimeout(() => {
     finishBoot();
-  }, 1150);
+  }, 300);
 });
 
 
@@ -296,7 +297,7 @@ window.addEventListener("load", () => {
 // não sair como esperado, a Verna NÃO fica presa na splash.
 setTimeout(() => {
   finishBoot();
-}, 2200);
+}, 1200);
 
 
 // =====================================================
@@ -1072,7 +1073,29 @@ function renderizarConversas(conversas) {
     convList.appendChild(vazio);
   }
 
+  // Without a search, the list reads by date: Hoje, Ontem, Últimos 7 dias, Mais antigas.
+  const inicioHoje = new Date(); inicioHoje.setHours(0, 0, 0, 0);
+  const grupoDe = (segundos) => {
+    if (!segundos) return "Mais antigas";
+    const ms = segundos * 1000, dia = 86400000;
+    if (ms >= inicioHoje.getTime()) return "Hoje";
+    if (ms >= inicioHoje.getTime() - dia) return "Ontem";
+    if (ms >= inicioHoje.getTime() - 6 * dia) return "Últimos 7 dias";
+    return "Mais antigas";
+  };
+  let grupoAtual = null;
+
   for (const conv of filtradas) {
+    if (!termo) {
+      const grupo = grupoDe(conv.atualizado_em);
+      if (grupo !== grupoAtual) {
+        grupoAtual = grupo;
+        const cabecalho = document.createElement("div");
+        cabecalho.className = "conv-group";
+        cabecalho.textContent = grupo;
+        convList.appendChild(cabecalho);
+      }
+    }
     const item = document.createElement("div");
     item.className = "conv-item" + (conv.id === conversaAtivaId ? " active" : "");
     item.dataset.id = conv.id;
@@ -1368,7 +1391,7 @@ composer.addEventListener("submit", async (event) => {
   streamPensamento = null;
 
 
-  scrollToBottom("smooth");
+  scrollToBottom("smooth", true);  // Sending always returns to the latest message.
 
 
   try {

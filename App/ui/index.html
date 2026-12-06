@@ -4,22 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Verna</title>
-  <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="vendor/highlight.css" />
   <link rel="stylesheet" href="vendor/katex/katex.min.css" />
-  <link rel="stylesheet" href="workspace.css" />
-  <link rel="stylesheet" href="redesign.css" />
-  <link rel="stylesheet" href="workbench.css" />
-  <link rel="stylesheet" href="interaction.css" />
-  <link rel="stylesheet" href="motion.css" />
-  <link rel="stylesheet" href="appearance.css" />
-  <link rel="stylesheet" href="runtime-settings.css" />
-  <link rel="stylesheet" href="backend-settings.css" />
-  <link rel="stylesheet" href="mcp-settings.css" />
-  <link rel="stylesheet" href="refinement.css" />
-  <link rel="stylesheet" href="toolkit-menu.css" />
-  <link rel="stylesheet" href="hover.css" />
-  <link rel="stylesheet" href="context-activity.css" />
+  <link rel="stylesheet" href="verna.css" />
   <script src="appearance.js"></script>
 </head>
 <body class="booting">
@@ -96,7 +83,9 @@
             </div>
           </div>
           <span class="rail-value" id="statusText">Ociosa</span>
+          <span class="rail-model" id="railModel" title="Modelo configurado"></span>
           <span class="rail-value" id="contextUsage" title="Tokens em uso e velocidade de geração, atualizados durante a resposta; limite configurado da solicitação">ctx —</span>
+          <div class="context-meter" id="contextMeter" aria-hidden="true"><span></span></div>
         </div>
       </div>
       <button type="button" id="openSettings" aria-controls="settingsPage">Configurações</button>
@@ -506,5 +495,6 @@
   <script src="mobile.js"></script>
   <script src="permissions.js"></script>
   <script src="timeouts.js"></script>
+  <script src="shell.js"></script>
 </body>
 </html>

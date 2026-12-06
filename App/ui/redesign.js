@@ -43,9 +43,14 @@
   });
   el('openToolPanel').setAttribute('aria-controls', 'toolPanel');
   el('openToolPanel').setAttribute('aria-expanded', 'false');
-  let pinned = read('verna.pinnedTools', []);
+  // Pinned tools sit in the rail as navigation; a new install starts with the
+  // three Hiro checks most: tasks, the inbox and what Verna learned.
+  let pinned = read('verna.pinnedTools', ['tasks', 'openInbox', 'learning']);
   if (!Array.isArray(pinned)) pinned = [];
   const shortcuts = [...document.querySelectorAll('.workspace-shortcuts > button')];
+  const toolIcons = {tasks: 'tasks', memories: 'memory', routines: 'repeat', artifacts: 'box', voice: 'mic',
+    learning: 'spark', openReminders: 'bell', openActions: 'history', openInbox: 'inbox'};
+  const unread = () => Number((el('inboxCount')?.textContent.match(/\d+/) || [0])[0]);
   function renderPins() {
     el('pinnedTools').replaceChildren();
     for (const source of shortcuts) {
@@ -53,17 +58,28 @@
       const pin = source.parentElement.querySelector('.pin-tool');
       pin.setAttribute('aria-pressed', String(pinned.includes(key)));
       if (!pinned.includes(key)) continue;
-      const b = node('button', source.textContent); b.type = 'button'; b.title = `Abrir ${source.textContent}`;
+      const label = source.dataset.label;
+      const b = document.createElement('button'); b.type = 'button'; b.title = `Abrir ${label}`;
+      b.dataset.tool = key;
+      if (window.vernaIcons) b.append(window.vernaIcons.create(toolIcons[key]));
+      b.append(node('span', label));
+      if (key === 'openInbox' && unread()) {
+        const badge = node('span', String(unread())); badge.className = 'rail-badge';
+        badge.setAttribute('aria-label', `${unread()} não visto(s)`); b.append(badge);
+      }
       b.onclick = () => source.click(); el('pinnedTools').append(b);
     }
     el('pinnedTools').hidden = !el('pinnedTools').childElementCount;
   }
+  if (el('inboxCount')) new MutationObserver(renderPins).observe(el('inboxCount'), {childList: true, characterData: true, subtree: true});
   for (const source of shortcuts) {
     const key = source.dataset.workspace || source.id;
+    source.dataset.label = [...source.childNodes].filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim();
+    if (window.vernaIcons && toolIcons[key]) source.prepend(window.vernaIcons.create(toolIcons[key]));
     const wrap = document.createElement('div'); wrap.className = 'tool-shortcut'; source.before(wrap); wrap.append(source);
-    source.title ||= `Abrir ${source.textContent}`;
+    source.title ||= `Abrir ${source.dataset.label}`;
     const pin = document.createElement('button'); pin.type = 'button'; pin.className = 'pin-tool';
-    pin.title = `Fixar ou desafixar ${source.textContent}`; pin.setAttribute('aria-label', pin.title);
+    pin.title = `Fixar ou desafixar ${source.dataset.label}`; pin.setAttribute('aria-label', pin.title);
     pin.append(window.vernaIcons?.create('star') || document.createTextNode('☆'));
     pin.onclick = () => { pinned = pinned.includes(key) ? pinned.filter(k => k !== key) : [...pinned, key]; save('verna.pinnedTools', pinned); renderPins(); };
     wrap.append(pin);
