@@ -32,6 +32,7 @@ class CliSessionsTests(unittest.TestCase):
         cli_sessions.bind(cid, str(folder))
         self.assertEqual(cli_sessions.folder_for(cid), str(folder.resolve()))
 
+    @unittest.skipUnless(os.name == 'nt', 'folder names are case-insensitive on Windows only')
     def test_conversations_for_matches_case_insensitively(self):
         cid = chats.criar_conversa('a')
         other = chats.criar_conversa('b')
@@ -60,7 +61,10 @@ class CliSessionsTests(unittest.TestCase):
     def test_trusted_folder_rejects_home_and_drive_root(self):
         self.assertIsNone(cli_sessions.trusted_folder(None))
         self.assertIsNone(cli_sessions.trusted_folder(str(Path.home())))
-        self.assertIsNone(cli_sessions.trusted_folder('C:' + os.sep))
+        self.assertIsNone(cli_sessions.trusted_folder('C:' + os.sep if os.name == 'nt' else '/'))
+        if os.name != 'nt':
+            for system in ('/etc', '/usr/local/share', '/var/www', '/opt/tool'):
+                self.assertIsNone(cli_sessions.trusted_folder(system), system)
         proj = str(self.root / 'proj')
         self.assertEqual(cli_sessions.trusted_folder(proj), cli_sessions.normalize(proj))
 

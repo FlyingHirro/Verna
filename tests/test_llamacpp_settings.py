@@ -250,7 +250,7 @@ class SettingsTests(unittest.TestCase):
             good=Mock();good.lease.return_value=contextlib.nullcontext({})
             with contextlib.ExitStack() as stack:
                 start=self._patched(stack,c,root/'settings.json',good)
-                with self.assertRaisesRegex(ValueError,'executável'):factory.update_settings({'model':str(model)})
+                with self.assertRaisesRegex(ValueError,'executável|executable'):factory.update_settings({'model':str(model)})
                 factory.update_settings({'expected_model':None,'model':str(model),'executable':str(server),'backend':str(backend)})
                 start.assert_called_once()
                 self.assertEqual(settings.chat_profile(factory.configuration())['model'],str(model.resolve()))

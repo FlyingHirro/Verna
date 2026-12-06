@@ -576,6 +576,13 @@ def schtasks_command():
     return f'schtasks /Create /TN "{TASK_NAME}" /SC DAILY /ST 03:00 /TR "\\"{shim}\\" --replay"'
 
 
+def cron_line():
+    """The crontab entry that runs the night shift at 03:00 every day on Linux (never added by Verna).
+    cron starts with no stdin, so print mode never waits for piped input."""
+    shim = APP_ROOT / 'bin' / 'verna'
+    return f'0 3 * * * "{shim}" --replay >/dev/null 2>&1'
+
+
 def main(limit=None, case_id=None, out=None, runner=None, root=None):
     """``verna --replay``: 0 once the report is written, 2 for an unknown case id."""
     out = out or sys.stdout

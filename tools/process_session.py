@@ -1,6 +1,7 @@
 """Bounded command sessions owned by the calling turn, with recoverable output."""
 import atexit
 import codecs
+import errno
 import copy
 import collections
 import contextvars
@@ -134,8 +135,13 @@ class CommandSession:
             with self.lock:
                 output.append(decoder.decode(b'', final=True))
         except OSError as exc:
-            with self.lock:
-                self.error = self.error or f'Cannot read command output: {exc}'
+            # A POSIX pty master reports EIO, not end of file, once the command has exited.
+            if not (self.tty and exc.errno == errno.EIO):
+                with self.lock:
+                    self.error = self.error or f'Cannot read command output: {exc}'
+            else:
+                with self.lock:
+                    output.append(decoder.decode(b'', final=True))
         finally:
             pipe.close()
 
@@ -370,8 +376,6 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
     execution.check()
     if type(args.get('tty', False)) is not bool:
         raise ValueError('tty must be a boolean.')
-    if args.get('tty') and os.name != 'nt':
-        raise ValueError('tty=true currently requires Windows ConPTY.')
     from tools.operation_guard import command_resources
     targets = command_resources({**args, 'cwd': cwd})
     expected = args.get('expected_exit_codes', [0])

@@ -99,9 +99,30 @@ def _piped(stdin):
         return False
 
 
+def _exit_cleanly_on_signals():
+    """Closing the terminal (SIGHUP) or `kill` (SIGTERM) ends Python without any cleanup by
+    default. On Windows a job object still stops llama-server; elsewhere it runs in its own
+    session and would keep the GPU until the next Verna start. As SystemExit, the normal exit
+    path and the atexit handlers stop it."""
+    if os.name == 'nt':
+        return
+    import signal
+
+    def leave(signum, _frame):
+        raise SystemExit(128 + signum)
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        try:
+            if signal.getsignal(signum) == signal.SIG_DFL:
+                signal.signal(signum, leave)
+        except ValueError:  # Not the main thread (tests call main() from elsewhere).
+            return
+
+
 def _install_path():
     from App.cli import install
     folder = str(Path(PASTA_PROJETO_VERNA) / 'bin')
+    if os.name != 'nt':
+        return _install_link(install, Path(folder) / 'verna')
     try:
         added = install.add_to_user_path(folder)
     except OSError as exc:
@@ -111,6 +132,20 @@ def _install_path():
         print(f'Added {folder} to your user PATH. Open a new terminal to use verna.')
     else:
         print(f'{folder} is already on your user PATH.')
+    return 0
+
+
+def _install_link(install, launcher) -> int:
+    folder = Path.home() / '.local' / 'bin'
+    try:
+        added = install.link_into_user_bin(str(launcher), folder)
+    except OSError as exc:
+        _error(f'could not link verna into {folder} ({exc}).')
+        return 1
+    print(f'Linked {folder / "verna"} -> {launcher}.' if added else f'{folder / "verna"} already links to Verna.')
+    if not install.on_path(folder):
+        print(f'{folder} is not on your PATH yet: add  export PATH="$HOME/.local/bin:$PATH"  to ~/.profile '
+              'and open a new terminal.')
     return 0
 
 
@@ -167,6 +202,9 @@ def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
     if options.version:
         print(f'verna {VERSION}')
         return 0
+    if options.setup_args is not None:
+        from App.cli import setup
+        return setup.run(options.setup_args)
     if options.install_path:
         return _install_path()
     if options.replay:
@@ -179,6 +217,8 @@ def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
         _error('--resume needs a conversation id in print mode: verna -p "..." -r <id>.')
         return 2
 
+    if connect is None:
+        _exit_cleanly_on_signals()
     if engine_log is None and connect is None:
         engine_log = _EngineLog()
     out = sys.stdout

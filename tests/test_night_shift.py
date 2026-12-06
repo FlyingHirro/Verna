@@ -449,6 +449,10 @@ class CliTests(unittest.TestCase):
         with patch.object(sys, 'stdout', out), patch.object(sys, 'stderr', err):
             code = verna_cli.main(['--replay', '--help'], connect=lambda folder: self.fail('must not connect'))
         self.assertEqual(code, 0)
+        if os.name != 'nt':  # A crontab line instead of Task Scheduler.
+            self.assertIn(night_shift.cron_line(), out.getvalue())
+            self.assertTrue(night_shift.cron_line().startswith('0 3 * * * '))
+            return
         command = night_shift.schtasks_command()
         self.assertIn(command, out.getvalue())
         self.assertIn('/ST 03:00', command)

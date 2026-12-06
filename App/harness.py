@@ -5,8 +5,23 @@ HARNESS_PATH = Path(__file__).resolve().parents[1] / 'VERNA.md'
 MAX_HARNESS_CHARS = 40000
 
 
+# VERNA.md is written for the Windows host. On other systems this one rule is replaced, so
+# the model is not told to avoid `&&` in a bash shell. tests/test_harness checks that the
+# Windows line is still in VERNA.md word for word.
+WINDOWS_SHELL_RULE = ('- Commands run in Windows PowerShell 5.1 (`;` not `&&`); prefer `argv` with the given '
+                      'python_executable.')
+POSIX_SHELL_RULE = '- Commands run in bash (Linux); prefer `argv` with the given python_executable.'
+
+
 class HarnessLoadError(ValueError):
     """Required operating instructions could not be loaded safely."""
+
+
+def for_platform(text, windows=None):
+    """The operating instructions as they apply to this host."""
+    import os
+    windows = os.name == 'nt' if windows is None else windows
+    return text if windows else text.replace(WINDOWS_SHELL_RULE, POSIX_SHELL_RULE)
 
 
 def load_harness():
@@ -17,7 +32,7 @@ def load_harness():
         raise HarnessLoadError(f'Cannot load Verna harness: {HARNESS_PATH}: {exc}') from exc
     if not text.strip() or len(text) > MAX_HARNESS_CHARS:
         raise HarnessLoadError(f'Verna harness must contain 1..{MAX_HARNESS_CHARS} characters: {HARNESS_PATH}')
-    return text.strip()
+    return for_platform(text.strip())
 
 
 def _outside_application(workspace, application):

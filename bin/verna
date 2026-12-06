@@ -1,0 +1,7 @@
+#!/bin/sh
+# `verna` on Linux: runs App/verna_cli.py with the project's .venv Python (VERNA_PYTHON overrides it),
+# keeping the caller's folder as the working directory. `verna --install-path` links it into ~/.local/bin.
+here=$(dirname "$(readlink -f "$0")")
+py=${VERNA_PYTHON:-$here/../.venv/bin/python}
+[ -x "$py" ] || py=python3
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec "$py" "$here/../App/verna_cli.py" "$@"

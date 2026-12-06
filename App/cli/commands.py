@@ -102,16 +102,31 @@ def decode_output(raw: bytes) -> str:
 
 def _kill_tree(proc):
     """End the shell and everything it started (a grandchild may hold our pipes open)."""
-    try:
-        subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
-                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except (OSError, subprocess.SubprocessError):
-        pass
+    if os.name != 'nt':
+        import signal
+        try:  # run_shell starts the shell in its own process group.
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    else:
+        try:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        except (OSError, subprocess.SubprocessError):
+            pass
     try:
         proc.kill()
     except OSError:
         pass
+
+
+def _shell_options() -> dict:
+    """cmd.exe on Windows (shell=True); elsewhere bash where installed, in its own process group."""
+    if os.name == 'nt':
+        return {}
+    import shutil
+    return {'executable': shutil.which('bash') or '/bin/sh', 'start_new_session': True}
 
 
 def _drain(proc):
@@ -130,7 +145,7 @@ def _drain(proc):
 def run_shell(cmd: str, folder: str, timeout: float = SHELL_TIMEOUT) -> ShellResult:
     """Run `cmd` through the shell in `folder` without stdin; stdout and stderr interleaved."""
     proc = subprocess.Popen(cmd, shell=True, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT)
+                            stderr=subprocess.STDOUT, **_shell_options())
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:

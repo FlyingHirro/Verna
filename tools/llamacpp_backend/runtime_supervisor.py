@@ -1,5 +1,5 @@
 """Own and serialize local inference processes; never replay a failed request."""
-import copy,ctypes,hashlib,json,os,re,socket,subprocess,threading,time,uuid,urllib.request
+import copy,ctypes,hashlib,json,os,re,signal,socket,subprocess,threading,time,uuid,urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 from .settings import chat_profile, draft_mode, RUNTIME_DEFAULTS
@@ -100,24 +100,120 @@ class WindowsJob:
     def close(self):
         if self.handle:self.k.CloseHandle(self.handle);self.handle=None
 
-class WindowsRuntimeDriver:
+class ProcessGroup:
+    """POSIX counterpart of WindowsJob: the child leads its own session (spawn_options),
+    and close() kills whatever is left of that group, descendants included.
+
+    Unlike a job object, nothing kills the group if this controller crashes; the next
+    controller reaps such runners when it takes the guard (RunnerLedger)."""
+    def __init__(self,process):self.pid=process.pid
+    def close(self):
+        if self.pid is None:return
+        try:os.killpg(self.pid,signal.SIGKILL)
+        except (ProcessLookupError,PermissionError):pass
+        self.pid=None
+
+
+def port_free(host,port):
+    """Raise OSError if something listens on the port. On POSIX the probe sets SO_REUSEADDR,
+    as llama-server does: without it, connections of a runner stopped moments ago (TIME_WAIT)
+    make the port look taken. On Windows that option would let the probe share a live port."""
+    with socket.socket() as sock:
+        if os.name!='nt':sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        sock.bind((host,port))
+
+
+def own(process):
+    """Tie a just-started child (and its descendants) to this controller."""
+    return WindowsJob(process) if os.name=='nt' else ProcessGroup(process)
+
+
+def spawn_options():
+    """Popen options for an owned runner: no console window on Windows, its own process
+    group elsewhere (so stopping it also stops anything it started)."""
+    if os.name=='nt':return {'creationflags':subprocess.CREATE_NO_WINDOW}
+    return {'start_new_session':True}
+
+
+def library_env(env,folders):
+    """Put the runtime's library folders first: PATH finds DLLs on Windows,
+    LD_LIBRARY_PATH finds shared objects on Linux."""
+    name='PATH' if os.name=='nt' else 'LD_LIBRARY_PATH'
+    env[name]=os.pathsep.join([*(str(folder) for folder in folders),*([env[name]] if env.get(name) else [])])
+    return env
+
+
+class RunnerLedger:
+    """Runners this controller started, kept in the runtime folder (POSIX only).
+
+    A job object kills Windows runners when their controller dies, however it dies. On
+    POSIX a crashed controller leaves llama-server holding the GPU and the port, so the
+    next controller, once it holds the guard (no other controller is alive), stops every
+    recorded runner that is still the same process (pid and start time)."""
+    def __init__(self,root):self.path=Path(root)/'owned-runners.json'
+    def _load(self):
+        try:data=json.loads(self.path.read_text(encoding='utf-8'))
+        except (OSError,ValueError):return {}
+        return data if isinstance(data,dict) else {}
+    def _save(self,data):
+        if data:self.path.write_text(json.dumps(data),encoding='utf-8')
+        else:self.path.unlink(missing_ok=True)
+    def add(self,process):
+        if os.name=='nt':return
+        import psutil
+        try:started=psutil.Process(process.pid).create_time()
+        except psutil.Error:return
+        data=self._load();data[str(process.pid)]=started;self._save(data)
+    def remove(self,process):
+        if os.name=='nt':return
+        data=self._load()
+        if data.pop(str(process.pid),None) is not None:self._save(data)
+    def reap(self):
+        """Stop runners left by a controller that did not shut down. Returns their pids."""
+        if os.name=='nt':return []
+        import psutil
+        stopped=[]
+        for pid,started in self._load().items():
+            try:
+                runner=psutil.Process(int(pid))
+                if abs(runner.create_time()-float(started))>1:continue  # pid reused
+                os.killpg(runner.pid,signal.SIGKILL);stopped.append(runner)
+            except (psutil.Error,ValueError,ProcessLookupError,PermissionError):pass
+        # SIGKILL is asynchronous: wait until they are gone, or the port is still taken.
+        psutil.wait_procs(stopped,timeout=10)
+        self._save({})
+        return [runner.pid for runner in stopped]
+
+
+class RuntimeDriver:
     def __init__(self,config,root=None):
-        if os.name!='nt':raise RuntimeError('Windows driver required')
         self.config=copy.deepcopy(config)
         self.workspace=Path(config.get('artifact_workspace',Path(__file__).resolve().parents[2]))
         self.root=Path(root or self.workspace/'.runtime/llamacpp-runtimes')
-        self.root.mkdir(parents=True,exist_ok=True);self.verified={}
+        self.root.mkdir(parents=True,exist_ok=True);self.verified={};self.ledger=RunnerLedger(self.root)
     def acquire_guard(self,check):
-        import msvcrt
         check();stream=(self.root/'runtime-owner.lock').open('a+b')
         if stream.seek(0,2)==0:stream.write(b'0');stream.flush()
         stream.seek(0)
-        try:msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+        try:
+            if os.name=='nt':
+                import msvcrt
+                msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         except OSError:stream.close();raise RuntimeError('Another runtime controller owns the GPU slot')
+        stale=self.ledger.reap()
+        if stale:print(f'[runtime] stopped runner(s) left by a previous controller: {stale}')
         return stream
     def release_guard(self,stream):
-        import msvcrt
-        try:stream.seek(0);msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
+        try:
+            if os.name=='nt':
+                import msvcrt
+                stream.seek(0);msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(),fcntl.LOCK_UN)
         finally:stream.close()
     def verify(self,path,expected,check):
         path=Path(path);stat=path.stat();stamp=(str(path),stat.st_size,stat.st_mtime_ns)
@@ -125,17 +221,21 @@ class WindowsRuntimeDriver:
         # Shared, stamp-keyed digest cache (settings.file_hash): a new driver no
         # longer re-hashes a multi-GB GGUF that has not changed.
         from .settings import file_hash
-        if file_hash(path,check)!=expected:raise ValueError('Runtime source hash mismatch: '+str(path))
+        if file_hash(path,check)!=expected:
+            again='verna --setup with the same path' if os.name!='nt' else 'Configurações → Modelo e inferência'
+            raise ValueError(f'Runtime source hash mismatch: {path} changed since it was chosen. '
+                             f'If you replaced it yourself (an update or rebuild), choose it again ({again}).')
         self.verified[stamp]=expected
     def start(self,key,check):
         context,draft=key;c=self.config;p=chat_profile(c)
+        # A Linux llama-server often has its GPU backend built in: no separate library.
         for name in ('executable','backend'):
-            self.verify(c[name],c[name+'_sha256'],check)
+            if c.get(name) or name=='executable':self.verify(c[name],c[name+'_sha256'],check)
         self.verify(p['model'],p['model_sha256'],check)
         for name in ('projector','draft'):
             if c.get(name) and (name!='draft' or draft):self.verify(c[name],c[name+'_sha256'],check)
         check()
-        with socket.socket() as sock:sock.bind((c['host'],c['port']))
+        port_free(c['host'],c['port'])
         configured=copy.deepcopy(c);chat_profile(configured).update(runtime_context=context,runtime_draft=draft)
         args=command(configured);folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
         if p.get('architecture')=='gemma4':
@@ -147,14 +247,21 @@ class WindowsRuntimeDriver:
                 path=folder/'chat-template.jinja';path.write_text(fixed,encoding='utf-8')
                 args+=['--chat-template-file',str(path)]
         (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
-        backend=Path(c['backend']);env=os.environ.copy();env['GGML_BACKEND_PATH']=str(backend)
-        library_dirs = [backend.parent.parent, backend.parent, *c.get('runtime_library_dirs', ())]
-        env['PATH'] = os.pathsep.join([*(str(path) for path in library_dirs), env.get('PATH', '')])
-        startup=subprocess.STARTUPINFO();startup.dwFlags|=subprocess.STARTF_USESHOWWINDOW;startup.wShowWindow=0
+        env=os.environ.copy()
+        if c.get('backend'):
+            backend=Path(c['backend']);env['GGML_BACKEND_PATH']=str(backend)
+            library_dirs=[backend.parent.parent,backend.parent]
+        else:
+            library_dirs=[Path(c['executable']).parent]
+        library_env(env,[*library_dirs,*c.get('runtime_library_dirs',())])
+        if os.name=='nt':
+            startup=subprocess.STARTUPINFO();startup.dwFlags|=subprocess.STARTF_USESHOWWINDOW;startup.wShowWindow=0
+            options={'startupinfo':startup}
+        else:options=spawn_options()
         process=None
         try:
-            process=subprocess.Popen(args,cwd=self.workspace,stdout=log,stderr=subprocess.STDOUT,env=env,startupinfo=startup)
-            job=WindowsJob(process)
+            process=subprocess.Popen(args,cwd=self.workspace,stdout=log,stderr=subprocess.STDOUT,env=env,**options)
+            job=own(process);self.ledger.add(process)
         except BaseException:
             if process is not None and process.poll() is None:process.terminate();process.wait(timeout=20)
             log.close();raise
@@ -214,18 +321,21 @@ class WindowsRuntimeDriver:
                 try:process.wait(timeout=20)
                 except subprocess.TimeoutExpired:process.kill();process.wait(timeout=10)
         finally:
-            runtime['job'].close();runtime['log'].close()
+            runtime['job'].close();runtime['log'].close();self.ledger.remove(process)
             (runtime['folder']/'exit.json').write_text(json.dumps({'owned_runner_pid':process.pid,'exit_code':process.returncode,'stopped_by_owner':True},indent=2))
 
 
-class EmbeddingRuntimeDriver(WindowsRuntimeDriver):
+WindowsRuntimeDriver=RuntimeDriver  # Former name, from when only Windows was supported.
+
+
+class EmbeddingRuntimeDriver(RuntimeDriver):
     """Small CPU encoder stays resident alongside the owned GPU chat runtime."""
     def start(self,key,check):
         c=self.config;e=c['embedding']
         for path,digest in ((c['executable'],c['executable_sha256']), (e['model'],e['model_sha256'])):
             self.verify(path,digest,check)
         check()
-        with socket.socket() as sock:sock.bind((c['host'],e['port']))
+        port_free(c['host'],e['port'])
         args=[c['executable'],'--model',e['model'],'--alias',e['alias'],
               '--host',c['host'],'--port',str(e['port']),'--no-webui','--offline',
               '--embedding','--pooling','mean','-ngl','0','-c',str(e.get('context',2048)),
@@ -233,12 +343,11 @@ class EmbeddingRuntimeDriver(WindowsRuntimeDriver):
         folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
         (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
         env=os.environ.copy();env.pop('GGML_BACKEND_PATH',None)
-        env['PATH']=str(Path(c['executable']).parent)+os.pathsep+env.get('PATH','')
+        library_env(env,[Path(c['executable']).parent])
         process=None
         try:
-            process=subprocess.Popen(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,env=env,
-                                     creationflags=subprocess.CREATE_NO_WINDOW)
-            job=WindowsJob(process)
+            process=subprocess.Popen(args,cwd=folder,stdout=log,stderr=subprocess.STDOUT,env=env,**spawn_options())
+            job=own(process);self.ledger.add(process)
         except BaseException:
             if process is not None and process.poll() is None:process.terminate();process.wait(timeout=20)
             log.close();raise

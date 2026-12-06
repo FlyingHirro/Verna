@@ -12,6 +12,7 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 
 - **Desktop app**: pywebview window (`App/ui/`, HTML/CSS/JS) bridged to Python.
 - **Terminal app**: `verna`, a full-screen Textual TUI, plus `verna -p` for scripts.
+  It also runs on Linux (see [Linux](#linux-terminal-app)), where it is the only way in.
 - **Phone**: *Verna Remote*, an Android app that drives the running PC.
 - **Discord**: an optional bot that answers mentions in servers.
 
@@ -19,6 +20,7 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 
 1. [What Verna does](#what-verna-does)
 2. [Install and run](#install-and-run)
+   - [Linux (terminal app)](#linux-terminal-app)
 3. [The terminal app (`verna`)](#the-terminal-app-verna)
 4. [Inference backends](#inference-backends)
 5. [Architecture](#architecture)
@@ -55,8 +57,10 @@ reads that guide on every turn (see [Documentation map](#documentation-map)).
 
 ### Requirements
 
-- Windows 10/11. Verna is Windows-only.
-- Python 3.14, the tested version.
+- Windows 10/11 for everything. On Linux, the harness and the terminal app
+  run too (see [Linux](#linux-terminal-app)); the desktop window, voice
+  hotkeys, desktop control and other Windows integrations do not.
+- Python 3.14, the tested version on Windows (3.13 was tested on Linux).
 - A llama.cpp build with `llama-server.exe` and a GPU backend DLL, or an
   installed Strata. Verna can download and update official llama.cpp ROCm
   builds itself once one is configured (see [Updates](#updates)).
@@ -80,6 +84,52 @@ Optional extras:
 | `requirements-dev.txt` | pyright, for development and as the post-edit fallback when Ruff is missing |
 | `requirements-mcp.txt` | the MCP client SDK |
 | `requirements-discord.txt` | discord.py for the Discord bot |
+
+### Linux (terminal app)
+
+On Linux, Verna is the `verna` terminal app and `verna -p`: the same harness,
+tools, memory, approvals and undo, with commands in bash. The desktop window,
+the phone app's PC side, desktop control of other apps, Windows notifications,
+volume control and the command sandbox are Windows-only.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt   # Windows-only packages are skipped
+.venv/bin/python -m playwright install chromium       # optional: the browser tool
+bin/verna --install-path                               # links ~/.local/bin/verna
+```
+
+There is no settings window, so choose the llama.cpp server and models with
+`verna --setup`:
+
+```bash
+verna --setup --server ~/llama.cpp/build/bin/llama-server --model ~/models/qwen3-8b-q4_k_m.gguf
+verna --setup --embedding ~/models/nomic-embed-text-v1.5.Q8_0.gguf   # optional: semantic memory
+verna --setup                                                        # show the current setup
+```
+
+`--server` is any Linux `llama-server` (your own build or an official release).
+A GPU backend library is usually built in, so `--backend` is only needed for a
+build that loads it from a separate `libggml-*.so`. `--context` and `--port`
+set the context window and port. Everything is checked and saved together in
+`config/llamacpp.json`; the server starts with the next message.
+
+What differs from Windows:
+
+| | Windows | Linux |
+|---|---|---|
+| Shell for `run_command` | Windows PowerShell 5.1 (Git Bash on request) | bash (`sh` if bash is missing) |
+| `tty=true` commands | ConPTY | a pseudo-terminal |
+| Owned processes | job objects | process groups; a runner left by a crashed Verna is stopped the next time one starts |
+| GPU slot lock | `msvcrt` lock | `flock` |
+| Runtime libraries | `PATH` | `LD_LIBRARY_PATH` |
+| Night shift schedule | `schtasks` | a `crontab` line (`verna --replay --help`) |
+
+In the prompt, Ctrl+J or Alt+Enter inserts a newline; Shift+Enter does too in
+terminals that report it (most Linux terminals send it as a plain Enter).
+
+`verna -p` appends piped stdin to the prompt. Where stdin is a pipe that never
+closes (some job runners), run it with `< /dev/null`.
 
 ### Start the desktop app
 
@@ -165,7 +215,8 @@ All are optional. Each is read when the process starts unless noted.
 ```
 
 This adds `bin\` to the user PATH (`HKCU\Environment`). Open a new terminal
-afterwards. `bin\verna.cmd` runs `.venv\Scripts\python.exe App\verna_cli.py`
+afterwards. On Linux, `bin/verna --install-path` links `~/.local/bin/verna` to
+the `bin/verna` launcher instead (and says so if `~/.local/bin` is not on PATH). `bin\verna.cmd` runs `.venv\Scripts\python.exe App\verna_cli.py`
 (or `%VERNA_PYTHON%`) with UTF-8 enabled and keeps the caller's folder as the
 working folder. In any folder, `verna` opens a session there.
 
@@ -182,6 +233,7 @@ working folder. In any folder, `verna` opens a session there.
 | `--effort LEVEL` | Thinking level for this session |
 | `--permission read_only\|ask\|trusted_project\|full_access` | Permission level for this session only |
 | `--auto` | Run the prompt as an autonomous task |
+| `--setup [--server PATH] [--model PATH] ...` | Show or choose the llama.cpp server and models (see [Linux](#linux-terminal-app)) |
 | `--install-path`, `--version`, `--help` | Setup and info |
 
 Interactive mode is the full-screen app only. Without the `textual` package

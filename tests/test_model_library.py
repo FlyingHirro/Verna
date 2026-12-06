@@ -125,7 +125,7 @@ class ModelLibraryTests(unittest.TestCase):
             root=Path(d);p=root/'new.gguf';gguf(p)
             config={'host':'127.0.0.1','port':18547,'profiles':{'production_v5':{'model':str(root/'old.gguf')}},'embedding':{'model':str(root/'encoder.gguf')},'runtime_logs_root':str(root)}
             manager=Mock();manager.lease.side_effect=RuntimeError('Unsupported architecture')
-            with patch.object(factory,'_config',config),patch.object(factory,'_manager',None),patch.object(factory,'_clients',[]),patch.object(factory,'WindowsRuntimeDriver'),patch.object(factory,'RuntimeSupervisor',return_value=manager):
+            with patch.object(factory,'_config',config),patch.object(factory,'_manager',None),patch.object(factory,'_clients',[]),patch.object(factory,'RuntimeDriver'),patch.object(factory,'RuntimeSupervisor',return_value=manager):
                 with self.assertRaises(RuntimeError):factory.select_model(str(p))
                 self.assertIs(factory.configuration(),config);manager.close.assert_called_once()
 
