@@ -137,7 +137,7 @@ class GatingTests(unittest.TestCase):
         self.assertEqual(permissions.decide('desktop', args, None, 'read_only'), 'deny')
         self.assertEqual(permissions.decide('desktop', args, None, 'ask'), 'ask')
         self.assertEqual(permissions.decide('desktop', args, '.', 'trusted_project'), 'ask')
-        self.assertEqual(permissions.decide('desktop', args, None, 'full_access'), 'allow')
+        self.assertEqual(permissions.decide('desktop', args, None, 'yolo'), 'allow')
 
     def test_tool_is_registered(self):
         self.assertIn('desktop', [t['function']['name'] for t in registry.TOOLS])

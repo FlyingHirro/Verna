@@ -8,9 +8,10 @@ Levels
   ask              Default. Risky calls show the approval dialog.
   trusted_project  Inside the active project folder, file changes and
                    commands/code run without a dialog; elsewhere like ``ask``.
-  full_access      No dialogs.
+  yolo             Everything is approved automatically: no dialogs, no
+                   exceptions (secrets, Verna's own source, unseen URLs...).
 
-At every level except read_only, mutations of Verna's own source (App/,
+At ask and trusted_project, mutations of Verna's own source (App/,
 tools/, skills/, VERNA.md, config...) still ask. "Allow in this
 conversation" grants are remembered per (tool, action) by the caller.
 """
@@ -25,17 +26,23 @@ from tools import capabilities
 from tools.registry import requer_confirmacao, _file_write_needs_confirmation, _real, _inside, APP_ROOT, \
     _APP_SCRATCH_DIRS
 
-READ_ONLY, ASK, TRUSTED_PROJECT, FULL_ACCESS = 'read_only', 'ask', 'trusted_project', 'full_access'
-LEVELS = (READ_ONLY, ASK, TRUSTED_PROJECT, FULL_ACCESS)
+READ_ONLY, ASK, TRUSTED_PROJECT, YOLO = 'read_only', 'ask', 'trusted_project', 'yolo'
+LEVELS = (READ_ONLY, ASK, TRUSTED_PROJECT, YOLO)
 DEFAULT = ASK
 LABELS = {READ_ONLY: 'Somente leitura', ASK: 'Perguntar', TRUSTED_PROJECT: 'Projeto confiável',
-          FULL_ACCESS: 'Acesso total'}
+          YOLO: 'YOLO'}
+_ALIASES = {'full_access': YOLO}  # The level's former name, still in saved settings and old scripts.
 ALLOW, CONFIRM, DENY = 'allow', 'ask', 'deny'
 _SETTING_ID = 'permission_level'
 _READ_ONLY_CAPABILITIES = frozenset({'read', 'network'})
 _EXECUTION_TOOLS = {'run_command', 'execute_code', 'process_session'}
 _lock = threading.Lock()
 _cached = None
+
+
+def normalize(level):
+    """The level a name refers to, accepting its former names; anything else is returned unchanged."""
+    return _ALIASES.get(level, level) if isinstance(level, str) else level
 
 
 def get_level():
@@ -45,7 +52,7 @@ def get_level():
             try:
                 from tools import workspace_store
                 saved = workspace_store.get('setting', _SETTING_ID) or {}
-                level = saved.get('level')
+                level = normalize(saved.get('level'))
             except Exception:  # Unreadable store must not widen permissions.
                 level = None
             _cached = level if level in LEVELS else DEFAULT
@@ -54,6 +61,7 @@ def get_level():
 
 def set_level(level):
     global _cached
+    level = normalize(level)
     if level not in LEVELS:
         raise ValueError(f'Unknown permission level: {level!r}')
     from tools import workspace_store
@@ -67,6 +75,7 @@ def set_level(level):
 def pinned(level):
     """Temporarily use ``level`` as the global level without persisting it (tests)."""
     global _cached
+    level = normalize(level)
     if level not in LEVELS:
         raise ValueError(f'Unknown permission level: {level!r}')
     with _lock:
@@ -263,19 +272,20 @@ def _inside_project(name, args, workspace):
 def decide(name, args=None, workspace=None, level=None, grants=()):
     """Return ALLOW, CONFIRM or DENY for one tool call."""
     args = args if isinstance(args, dict) else {}
+    level = normalize(level)
     level = level if level in LEVELS else get_level()
+    if level == YOLO:
+        return ALLOW  # Anything goes: secrets, Verna's own source, everything.
     from tools.sensitive import sensitive_read
-    if sensitive_read(name, args, workspace) and level != FULL_ACCESS:
+    if sensitive_read(name, args, workspace):
         return CONFIRM  # Reading secrets is not writing, but it is never silent.
     if level == READ_ONLY:
         return DENY if capabilities.required(name, args) - _READ_ONLY_CAPABILITIES else ALLOW
     if not requer_confirmacao(name, args, workspace):
         return ALLOW
     if _touches_app_source(name, args):
-        return CONFIRM  # Self-modification always asks, even at full access.
+        return CONFIRM  # Self-modification asks at every level below yolo.
     if grant_key(name, args) in grants:
-        return ALLOW
-    if level == FULL_ACCESS:
         return ALLOW
     if level == TRUSTED_PROJECT and _inside_project(name, args, workspace):
         return ALLOW
@@ -288,7 +298,7 @@ def unseen_egress(name, args, seen, level=None, grants=(), tainted=True):
     ``seen(url)`` says whether the URL came from the user, a search result or a page already
     read. Once untrusted content or secrets are in the conversation (``tainted``), a URL the
     model composed itself can carry data out (``?d=<secret>``), so it asks, unless the site
-    was granted or the level is full access. Before that, nothing could have instructed it.
+    was granted or the level is yolo. Before that, nothing could have instructed it.
     """
     args = args if isinstance(args, dict) else {}
     url = args.get('url')
@@ -296,8 +306,9 @@ def unseen_egress(name, args, seen, level=None, grants=(), tainted=True):
         return False
     if name == 'browser' and args.get('action') not in {'open', 'navigate', 'new_tab'}:
         return False
+    level = normalize(level)
     level = level if level in LEVELS else get_level()
-    if level == FULL_ACCESS or grant_key(name, args) in grants:
+    if level == YOLO or grant_key(name, args) in grants:
         return False
     return not seen(url)
 
@@ -350,6 +361,12 @@ def envelope_covers(name, args, envelope, workspace=None):
     if name in _FETCH_TOOLS and args.get('url'):
         return _site(args['url']) in envelope.get('sites', ())
     return False
+
+
+def effective(level):
+    """The level in force: ``level`` if it names one, else the global setting."""
+    level = normalize(level)
+    return level if level in LEVELS else get_level()
 
 
 def denial_message(name):

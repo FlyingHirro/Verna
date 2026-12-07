@@ -39,7 +39,7 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 | Projects | A folder, instructions and up to 30 reference files per project. Chats belong to projects and new chats inherit the selected one. Relative paths resolve inside the project folder |
 | Tasks | Every desktop message is a task with status, plan, events and real tool calls. Main requests and routines share one serial queue (one GPU). Unfinished tasks are marked interrupted after a restart and can be resumed without replaying actions |
 | Autonomous mode | Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
-| Approvals | Four permission levels (read-only, ask, trusted project, full access), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
+| Approvals | Four permission levels (read-only, ask, trusted project, yolo), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
 | Undo | The desktop **Changes** panel and the terminal `/undo` restore files Verna wrote or deleted, per task and per file, keeping conflicts with later edits |
 | Learning | Lessons suggested after corrections and in periodic reviews (facts, preferences or new skills). Nothing applies until approved in the **Aprendizado** panel |
 | Skills | Markdown procedures in `skills/`, activated with `@name`, `/skill name`, by suggestion, or by the model |
@@ -250,7 +250,7 @@ working folder. In any folder, `verna` opens a session there.
 | `--output-format text\|json\|stream-json` | Print-mode output format |
 | `--model NAME` | Switch model before starting (a GGUF, or a Strata preset when Strata is the backend) |
 | `--effort LEVEL` | Thinking level for this session |
-| `--permission read_only\|ask\|trusted_project\|full_access` | Permission level for this session only |
+| `--permission read_only\|ask\|trusted_project\|yolo` | Permission level for this session only |
 | `--auto` | Run the prompt as an autonomous task |
 | `--setup [--use llamacpp\|strata] [--server PATH] [--model PATH] [--strata-preset NAME] ...` | Show or choose the chat backend: llama.cpp server and models, or a Strata preset (see [Linux](#linux-terminal-app)) |
 | `--install-path`, `--version`, `--help` | Setup and info |
@@ -681,12 +681,12 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
 | Read-only | Anything that writes or executes is refused without a dialog |
 | Ask (default) | `write_file`, deletes, commands, code, `run_tests` and downloads ask. `file_ops` edits inside the active project run freely |
 | Trusted project | File changes and commands inside the active project (or the terminal's session folder) run without a dialog |
-| Full access | No dialogs |
+| YOLO | Everything is approved automatically, with no exceptions (`full_access`, its old name, still works) |
 
-At every level except read-only, changes to Verna's own source, `VERNA.md`,
+At ask and trusted project, changes to Verna's own source, `VERNA.md`,
 skills and config still ask: file tools by target path, and commands or code
-that run in the Verna folder or name it, even at full access and with a grant.
-Below full access, reading secrets asks at every level: Verna's data folder,
+that run in the Verna folder or name it, even with a grant.
+Below yolo, reading secrets asks at every level: Verna's data folder,
 `~/.ssh`, `~/.aws` and similar stores, browser profiles, `.env` files and
 key/credential files (and list/glob/grep rooted at the home folder).
 
@@ -694,7 +694,7 @@ Once untrusted content or secrets are in the conversation (a web page, search
 results, MCP output, a file outside the project, a secret read), it is *tainted*:
 fetching or opening a URL nobody showed it (not in the user's message, a search
 result or a page already read) asks, since a composed URL can carry data out, and
-clipboard writes ask. Before that, nothing could have instructed the model.
+clipboard writes ask (except at yolo). Before that, nothing could have instructed the model.
 
 `request_access` (in project and terminal sessions): the model lists, once, the
 commands (program + subcommand), extra write folders and sites a task needs; the

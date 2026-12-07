@@ -35,7 +35,7 @@ SCHEMA = schema('desktop', (
     'Input: click/double_click/right_click (ref from elements, or x,y in the LATEST screenshot\'s pixels with '
     'screenshot_id), move, type (text), key (keys like ["ctrl","s"]), scroll (amount, +up/-down), focus '
     '(window title substring), sequence (steps: list of input actions, one approval). Prefer element refs over '
-    'coordinates; observe again after acting to verify. Input asks for approval unless Full access; the user can '
+    'coordinates; observe again after acting to verify. Input asks for approval unless YOLO; the user can '
     'stop it with Ctrl+Alt+Esc or by moving the mouse.'), {
     'action': prop(enum=sorted(READ_ACTIONS | INPUT_ACTIONS)),
     'question': prop(description='observe: what to look for'),

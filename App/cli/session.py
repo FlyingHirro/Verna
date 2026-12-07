@@ -130,6 +130,7 @@ class Session:
 
     def set_permission(self, level):
         """Permission level for this session only; the global setting is never written."""
+        level = permissions.normalize(level)
         if level not in permissions.LEVELS:
             raise ValueError(f"Unknown permission level '{level}'. Choose one of: {', '.join(permissions.LEVELS)}.")
         self.permission = level
@@ -348,6 +349,7 @@ class Session:
         ``permission`` (a level from ``tools.permissions.LEVELS``) applies to this turn only
         (the TUI's Plan mode sends 'read_only'); ``self.permission`` is left unchanged.
         """
+        permission = permissions.normalize(permission)
         if permission is not None and permission not in permissions.LEVELS:
             raise ValueError(f"Unknown permission level '{permission}'.")
         parts = []

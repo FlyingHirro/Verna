@@ -241,7 +241,7 @@
     const processName = field(form, 'Programa (ex.: notepad.exe)', 'trigger_process', t.process || '');
     const threshold = field(form, 'Bateria abaixo de (%)', 'trigger_threshold', t.threshold || 20, 'number');
     const cooldown = field(form, 'Intervalo mínimo entre execuções (segundos)', 'trigger_cooldown', t.cooldown_seconds ?? 60, 'number'); cooldown.min = 0;
-    const triggerNote = node('p', 'E-mails e webhooks vêm de outras pessoas: essas execuções sempre pedem confirmação para ações arriscadas, mesmo em Acesso total.', 'workspace-hint');
+    const triggerNote = node('p', 'E-mails e webhooks vêm de outras pessoas: essas execuções sempre pedem confirmação para ações arriscadas, mesmo em YOLO.', 'workspace-hint');
     form.append(triggerNote);
     function triggerPayload() {
       const type = triggerType.value, base = {type, cooldown_seconds: Number(cooldown.value)};
