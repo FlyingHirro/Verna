@@ -15,6 +15,10 @@ from App import tailscale_connection
 from tools import conversation_store as chats, workspace_store as store
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
 class MobileServerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -240,6 +244,7 @@ class MobileServerTests(unittest.TestCase):
         self.assertEqual(self.http('/v1/messages', self.message()).status_code, 200)
         self.assertEqual(self.api._run_desktop_task.call_count, 1)
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_real_desktop_task_and_confirmation_path_with_simulated_inference(self):
         from App.verna_ui_bridge import Api
         api = Api()
@@ -280,6 +285,7 @@ class MobileServerTests(unittest.TestCase):
         self.assertEqual(api.conversation_id_ativa, 999)
         self.assertFalse(self.http().json()['pending'])
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_rich_turn_reaches_the_pc_core_and_reconciles_after_restart(self):
         from App.verna_ui_bridge import Api
         api = Api()
@@ -336,6 +342,7 @@ class MobileServerTests(unittest.TestCase):
         self.assertEqual(self.http(download.replace('cid=' + str(self.cid) + '&', 'cid=' + str(other) + '&')).status_code, 400)
         self.assertEqual(self.http('/v2/messages', {**payload, 'conversation_id': other, 'request_id': 'another-request-id'}).status_code, 400)
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_rich_history_and_search_reach_older_conversation(self):
         from App.verna_ui_bridge import Api
         api = Api()

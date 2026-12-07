@@ -230,11 +230,22 @@ def owner_label(connection) -> str:
     return 'this terminal' if getattr(connection, 'owned', None) else 'another terminal'
 
 
+def model_basename(path_or_name) -> str:
+    """Last path component, reading Windows separators on POSIX too: a host on
+    another platform sends paths this side cannot split with ``Path`` alone."""
+    return str(path_or_name).replace('\\', '/').rsplit('/', 1)[-1]
+
+
+def model_stem(path_or_name) -> str:
+    name = model_basename(path_or_name)
+    return name[:-5] if name.lower().endswith('.gguf') else name
+
+
 def model_label(path_or_name) -> str:
     if not path_or_name:
         return 'no model'
     text = str(path_or_name)
-    return Path(text).stem if text.lower().endswith('.gguf') else text
+    return model_stem(text) if text.lower().endswith('.gguf') else text
 
 
 def _when(ts) -> str:
@@ -250,7 +261,7 @@ def _cmd_help(ctx, arg):
 
 def _model_names(m):
     path = str(m.get('path') or '')
-    return [str(m.get('name') or ''), Path(path).stem, Path(path).name, path]
+    return [str(m.get('name') or ''), model_stem(path), model_basename(path), path]
 
 
 DESKTOP_MODEL_NOTE = 'This also changes the model in the Verna desktop app.'

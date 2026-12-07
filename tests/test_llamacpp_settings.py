@@ -26,7 +26,12 @@ def factory_profile(config,path):
     return profile({**config,'profiles':{}},path)
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
 class SettingsTests(unittest.TestCase):
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_first_configuration_can_select_directory_runtime_and_model_through_bridge(self):
         from App.verna_ui_bridge import Api
         from tests.test_model_library import gguf

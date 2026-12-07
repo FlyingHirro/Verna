@@ -7,6 +7,10 @@ from App.verna_core import VernaCore
 from tools import skills, registry, capabilities, tool_result
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
 class SkillsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -93,6 +97,7 @@ class SkillsTests(unittest.TestCase):
         core._preparar_toolkit('@skill:example use this workflow')
         self.assertEqual(list(core._active_skills),['example'])
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_at_mention_respects_workflow_budget_and_bridge_lists_metadata_only(self):
         for i in range(skills.MAX_ACTIVE+1):(self.root/f'small{i}.md').write_text('Instructions',encoding='utf-8')
         core=VernaCore(None,persistir=False)
@@ -214,6 +219,7 @@ class SkillsTests(unittest.TestCase):
         self.assertNotIn('Added later', json.dumps(core.historico))
         self.assertIn('Added later', core._executar_uma_chamada('skills', {'action': 'list'}))
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_bridge_lists_and_turns_off_active_skills_but_not_mid_reply(self):
         import threading
         from App.verna_ui_bridge import Api
@@ -263,6 +269,7 @@ class SkillsTests(unittest.TestCase):
         fresh._preparar_toolkit('@example check my gmail')  # an explicit choice wins over auto
         self.assertEqual(list(fresh._active_skills), ['example'])
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_bridge_suggests_matching_skills_except_active_and_auto_ones(self):
         import threading
         from App.verna_ui_bridge import Api

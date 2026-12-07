@@ -1,9 +1,14 @@
 """Streamed desktop UI events are batched, ordered and merged per request."""
+import importlib.util
 import json
 import threading
 import unittest
 
-from App.verna_ui_bridge import UiPump
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+if _HAS_WEBVIEW:
+    from App.verna_ui_bridge import UiPump
+else:
+    UiPump = None
 
 
 class FakeWindow:
@@ -16,6 +21,7 @@ class FakeWindow:
         self.sent.set()
 
 
+@unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
 class UiPumpTests(unittest.TestCase):
     def test_many_deltas_become_one_call_in_order(self):
         window = FakeWindow()

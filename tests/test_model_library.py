@@ -13,7 +13,12 @@ def gguf(path,architecture='qwen2',thinking=True,extra=None):
     for k,v in values.items():body+=string(k)+(struct.pack('<I',8)+string(v) if isinstance(v,str) else struct.pack('<II',4,v))
     path.write_bytes(body)
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
 class ModelLibraryTests(unittest.TestCase):
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_qwen_effort_contract_reaches_ui_core_and_provider(self):
         from App.verna_core import VernaCore, opcoes_nivel_thinking
         from tools.llamacpp_backend.provider_client import LlamaCppClient

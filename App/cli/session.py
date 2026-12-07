@@ -6,6 +6,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from App.cli import commands
 from App.cli.client import HostError, HostLost
 from App.cli.session_types import TurnResult
 from tools import permissions
@@ -55,7 +56,8 @@ def resolve_model(spec: str, models: list) -> str:
         path = model.get('path') if isinstance(model, dict) else None
         if not isinstance(path, str) or path in matches:
             continue
-        names = {Path(path).stem.casefold(), Path(path).name.casefold(), str(model.get('name') or '').casefold()}
+        names = {commands.model_stem(path).casefold(), commands.model_basename(path).casefold(),
+                 str(model.get('name') or '').casefold()}
         if key in names:
             matches.append(path)
     if len(matches) == 1:

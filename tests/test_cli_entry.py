@@ -709,6 +709,18 @@ class SessionTests(unittest.TestCase):
             session.set_effort("extreme")
         self.assertIn("low", str(ctx.exception))
 
+    def test_model_flag_resolution_for_a_windows_host_paths(self):
+        # A host on Windows sends paths this POSIX terminal cannot split with Path alone.
+        from App.cli.commands import model_label
+        from App.cli.session import resolve_model
+        models = [{"path": r"C:\models\Qwen3-8B-Q4.gguf", "name": "Qwen3 8B"},
+                  {"path": r"C:\models\sub\gemma-3-4b-it.gguf", "name": "Gemma 3"}]
+        self.assertEqual(resolve_model(r"C:\models\Qwen3-8B-Q4.gguf", models), models[0]["path"])
+        self.assertEqual(resolve_model("qwen3-8b-q4", models), models[0]["path"])
+        self.assertEqual(resolve_model("gemma-3-4b-it", models), models[1]["path"])
+        self.assertEqual(model_label(r"C:\models\gemma-3-4b-it.gguf"), "gemma-3-4b-it")
+        self.assertEqual(model_label("gemma-3-4b-it.gguf"), "gemma-3-4b-it")
+
 
 def make_engine(run):
     engine = Mock()

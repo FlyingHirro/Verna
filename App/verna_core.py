@@ -103,7 +103,10 @@ MAX_FAILED_TOOL_BATCHES = 5
 REPEAT_LIMIT = 3
 # Calls whose answer changes with time or screen state may repeat freely.
 _REPEATABLE_TOOLS = frozenset({'process_session', 'time_flow', 'browser', 'desktop', 'take_screenshot',
-                               'system_stats', 'gpu_stats', 'interactive_menu'})
+                               'system_stats', 'gpu_stats', 'interactive_menu', 'static_check'})
+# Memories below this similarity never reach the prompt: every turn used to carry the
+# top five hits whatever they were about, spending tokens on unrelated stored facts.
+MEMORY_MIN_SCORE = 0.45
 # Appended to the request when the user turns on deep research: the model does
 # the sectioned research itself, one section at a time, in this conversation.
 DEEP_RESEARCH_NOTE = (
@@ -730,7 +733,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 from tools.memory import search
                 found = search(texto, 5)
                 seen = self._retrieved_ids('_memory_context')
-                fresh = [m for m in found["memories"] if json.dumps([m.get('key'), m.get('value')]) not in seen]
+                fresh = [m for m in found["memories"] if m.get('score', 0) >= MEMORY_MIN_SCORE
+                         and json.dumps([m.get('key'), m.get('value')]) not in seen]
                 if fresh:
                     self.historico.append({"role": "user", '_memory_context': True,
                         '_retrieved_ids': [json.dumps([m.get('key'), m.get('value')]) for m in fresh],
@@ -742,10 +746,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 encontrados = conversation_store.buscar_mensagens(
                     texto, excluir_conversa=self.conversation_id, limite=3, projeto_da_conversa=self.conversation_id)
                 termos_query = conversation_store._termos(texto)
-                relevantes = [m for m in encontrados
-                              if len(m["termos_correspondentes"]) >= 2
-                              or (len(termos_query) <= 2 and
-                                  any(len(t) >= 6 for t in m["termos_correspondentes"]))]
+                lexical = [m for m in encontrados
+                           if len(m["termos_correspondentes"]) >= 2
+                           or (len(termos_query) <= 2 and
+                               any(len(t) >= 6 for t in m["termos_correspondentes"]))]
+                relevantes = self._semantic_relevance(texto, lexical)
                 seen = self._retrieved_ids('_cross_chat_context')
                 relevantes = [m for m in relevantes if str(m.get('message_id')) not in seen]
                 if relevantes:
@@ -816,6 +821,36 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
     def _retrieved_ids(self, flag):
         """Items already present in kept retrieval blocks (re-retrievable once pruned away)."""
         return {item for m in self.historico if m.get(flag) for item in m.get('_retrieved_ids', ())}
+
+    CHAT_MIN_SIMILARITY = 0.55
+
+    def _semantic_relevance(self, texto, encontrados):
+        """Drop keyword hits whose own sentence embedding says they are not about this request.
+
+        Full-text search matches words, not topics; without this gate every turn carried
+        excerpts from unrelated chats. When embeddings are unavailable the lexical rule stands.
+        """
+        if not encontrados:
+            return []
+        try:
+            import math
+            from tools.memory import _cosine, _embed
+            query = _embed(texto, query=True)
+            if not query:
+                return encontrados
+            norm = math.sqrt(math.fsum(x * x for x in query))
+            if not norm:
+                return encontrados
+            unit = tuple(x / norm for x in query)
+            kept = []
+            for message in encontrados:
+                excerpt = (str(message.get('titulo') or '') + ' ' + str(message.get('content') or ''))[:700]
+                stored = _embed(excerpt)
+                if stored and len(stored) == len(unit) and _cosine(unit, tuple(stored)) >= self.CHAT_MIN_SIMILARITY:
+                    kept.append(message)
+            return kept
+        except Exception:
+            return encontrados  # Embedding availability must not prevent chatting.
 
     def aquecer_prefixo(self, timeout=300):
         """Have llama.cpp read the shared prompt start before the first message.
@@ -1400,6 +1435,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     if json.loads(target)[1] == evidence['path']:
                         self._failed_mutations.pop(target)
                         self._restart_pending_mutations.discard(target)
+        if nome == 'static_check' and self._verification is not None:
+            from tools.static_check import take_receipt as take_static
+            payload = tool_result.payload(resultado)
+            static = take_static(payload.get('receipt_id')) if isinstance(payload, dict) else None
+            if static:
+                self._verification.static_receipts[static['project']] = static
         fingerprint = self._call_fingerprint(nome,args)
         outcome = tool_result.normalize(resultado)
         if outcome['ok'] and mutating and requer_confirmacao(nome, args, self._permission_workspace()):
@@ -1437,6 +1478,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             if outcome['ok']:
                 self._failed_mutations.pop(target, None)
                 self._restart_pending_mutations.discard(target)
+            elif outcome['status'] in {'blocked', 'declined'}:
+                # Never attempted, so nothing is half-done: a refusal is not a failed change.
+                self._failed_mutations.pop(target, None)
             else:
                 self._failed_mutations[target] = {
                     'tool': nome, 'status': outcome['status'],
@@ -1553,7 +1597,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                        else [execute(*batch[0])])
             # Commit in call order even when workers complete out of order.
             for position, ((nome, _), result) in enumerate(zip(batch, results), index):
-                if repairs[position].notes:
+                if repairs[position].notes and not repairs[position].trivial:
                     result = self._with_repair_notes(result, repairs[position].notes)
                 outcomes.append(tool_result.normalize(result))
                 if id(batch[position - index][1]) not in repeated:

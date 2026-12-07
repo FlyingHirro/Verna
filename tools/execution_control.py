@@ -20,6 +20,11 @@ class ExecutionControl:
         self.parent = parent
         self.deadline = time.monotonic() + timeout if timeout is not None else None
         self.closed = threading.Event()
+        # Set by a read-only scope that lets argv-only read-only probes through
+        # (tools.capabilities.READ_ONLY_COMMANDS). Nested scopes inherit it, so a child
+        # conversation's own turn scope keeps the parent's opt-in.
+        self.readonly_commands = bool(getattr(parent, 'readonly_commands', False)
+                                      or getattr(current(), 'readonly_commands', False))
 
     def check(self):
         if self.parent:

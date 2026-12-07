@@ -17,7 +17,8 @@ exactly one reading:
   action that do the same thing, only when no available tool has that name
 
 Name and property renames come back as notes so the model learns the right
-call; type conversions are silent. Nothing else is guessed.
+call; type conversions are silent, as is a mechanical default inferred from the
+call itself (execute_code language). Nothing else is guessed.
 """
 import ast
 import copy
@@ -50,10 +51,10 @@ _SHELL_ALIASES = {'bash', 'shell', 'sh', 'powershell', 'pwsh', 'cmd', 'terminal'
 
 
 class Repair:
-    __slots__ = ('name', 'args', 'notes')
+    __slots__ = ('name', 'args', 'notes', 'trivial')
 
-    def __init__(self, name, args, notes):
-        self.name, self.args, self.notes = name, args, notes
+    def __init__(self, name, args, notes, trivial=False):
+        self.name, self.args, self.notes, self.trivial = name, args, notes, trivial
 
 
 def _key(name):
@@ -237,9 +238,11 @@ def _repair(name, args, schemas):
     if schema.get('type', 'object') == 'object':
         args = _repair_object(args, schema, 0, notes)
     if name == 'execute_code' and 'language' not in args and isinstance(args.get('code'), str) and args['code'].strip():
-        args['language'] = _infer_language(args['code'])
-        notes.append(f'language was missing; inferred "{args["language"]}" from the code. Pass language next time.')
-    return Repair(name, args, notes)
+        # Worth a note: the choice decides which interpreter runs the text.
+        language = _infer_language(args['code'])
+        args['language'] = language
+        notes.append(f'language was missing; this ran as "{language}". Pass language="{language}" next time.')
+    return Repair(name, args, notes, trivial=not notes)
 
 
 def _infer_language(code):

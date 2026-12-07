@@ -164,6 +164,11 @@ class HandsFreeFlowTests(unittest.TestCase):
         self.assertEqual(hands.status(), {'wake_word': False, 'hotkey': False, 'state': 'off'})
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
+@unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
 class BridgeVoiceTests(unittest.TestCase):
     def bridge(self):
         from App.verna_ui_bridge import Api

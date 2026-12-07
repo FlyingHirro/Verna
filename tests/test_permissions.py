@@ -190,6 +190,11 @@ class CoreIntegrationTests(unittest.TestCase):
         self.assertIn("permission_level='ask'", source)
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
+@unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
 class BridgeTests(unittest.TestCase):
     def test_bridge_answer_conversation_passes_through(self):
         from App.verna_ui_bridge import Api

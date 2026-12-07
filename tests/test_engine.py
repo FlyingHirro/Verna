@@ -430,6 +430,11 @@ class EngineTests(unittest.TestCase):
         close.assert_called_once()
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
+@unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
 class DesktopApiTests(unittest.TestCase):
     def test_api_is_an_engine_and_mobile_listens_without_progress(self):
         from App.engine import VernaEngine

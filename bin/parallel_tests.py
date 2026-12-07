@@ -15,6 +15,7 @@ import concurrent.futures
 import fnmatch
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -123,7 +124,7 @@ class _Slots:
             self._free.append(slot)
 
 
-def _run_module(module, slots, workdir, timeout, procs, stopping):
+def _run_module(module, slots, workdir, timeout, procs, stopping, tmpdir):
     slot = slots.take()
     log_path = workdir / f'{module}.log'
     result_path = workdir / f'{module}.json'
@@ -133,7 +134,10 @@ def _run_module(module, slots, workdir, timeout, procs, stopping):
         if stopping.is_set():
             outcome['crash'] = 'not started (interrupted)'
             return outcome
-        env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1')
+        # Tools only write inside HOME, so a /tmp TMPDIR makes temp-dir tests refuse;
+        # on POSIX the scratch folder goes under home instead.
+        env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
+                   TMPDIR=str(tmpdir))
         with open(log_path, 'wb') as log:
             proc = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), '--worker', module, str(result_path)],
@@ -192,13 +196,15 @@ def main(argv=None):
     ordered = _order(modules, durations)
     jobs = max(1, min(args.jobs, len(ordered)))
     workdir = Path(tempfile.mkdtemp(prefix='verna-parallel-tests-'))
+    tmp_root = Path.home() / '.cache' / 'verna-parallel-tests'
+    tmp_root.mkdir(parents=True, exist_ok=True)
     print(f'{len(ordered)} modules on {jobs} workers; logs in {workdir}', flush=True)
 
     slots, procs, stopping = _Slots(jobs), set(), threading.Event()
     outcomes = []
     wall = time.monotonic()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
-    futures = [pool.submit(_run_module, m, slots, workdir, args.timeout, procs, stopping) for m in ordered]
+    futures = [pool.submit(_run_module, m, slots, workdir, args.timeout, procs, stopping, tmp_root) for m in ordered]
     try:
         for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
             o = future.result()
@@ -257,6 +263,7 @@ def main(argv=None):
         for path in workdir.iterdir():
             path.unlink()
         workdir.rmdir()
+    shutil.rmtree(tmp_root, ignore_errors=True)
     return 0
 
 

@@ -202,6 +202,10 @@ class LaunchAndSettingsTests(unittest.TestCase):
             settings.validate({**valid, 'runtime': {'prompt_snapshots': 99}})
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
 class WarmupTests(unittest.TestCase):
     def test_warmup_sends_one_token_request_and_restores_history(self):
         from App.verna_core import VernaCore
@@ -243,6 +247,7 @@ class WarmupTests(unittest.TestCase):
         for t in threads:
             t.join(15)
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_bridge_never_loads_a_model_for_warmup(self):
         api = self.bridge()
         with mock.patch('tools.inference_backend.runtime_loaded', return_value=False), \
@@ -250,6 +255,7 @@ class WarmupTests(unittest.TestCase):
             self.run_warmup(api)
         core.assert_not_called()
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_bridge_warms_when_model_loaded_and_idle(self):
         api = self.bridge()
         with mock.patch('tools.inference_backend.runtime_loaded', return_value=True), \

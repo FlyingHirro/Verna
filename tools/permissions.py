@@ -280,7 +280,8 @@ def decide(name, args=None, workspace=None, level=None, grants=()):
     if sensitive_read(name, args, workspace):
         return CONFIRM  # Reading secrets is not writing, but it is never silent.
     if level == READ_ONLY:
-        return DENY if capabilities.required(name, args) - _READ_ONLY_CAPABILITIES else ALLOW
+        # argv-only read-only probes (git log/status/diff, wc, ps) are allowed at this level.
+        return DENY if capabilities.effective_required(name, args, READ_ONLY) - _READ_ONLY_CAPABILITIES else ALLOW
     if not requer_confirmacao(name, args, workspace):
         return ALLOW
     if _touches_app_source(name, args):
