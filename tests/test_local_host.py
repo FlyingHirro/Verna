@@ -608,6 +608,27 @@ class LocalHostTests(unittest.TestCase):
             self.assertEqual(errors.get(timeout=5), 'timeout')
         stream.next('confirm_closed', where=lambda d: d['id'] == confirm['id'])
 
+    def test_stop_cancels_the_task_before_its_approval_wakes_it(self):
+        from tools import execution_control
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        order = queue.Queue()
+        self.engine.cancelar_modo_autonomo.side_effect = lambda *a, **kw: order.put('cancel') or True
+
+        def run(cid, *args, **kw):
+            try:
+                kw['channel'].confirm('task-1', cid, 'fetch_page', {'url': 'https://a.example'})
+                order.put('declined')  # Would let the task call the model again.
+            except execution_control.OperationStopped as exc:
+                order.put(exc.status)
+            return 'done'
+
+        self.engine._run_desktop_task.side_effect = run
+        self.message(client['client_id'])
+        stream.next('confirm')
+        self.host.stop()
+        self.assertEqual([order.get(timeout=5), order.get(timeout=5)], ['cancel', 'cancelled'])
+
     def test_disconnect_cancels_running_task(self):
         self.release.clear()
         self.addCleanup(self.release.set)

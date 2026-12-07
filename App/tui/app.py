@@ -149,6 +149,29 @@ def save_settings(**values) -> None:
         pass
 
 
+def crash_log_path() -> Path:
+    """The same file the CLI's engine log writes to: DATA_DIR/cli-logs/verna-<pid>.log."""
+    import os
+    return settings_path().parent / 'cli-logs' / f'verna-{os.getpid()}.log'
+
+
+def log_crash(error: BaseException) -> None:
+    """Append ``error``'s traceback to the crash log, flushed to disk. Never raises: a logging
+    failure must not hide the crash it was recording."""
+    import os
+    import traceback
+    try:
+        text = ''.join(traceback.format_exception(type(error), error, error.__traceback__))
+        path = crash_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, 'a', encoding='utf-8') as handle:
+            handle.write(f"[tui crash] {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except Exception:
+        pass
+
+
 def replays_root() -> Path:
     """DATA_DIR/replays, beside the settings file (the night shift's cases and reports)."""
     return settings_path().parent / 'replays'
@@ -289,6 +312,7 @@ class VernaApp(App):
         self._sending = False     # A submit is switching to the chat screen before its turn starts.
         self._unnoted = []        # Queued before the chat screen was up: their "Queued:" notes.
         self._request = None      # (waiting Card, its reply) while an approval/menu waits.
+        self._waiting = []        # [(Card, reply)] that arrived while one was open: shown next, in order.
         self._local_card = None   # A card of the app's own (a plan-mode turn's), not a host request.
         self._custom_for = None   # The menu card the next submitted line answers.
         self._finder_cache = {}   # 'files' / 'conversations' -> rows (None while loading).
@@ -342,6 +366,13 @@ class VernaApp(App):
             self.run_worker(self.submit(self.options.prompt), group='initial-prompt', exit_on_error=False)
         elif self.options.resume is True and commands.current_conversation(self.session) is None:
             self.call_after_refresh(self.open_finder, '#')  # `verna -r` without an id: pick a chat.
+
+    def _handle_exception(self, error: Exception) -> None:
+        """An unhandled error ends the app, and Textual prints its traceback only to the
+        terminal, where the next shell prompt or a restart scrolls it away. Keep a plain copy
+        in the CLI log (``DATA_DIR/cli-logs/verna-<pid>.log``) first."""
+        log_crash(error)
+        super()._handle_exception(error)
 
     def on_print(self, event: events.Print) -> None:
         """Engine diagnostics printed while the app runs go to the CLI's engine log."""
@@ -1044,6 +1075,11 @@ class VernaApp(App):
             return
         while isinstance(self.screen, ModalScreen):
             self.screen.dismiss(None)  # A picker waiting on its result gets None, never hangs.
+        if self._request is not None and not self._request[0].done:
+            # One card at a time: the keys answer the open one, so a second request waits its
+            # turn instead of replacing it (the first would never get its answer).
+            self._waiting.append((card, reply))
+            return
         if self.chat is None or self.screen is not self.chat:
             await self.show_chat()
 
@@ -1052,6 +1088,7 @@ class VernaApp(App):
                 self._request = None
             reply(answer)
             self.after_card(card, answer)
+            self._show_next_request()
 
         card.on_answer = answered
         self._request = (card, reply)
@@ -1127,8 +1164,21 @@ class VernaApp(App):
                 prompt.focus()
         chat.show_hints()
 
+    def _show_next_request(self) -> None:
+        """After a card is answered, open the next request that waited behind it."""
+        if self._waiting and (self._request is None or self._request[0].done) and not self._quitting:
+            card, reply = self._waiting.pop(0)
+            self.call_later(self.show_request, card, reply)
+
+    def _answer_waiting(self) -> None:
+        """Answer every request still queued behind the open card with its default."""
+        waiting, self._waiting = self._waiting, []
+        for card, reply in waiting:
+            reply(card.default)
+
     def close_request(self) -> None:
-        """Deny / cancel the waiting approval or menu, if any."""
+        """Deny / cancel the waiting approval or menu, if any, and those queued behind it."""
+        self._answer_waiting()
         if self._request is not None:
             card, _reply = self._request
             self._request = None
@@ -1138,6 +1188,12 @@ class VernaApp(App):
         self.post_message(RequestExpired(request_id))
 
     def on_request_expired(self, message: RequestExpired) -> None:
+        queued = next((item for item in self._waiting if item[0].request_id == message.request_id), None)
+        if queued is not None:  # Closed by the host while it waited behind another card.
+            self._waiting.remove(queued)
+            queued[1](queued[0].default)
+            self.notify(approvals.EXPIRED_TEXT, severity='warning', timeout=4)
+            return
         if self._request is not None and self._request[0].request_id == message.request_id:
             card = self._request[0]
             self._request = None
@@ -1575,6 +1631,7 @@ class VernaApp(App):
         """Leave. A waiting approval is answered 'no' (menus: cancelled) and a running turn is
         cancelled; ``run_tui`` / ``verna_cli`` then close the Sessions and connections."""
         self._quitting = True  # Pickers waiting in command workers return None.
+        self._answer_waiting()
         if self._request is not None:
             modal, reply = self._request
             self._request = None
