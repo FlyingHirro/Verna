@@ -23,6 +23,10 @@ def run_tui(session, options, *, stdout=None, connect=None, session_factory=None
     app = VernaApp(session, options, connect=connect, session_factory=session_factory, engine_log=engine_log)
     try:
         app.run()
+    except Exception as exc:  # Outside Textual's own handler (driver, startup): log it too.
+        from App.tui.app import log_crash
+        log_crash(exc)
+        raise
     finally:
         # Sessions made by reconnecting, and their connections (the caller closes its own).
         for made in getattr(app, 'created', ()):

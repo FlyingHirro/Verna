@@ -148,6 +148,8 @@ class ClientChannel:
 
     def _wait(self, pending, payload):
         if self.client.gone():
+            if self.host.closing:  # Verna is exiting: end the task, don't ask the model again.
+                raise execution.OperationStopped('cancelled')
             return True  # Nobody to ask: declined/cancelled.
         with self.host.condition:
             self.pending[pending['id']] = pending
@@ -162,6 +164,10 @@ class ClientChannel:
                 self.host.deliver(self.client, pending['kind'] + '_closed', {'id': pending['id']})
         if not answered:  # Nobody answered in time: stop the task, like the desktop dialog.
             raise execution.OperationStopped('timeout')
+        if pending.get('stopped'):
+            # Declined because the host is closing: a declined result would let the task call
+            # the model once more while the engine shuts down under it.
+            raise execution.OperationStopped('cancelled')
         return True
 
     def _watch(self, pending):
@@ -181,9 +187,12 @@ class ClientChannel:
             pending['event'].set()
             return True
 
-    def decline_all(self):
+    def decline_all(self, stop=False):
+        """Answer every open request with its default; ``stop`` (the host is closing) ends the
+        waiting tasks instead of handing them a declined result."""
         with self.host.condition:
             for pending in list(self.pending.values()):
+                pending['stopped'] = stop
                 pending['event'].set()  # Values keep their declined/cancelled defaults.
 
 
@@ -263,10 +272,20 @@ class LocalHost:
                 self.unregister()
             return
         self._mark_registration_closing()
+        # Cancel running turns before declining their approvals: a declined approval wakes the
+        # task, and an uncancelled task would call the model again while the engine stops.
+        with self.condition:
+            running = [(c.conversation_id, c.running) for c in self.clients.values()
+                       if c.running is not None and c.conversation_id is not None]
+        for conversation_id, request_id in running:  # Outside the lock, as in cancel_client.
+            try:
+                self.engine.cancelar_modo_autonomo(conversation_id, request_id=request_id)
+            except Exception:
+                pass
         with self.condition:
             self.closing = True
             for client in self.clients.values():
-                client.channel.decline_all()
+                client.channel.decline_all(stop=True)
                 self.deliver(client, 'host_closing', {'instance': self.instance})
             end = time.monotonic() + 1.0
             while any(c.streams for c in self.clients.values()) and time.monotonic() < end:

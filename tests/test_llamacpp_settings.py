@@ -301,7 +301,7 @@ class SettingsTests(unittest.TestCase):
         client.chat(model='default',messages=[])
         self.assertEqual(supervisor.lease.call_args.args[:2],(8192,2))
         self.assertEqual(inner.chat.call_args.kwargs['options']['temperature'],.7)
-        self.assertEqual(inner.chat.call_args.kwargs['options']['num_predict'],4096)
+        self.assertEqual(inner.chat.call_args.kwargs['options']['num_predict'],32768)
         client.chat(model='default',messages=[],options={'num_ctx':4096})
         self.assertEqual(supervisor.lease.call_args.args[:2],(8192,2))
         client._client.close()
