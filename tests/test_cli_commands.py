@@ -226,12 +226,12 @@ class DispatchTests(unittest.TestCase):
                 mock.patch('tools.permissions.get_level', return_value='ask'):
             out = commands.dispatch('/permissions', self.ctx).output
             self.assertIn('ask', out)
-            self.assertIn('full_access', out)
-            commands.dispatch('/permissions full_access', self.ctx)
-            self.assertEqual(self.session.permission, 'full_access')
+            self.assertIn('yolo', out)
+            commands.dispatch('/permissions full_access', self.ctx)  # old name still accepted
+            self.assertEqual(self.session.permission, 'yolo')
             out = commands.dispatch('/permissions everything', self.ctx).output
             self.assertIn('Unknown permission level', out)
-            self.assertEqual(self.session.permission, 'full_access')
+            self.assertEqual(self.session.permission, 'yolo')
             set_level.assert_not_called()
 
     def test_model_switch_lists_and_switches(self):

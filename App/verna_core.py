@@ -2023,6 +2023,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 nome, args, self._url_e_conhecida, self._permission_level, self._permission_grants, self._tainted):
             decision = permissions.CONFIRM
         if (decision == permissions.ALLOW and self._tainted and nome == 'clipboard'
+                and permissions.effective(self._permission_level) != permissions.YOLO
                 and args.get('action', args.get('acao')) not in {'get', 'read', 'ler', 'list'}):
             decision = permissions.CONFIRM  # Untrusted content could be steering what gets copied.
         if decision == permissions.CONFIRM and permissions.envelope_covers(
@@ -2296,7 +2297,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return tool_result.dumps('Nothing to request: list commands, write_folders or sites.', 'error')
         request = {'commands': commands, 'write_folders': folders, 'sites': sites,
                    'reason': str(args.get('reason') or '')[:300]}
-        if not self._confirm('request_access', copy.deepcopy(request)):
+        if (permissions.effective(self._permission_level) != permissions.YOLO
+                and not self._confirm('request_access', copy.deepcopy(request))):
             return tool_result.dumps('The user did not approve this access. Each call will ask on its own.',
                                      'declined')
         self._envelope['commands'].update(commands)

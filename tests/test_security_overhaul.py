@@ -91,21 +91,22 @@ class GrantsAreScoped(TempProject):
 
 
 class SelfModificationAlwaysAsks(TempProject):
-    """S4: code execution cannot sidestep the 'Verna's own source asks' rule."""
+    """S4: code execution cannot sidestep the 'Verna's own source asks' rule (below yolo)."""
 
-    def test_code_run_in_the_app_folder_asks_at_full_access(self):
+    def test_code_run_in_the_app_folder_asks_below_yolo(self):
         args = {'language': 'python', 'code': 'print(1)', 'cwd': registry.APP_ROOT}
-        self.assertEqual(decide('execute_code', args, None, 'full_access'), CONFIRM)
+        self.assertEqual(decide('execute_code', args, None, 'trusted_project'), CONFIRM)
+        self.assertEqual(decide('execute_code', args, None, 'yolo'), ALLOW)
 
     def test_a_command_naming_the_app_guide_asks_even_with_a_grant(self):
         target = os.path.join(registry.APP_ROOT, 'VERNA.md')
         args = {'command': f'Set-Content -Path "{target}" -Value x', 'cwd': str(self.project)}
         grants = {permissions.grant_key('run_command', args)}
-        self.assertEqual(decide('run_command', args, str(self.project), 'full_access', grants), CONFIRM)
+        self.assertEqual(decide('run_command', args, str(self.project), 'ask', grants), CONFIRM)
 
     def test_ordinary_commands_elsewhere_keep_their_level(self):
         args = {'command': 'npm test', 'cwd': str(self.project)}
-        self.assertEqual(decide('run_command', args, str(self.project), 'full_access'), ALLOW)
+        self.assertEqual(decide('run_command', args, str(self.project), 'yolo'), ALLOW)
 
 
 class PipInstallsIntoTheProject(TempProject):
@@ -154,9 +155,9 @@ class SecretsAndEgress(TempProject):
         self.assertEqual(decide('file_ops', args, str(self.project), 'ask'), ALLOW)
         self.assertEqual(decide('file_ops', args, str(self.project), 'read_only'), ALLOW)
 
-    def test_full_access_reads_secrets_without_a_dialog(self):
+    def test_yolo_reads_secrets_without_a_dialog(self):
         args = {'action': 'read', 'path': str(Path.home() / '.ssh' / 'id_ed25519')}
-        self.assertEqual(decide('file_ops', args, str(self.project), 'full_access'), ALLOW)
+        self.assertEqual(decide('file_ops', args, str(self.project), 'yolo'), ALLOW)
 
     def _core(self, asked):
         from App.verna_core import VernaCore

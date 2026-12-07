@@ -39,7 +39,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="resume a conversation (pick one when no id is given; a following word is read as the id, so put the prompt first)")
     p.add_argument("--model", default=None)
     p.add_argument("--effort", default=None)
-    p.add_argument("--permission", default=None, choices=permissions.LEVELS)
+    p.add_argument("--permission", default=None, type=permissions.normalize,
+                   choices=permissions.LEVELS)
     p.add_argument("--auto", dest="autonomous", action="store_true",
                    help="run the given task autonomously")
     p.add_argument("--install-path", dest="install_path", action="store_true",

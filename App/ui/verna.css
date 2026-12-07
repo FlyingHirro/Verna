@@ -792,7 +792,7 @@ body.busy #sendBtn { display: none; }
 #voiceBtn[aria-pressed="true"], #screenBtn[aria-busy="true"] { border-color: var(--accent); }
 .permission-select { max-width: 11rem; min-height: 2rem; padding: .25rem .55rem; border: 1px solid var(--border); border-radius: var(--r-pill); background-color: transparent; color: var(--text-muted); font-size: var(--text-xs); }
 .permission-select:hover, .permission-select:focus { color: var(--text); border-color: var(--border-strong); }
-.permission-select[data-level="full_access"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.permission-select[data-level="yolo"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 .permission-select[data-level="read_only"] { color: var(--accent); border-color: var(--selected-line); }
 .permission-select[data-level="trusted_project"] { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 40%, transparent); }
 

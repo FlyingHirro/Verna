@@ -349,7 +349,7 @@ def _cmd_permissions(ctx, arg):
         return CommandResult(f'Permission level for this session: {ctx.session.permission} '
                              f'(global default: {permissions.get_level()}).\n'
                              f"Levels: {', '.join(levels)}.")
-    level = arg.lower().replace('-', '_').replace(' ', '_')
+    level = permissions.normalize(arg.lower().replace('-', '_').replace(' ', '_'))
     if level not in levels:
         return CommandResult(f"Unknown permission level {arg}. Choose: {', '.join(levels)}.")
     _set(ctx.session, 'permission', level)  # Session only; the global setting is never written.

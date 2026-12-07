@@ -774,7 +774,7 @@ class LocalHost:
         if not isinstance(text, str) or not (text.strip() or attachments) or len(text) > TEXT_LIMIT:
             raise ValueError(f'Write a message of up to {TEXT_LIMIT} characters.')
         autonomous, deep = _bool(data, 'autonomous'), _bool(data, 'deep')
-        permission = data.get('permission')
+        permission = permissions.normalize(data.get('permission'))
         if permission not in permissions.LEVELS:
             raise ValueError('permission must be one of: ' + ', '.join(permissions.LEVELS) + '.')
         thinking = data.get('thinking')
