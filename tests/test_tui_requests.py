@@ -82,6 +82,41 @@ class QueuedRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answers, [('c2', 'no'), ('c1', 'yes')])
 
 
+class FocusedCardKeyTests(QueuedRequestTests):
+    """A card with keyboard focus (clicked or Tab): Textual awaits ``Widget.handle_key`` for
+    every key, and a card that overrode it synchronously crashed the app (bool can't be awaited)."""
+
+    for _name in [n for n in dir(QueuedRequestTests) if n.startswith('test_')]:
+        locals()[_name] = None
+    del _name
+
+    def test_cards_do_not_override_textuals_handle_key(self):
+        from textual.widget import Widget
+        from App.tui import cards
+        for cls in (cards.Card, cards.ApprovalCard, cards.MenuCard, cards.PlanCard):
+            self.assertIs(cls.handle_key, Widget.handle_key, cls.__name__)
+
+    async def test_keys_on_a_focused_card_answer_it_and_then_do_nothing(self):
+        from App.tui.bridge import ConfirmRequest
+        app, answers = self.app(), []
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.post_message(ConfirmRequest(fetch('c1', 'https://a.example'), answers.append))
+            await self.wait_for(pilot, lambda: app.active_card() is not None)
+            card = app.active_card()
+            card.focus()
+            await pilot.pause()
+            await pilot.press('a')  # Focused and open: answers it.
+            await self.wait_for(pilot, lambda: answers)
+            card.focus()  # Still focused once answered, as in the crash.
+            await pilot.pause()
+            for key in ('a', 'y', 'x', 'enter'):
+                await pilot.press(key)
+            await pilot.pause(0.2)
+            self.assertTrue(app.is_running)
+        self.assertEqual(answers, ['conversation'])
+
+
 class CrashLogTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.settings = temp_settings(self)

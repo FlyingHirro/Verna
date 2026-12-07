@@ -1128,7 +1128,7 @@ class VernaApp(App):
         """A key pressed in the empty prompt: the waiting card's keys answer it; with Glance
         open, d / u open the changes / undo views (True = used)."""
         card = self.active_card()
-        if card is not None and card.handle_key(key):
+        if card is not None and card.answer_key(key):
             return True
         if isinstance(self.screen, HomeScreen):
             conversation = self.screen.resume_key(key)

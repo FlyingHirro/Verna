@@ -110,15 +110,17 @@ class Card(Widget):
         self.expired = True
         self.answer(self.default)
 
-    def handle_key(self, key: str) -> bool:
-        """Answer for ``key`` when it is one of this card's keys; False lets the key through."""
+    def answer_key(self, key: str) -> bool:
+        """Answer for ``key`` when it is one of this card's keys; False lets the key through.
+        Not ``handle_key``: Textual awaits ``Widget.handle_key(event)`` for every key on a
+        focused widget, and a synchronous override crashed the app (bool can't be awaited)."""
         if self.done or key not in self.keys:
             return False
         self.answer(self.keys[key])
         return True
 
     def on_key(self, event) -> None:
-        if event.key == 'escape' or self.handle_key(event.key):
+        if event.key == 'escape' or self.answer_key(event.key):
             if event.key == 'escape':
                 self.answer_default()
             event.stop()
@@ -241,7 +243,7 @@ class MenuCard(Card):
     def rows(self) -> list:
         return self.options + ([CUSTOM_LABEL] if self.allow_custom else [])
 
-    def handle_key(self, key: str) -> bool:
+    def answer_key(self, key: str) -> bool:
         if self.done:
             return False
         rows = self.rows()
@@ -256,7 +258,7 @@ class MenuCard(Card):
                 return True
             self.answer(self.options[self.highlighted])
             return True
-        return super().handle_key(key)
+        return super().answer_key(key)
 
     def hint_keys(self) -> list:
         count = min(len(self.options), 9)
