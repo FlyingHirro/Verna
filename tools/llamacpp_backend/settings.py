@@ -14,7 +14,7 @@ RUNTIME_DEFAULTS = {'gpu_layers': 'auto', 'threads': 0, 'batch_size': 1024,
                     # Conversation KV snapshots kept on disk (0 disables); see prompt_cache.py.
                     'prompt_snapshots': 4}
 GENERATION_DEFAULTS = {'temperature': .7, 'top_k': 40, 'top_p': .9, 'min_p': 0.,
-                       'repeat_penalty': 1.12, 'repeat_last_n': 128, 'num_predict': 4096,
+                       'repeat_penalty': 1.12, 'repeat_last_n': 128, 'num_predict': 32768,
                        'thinking_budget': -1}
 # Files that only work with the GGUF they were built for; they follow the model, not the settings.
 COMPANION_FIELDS = ('projector', 'projector_sha256', 'draft', 'draft_sha256')
