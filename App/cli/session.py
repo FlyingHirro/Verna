@@ -436,8 +436,8 @@ class Session:
                 if kind == 'text':
                     if data.get('kind') == 'delta':
                         parts.append(str(data.get('text') or ''))
-                    elif data.get('kind') == 'reset':
-                        parts.clear()
+                    elif data.get('kind') in ('reset', 'keep'):
+                        parts.clear()  # Kept text stays on screen but is not the answer.
                 on_event(item)
                 if kind == 'confirm' and isinstance(data.get('id'), str):
                     answer = 'no' if turn.requests else self._ask(on_confirm, data, 'no')

@@ -747,6 +747,17 @@ class TurnBoundaryTests(unittest.IsolatedAsyncioTestCase):
             texts = [a.text for a in self.transcript(app).query(AnswerBlock)]
             self.assertEqual(texts[-1], 'final answer')
 
+    async def test_text_kept_before_tool_calls_stays_and_result_still_shows(self):
+        from App.tui.widgets import AnswerBlock
+        session = ScriptSession([delta('full answer'), ev('text', kind='keep'), ev('text', kind='reset')],
+                                result=TurnResult('summary', 'completed'))
+        app = self.app(session)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await self.send(app, pilot, 'q')
+            texts = [a.text for a in self.transcript(app).query(AnswerBlock)]
+            self.assertEqual(texts[-2:], ['full answer', 'summary'])
+
     async def test_esc_before_turn_registered_cancels_once_registered(self):
         session = LateRegisterSession([delta('x')], block=True)
         app = self.app(session)

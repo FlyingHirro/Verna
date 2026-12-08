@@ -168,6 +168,13 @@ class MobileServerTests(unittest.TestCase):
         self.server.publish('text', {'conversation_id': self.cid, 'kind': 'delta', 'text': 'Correto'})
         self.assertEqual(self.http().json()['live'][str(self.cid)]['text'], 'Correto')
 
+    def test_stream_keep_survives_the_next_rounds_reset(self):
+        for event in ({'kind': 'delta', 'text': 'Resposta completa'}, {'kind': 'keep'}, {'kind': 'reset'},
+                      {'kind': 'delta', 'text': 'Rascunho'}, {'kind': 'reset'}, {'kind': 'delta', 'text': 'Final'}):
+            self.server.publish('text', {'conversation_id': self.cid, **event})
+        live = self.http().json()['live'][str(self.cid)]
+        self.assertEqual((live['kept'], live['text']), ('Resposta completa\n\n', 'Final'))
+
     def test_long_poll_wakes_on_new_event(self):
         with concurrent.futures.ThreadPoolExecutor() as pool:
             future = pool.submit(self.http, '/v1/events?after=0')
