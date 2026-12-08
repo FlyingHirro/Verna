@@ -11,8 +11,13 @@ RUNTIME_DEFAULTS = {'gpu_layers': 'auto', 'threads': 0, 'batch_size': 1024,
                     'ubatch_size': 1024, 'flash_attention': 'auto',
                     'cache_type_k': 'f16', 'cache_type_v': 'f16', 'draft_mode': 'auto',
                     'inkling2_cpu_non_loop_experts': False,
+                    # Read the GGUF into the runtime's own buffers. With mmap, ROCm left most
+                    # weights in page cache mapped to the GPU (GTT) and decode hung forever in
+                    # hipStreamSynchronize (RX 9060 XT, ROCm 10.2); 'none' put them in VRAM.
+                    'load_mode': 'none',
                     # Conversation KV snapshots kept on disk (0 disables); see prompt_cache.py.
                     'prompt_snapshots': 4}
+LOAD_MODES = ('none', 'auto', 'mmap', 'mlock', 'mmap+mlock')  # llama-server --load-mode
 GENERATION_DEFAULTS = {'temperature': .7, 'top_k': 40, 'top_p': .9, 'min_p': 0.,
                        'repeat_penalty': 1.12, 'repeat_last_n': 128, 'num_predict': 32768,
                        'thinking_budget': -1}
@@ -209,6 +214,8 @@ def validate(config):
             raise ValueError('Tipo de cache KV inválido.')
     if r['draft_mode'] not in ('auto', 'mtp', 'draft'):
         raise ValueError('Modo de draft inválido.')
+    if r['load_mode'] not in LOAD_MODES:
+        raise ValueError('Modo de carregamento inválido: use ' + ', '.join(LOAD_MODES) + '.')
     tokens = config.get('default_draft', 0)
     if type(tokens) is not int or not 0 <= tokens <= 16:
         raise ValueError('Tokens de draft devem ser um inteiro entre 0 e 16.')
