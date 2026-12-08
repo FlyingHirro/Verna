@@ -420,6 +420,18 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual(self.message(client['client_id'], autonomous='yes').status_code, 400)
         self.engine._run_desktop_task.assert_not_called()
 
+    def test_autonomous_turns_run_at_yolo_unless_read_only(self):
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        for requested, expected in (('ask', 'yolo'), ('trusted_project', 'yolo'), ('read_only', 'read_only')):
+            reply = self.message(client['client_id'], permission=requested, autonomous=True)
+            self.assertEqual(reply.status_code, 202, reply.text)
+            stream.next('finished')
+            self.assertEqual(self.calls[-1]['permission_level'], expected)
+        self.message(client['client_id'], permission='ask')
+        stream.next('finished')
+        self.assertEqual(self.calls[-1]['permission_level'], 'ask')  # Chat turns keep the chosen level.
+
     # --- approvals ---------------------------------------------------------
 
     def test_confirm_goes_only_to_requesting_client_and_answer_flows_back(self):

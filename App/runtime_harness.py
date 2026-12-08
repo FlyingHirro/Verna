@@ -16,6 +16,9 @@ from contextlib import contextmanager
 from tools import execution_control as execution
 from tools.model_config import timeout as model_timeout
 
+# Turn methods that run unattended: their whole-turn deadline is 'autonomous_task', not 'task'.
+AUTONOMOUS_TURNS = frozenset({'enviar_mensagem_autonoma'})
+
 
 class StreamSession:
     POLL_SECONDS = .05
@@ -150,8 +153,9 @@ class RuntimeHarness:
             owner._failed_attempts = {}
             owner._failed_mutations = {}
             owner._restart_pending_mutations = set()
+            deadline = 'autonomous_task' if method.__name__ in AUTONOMOUS_TURNS else 'task'
             control = execution.ExecutionControl(owner._cancelar_autonomo,
-                timeout=model_timeout('task'), parent=execution.current())
+                timeout=model_timeout(deadline), parent=execution.current())
             owner._execution = control
             owner._stream_text = ''
             owner._interrupted_text = ''

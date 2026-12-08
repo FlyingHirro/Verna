@@ -1,0 +1,187 @@
+"""Unattended autonomous runs recover from transport, model and approval failures instead of stopping."""
+import copy
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from App import runtime_harness
+from App.verna_core import VernaCore, MAX_VAZIAS_AUTONOMO
+from tools import action_log, execution_control as execution, model_config
+from tools.llamacpp_backend.openai_stream import StreamProtocolError
+
+
+TOOLS = [{'type': 'function', 'function': {'name': 'read_file', 'parameters': {
+    'type': 'object', 'properties': {'path': {'type': 'string'}}, 'required': ['path']}}}]
+CALL = {'message': {'role': 'assistant', 'content': '', 'tool_calls': [
+    {'function': {'name': 'read_file', 'arguments': {'path': 'a.py'}}}]}, 'done_reason': 'stop'}
+STRUCTURED = StreamProtocolError("{'type': 'structured_output_failed', 'message': 'model did not return valid JSON'}")
+
+
+def response(name=None, args=None, text='Done'):
+    return {'message': {'role': 'assistant', 'content': '' if name else text,
+                        **({'tool_calls': [{'function': {'name': name, 'arguments': args}}]} if name else {})}}
+
+
+def finish(resumo='All done'):
+    return response('concluir_tarefa_autonoma', {'resumo': resumo, 'status': 'incomplete'})
+
+
+class TransportRecovery(unittest.TestCase):
+    def setUp(self):
+        self.core = VernaCore(None, persistir=False)
+        self.payload = {'model': 'local', 'messages': [{'role': 'user', 'content': 'work'}],
+                        'tools': TOOLS, 'think': 'xhigh', 'options': {'num_predict': 32768}}
+
+    def test_a_json_mode_structured_output_failure_retries_on_native(self):
+        modes = []
+
+        def respond(payload, timeout):
+            modes.append(self.core._json_tool_mode)
+            if len(modes) == 1:
+                raise StreamProtocolError('Incomplete/malformed tool JSON; no calls released')
+            if len(modes) == 2:
+                raise STRUCTURED
+            return CALL
+        with patch.object(self.core, '_consultar_modelo_streaming', side_effect=respond), \
+                patch('builtins.print') as log:
+            self.assertEqual(self.core._consultar_com_recuperacao(copy.deepcopy(self.payload), 10), CALL)
+        self.assertEqual(modes, [False, True, False])
+        logged = ' '.join(str(call.args[0]) for call in log.call_args_list)
+        self.assertIn('malformed tool JSON', logged)
+        self.assertIn('structured_output_failed', logged)
+
+    def test_switching_back_and_forth_does_not_keep_doubling_the_budget(self):
+        budgets = []
+
+        def respond(payload, timeout):
+            budgets.append(payload['options']['num_predict'])
+            raise STRUCTURED
+        with patch.object(self.core, '_consultar_modelo_streaming', side_effect=respond), \
+                patch('builtins.print'), self.assertRaises(StreamProtocolError):
+            self.core._consultar_com_recuperacao(copy.deepcopy(self.payload), 10)
+        self.assertEqual(budgets, [32768, 65536, 65536])
+
+
+class AutonomousLoop(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        audit = patch.object(action_log, 'DB_PATH', Path(temp.name) / 'actions.sqlite3')
+        audit.start()
+        self.addCleanup(audit.stop)
+        self.core = VernaCore(None, persistir=False, confirm=lambda *_: True)
+        self.core._project_folder = temp.name
+        for target in (patch.object(self.core, '_preparar_toolkit'), patch('builtins.print'),
+                       patch.object(execution, 'wait', return_value=False)):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def run_with(self, replies):
+        with patch.object(self.core, '_consultar_com_recuperacao', side_effect=replies) as request:
+            answer = self.core.enviar_mensagem_autonoma('Build it')
+        return answer, request
+
+    def test_inference_errors_back_off_and_the_run_continues(self):
+        answer, request = self.run_with([STRUCTURED, ValueError('stream ended'), finish('Finished overnight')])
+        self.assertIn('Finished overnight', answer)
+        self.assertEqual(request.call_count, 3)
+        self.assertGreaterEqual(execution.wait.call_count, 2)
+
+    def test_empty_and_rejected_replies_are_fed_back_instead_of_ending_the_run(self):
+        rejected = {'message': {'role': 'assistant', 'content': ''}, 'tool_protocol': 'json',
+                    'tool_protocol_error': "Invalid arguments for file_ops: edits.0: 'path' was unexpected"}
+        empty = {'message': {'role': 'assistant', 'content': ''}}
+        answer, _ = self.run_with([rejected, empty, {}, finish('Recovered')])
+        self.assertIn('Recovered', answer)
+        notes = [m['content'] for m in self.core.historico if m.get('role') == 'user']
+        self.assertTrue(any("'path' was unexpected" in note for note in notes))
+        self.assertTrue(any('empty and nothing ran' in note for note in notes))
+
+    def test_a_long_empty_streak_still_ends(self):
+        empty = {'message': {'role': 'assistant', 'content': ''}}
+        _, request = self.run_with([empty] * MAX_VAZIAS_AUTONOMO)
+        self.assertTrue(self.core._task_exhausted)
+        self.assertEqual(request.call_count, MAX_VAZIAS_AUTONOMO)
+
+    def test_narration_streak_switches_transport_and_continues(self):
+        answer, _ = self.run_with([response(text=f'Working on step {n}') for n in range(5)] + [finish('Done')])
+        self.assertIn('Done', answer)
+        self.assertTrue(self.core._native_safe_mode)
+
+    def test_failed_tool_streaks_get_recovery_notes_before_stopping(self):
+        calls = [response('calculate', {'expression': f'{n}/0'}) for n in range(6)] + [finish('Gave up honestly')]
+        with patch.object(self.core, '_consultar_com_recuperacao', side_effect=calls), \
+                patch('App.verna_core.dispatch', return_value='{"error": {"message": "boom"}}'):
+            answer = self.core.enviar_mensagem_autonoma('Build it')
+        self.assertIn('Gave up honestly', answer)
+        self.assertTrue(any('[Runtime recovery 1/' in m.get('content', '') for m in self.core.historico))
+
+
+class UnansweredApprovals(unittest.TestCase):
+    def setUp(self):
+        self.core = VernaCore(None, persistir=False)
+
+    def expire(self, *_args):
+        raise execution.OperationStopped('timeout')
+
+    def test_an_expired_approval_declines_in_autonomous_mode(self):
+        self.core._autonomous_mode = True
+        self.assertIsNone(self.core._ask_unattended(self.expire, 'run_command', {}))
+
+    def test_an_expired_approval_still_stops_a_chat_turn(self):
+        self.core._autonomous_mode = False
+        with self.assertRaises(execution.OperationStopped):
+            self.core._ask_unattended(self.expire, 'run_command', {})
+
+    def test_a_real_cancel_still_stops_an_autonomous_run(self):
+        self.core._autonomous_mode = True
+        self.core._cancelar_autonomo.set()
+        with self.assertRaises(execution.OperationStopped):
+            self.core._ask_unattended(self.expire, 'run_command', {})
+
+    def test_the_turns_own_deadline_still_stops_it(self):
+        self.core._autonomous_mode = True
+        with execution.scope(execution.ExecutionControl(timeout=60)) as control:
+            control.deadline = 0
+            with self.assertRaises(execution.OperationStopped):
+                self.core._ask_unattended(self.expire, 'run_command', {})
+
+
+class AutonomousPermission(unittest.TestCase):
+    def test_autonomous_runs_are_yolo_except_explicit_read_only(self):
+        from tools import permissions
+        for level in ('ask', 'trusted_project', 'yolo', 'full_access'):
+            self.assertEqual(permissions.autonomous_level(level), permissions.YOLO)
+        self.assertEqual(permissions.autonomous_level('read_only'), permissions.READ_ONLY)
+        with patch.object(permissions, 'get_level', return_value=permissions.ASK):
+            self.assertEqual(permissions.autonomous_level(None), permissions.YOLO)
+        with patch.object(permissions, 'get_level', return_value=permissions.READ_ONLY):
+            self.assertEqual(permissions.autonomous_level(None), permissions.READ_ONLY)
+
+
+class AutonomousDeadline(unittest.TestCase):
+    def test_autonomous_turns_use_their_own_week_long_deadline(self):
+        self.assertIn('enviar_mensagem_autonoma', runtime_harness.AUTONOMOUS_TURNS)
+        self.assertEqual(model_config.TIMEOUTS['autonomous_task'][1], 7 * 86400)
+        seen = []
+        real = runtime_harness.model_timeout
+
+        def spy(key):
+            seen.append(key)
+            return real(key)
+        core = VernaCore(None, persistir=False)
+        with patch.object(runtime_harness, 'model_timeout', side_effect=spy), \
+                patch.object(core, '_preparar_toolkit'), patch('builtins.print'), \
+                patch.object(core, '_consultar_com_recuperacao', return_value=finish()):
+            core.enviar_mensagem_autonoma('Build it')
+        self.assertIn('autonomous_task', seen)
+        self.assertNotIn('task', seen)
+
+
+from tests.inference_isolation import isolate_module  # noqa: E402
+
+isolate_module(globals())
+
+if __name__ == '__main__':
+    unittest.main()
