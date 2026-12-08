@@ -57,6 +57,23 @@ class RepositoryFileToolsTests(unittest.TestCase):
                 self.call(action, expected_revision=token, **args)
             self.assertEqual(self.path.read_bytes(), b'outside')
 
+    def test_revision_stale_only_through_own_edits_is_accepted(self):
+        self.path.write_bytes(b'one two')
+        token = self.call('read')['revision']
+        self.call('edit', find='one', replacement='ONE', expected_revision=token)
+        # The model reuses the token from before its own edit: nothing else touched the file.
+        self.call('edit', find='two', replacement='TWO', expected_revision=token)
+        self.assertEqual(self.path.read_bytes(), b'ONE TWO')
+
+    def test_revision_stale_through_an_outside_change_is_still_refused(self):
+        self.path.write_bytes(b'one two')
+        token = self.call('read')['revision']
+        self.call('edit', find='one', replacement='ONE', expected_revision=token)
+        self.path.write_bytes(b'ONE two outside')
+        with self.assertRaisesRegex(ValueError, 'File changed since expected_revision'):
+            self.call('edit', find='two', replacement='TWO', expected_revision=token)
+        self.assertEqual(self.path.read_bytes(), b'ONE two outside')
+
     def test_revision_is_path_bound_and_unknown_refs_require_reread(self):
         self.path.write_bytes(b'one')
         other = self.root / 'other.py'

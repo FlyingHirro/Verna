@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -36,6 +37,7 @@ def _text(value):
 
 
 _READY = set()
+_PREPARE_LOCK = threading.Lock()  # Two threads creating a fresh log raced on the WAL switch.
 
 
 def _prepare(conn):
@@ -65,8 +67,9 @@ def _connect():
         # sqlite_master is cheap to read and catches a file replaced while running.
         if key not in _READY or conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='actions'").fetchone() is None:
-            _prepare(conn)
-            _READY.add(key)
+            with _PREPARE_LOCK:
+                _prepare(conn)
+                _READY.add(key)
         conn.execute("PRAGMA synchronous=NORMAL")
         with conn:
             yield conn

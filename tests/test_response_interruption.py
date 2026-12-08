@@ -20,7 +20,7 @@ class InterruptionTests(unittest.TestCase):
             with patch.object(core, '_consultar_com_recuperacao', side_effect=respond):
                 answer = core.enviar_mensagem('Explain')
             self.assertIn('Already received', answer)
-            self.assertIn('interrompida', answer)
+            self.assertIn('Answer stopped', answer)
             self.assertEqual(core.historico[-1]['content'], answer)
             self.assertEqual(save.call_args.args, (123, 'assistant', answer))
             def resume(payload, timeout):

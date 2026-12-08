@@ -30,6 +30,20 @@ class GlanceColumnTests(unittest.TestCase):
                          '2 skills on', 'engine desktop', '…\\Desktop\\Verna:main', 'verna 2.3'):
             self.assertIn(expected, text)
 
+    def test_memory_mode_shows_in_the_session_column(self):
+        from App.tui.glance import glance_columns
+        columns = dict(glance_columns({**SAMPLE, 'memory': 'keyword only'}))
+        self.assertIn('memory keyword only', columns['SESSION'])
+        self.assertFalse(any(line.startswith('memory') for line in dict(glance_columns(SAMPLE))['SESSION']))
+
+    def test_auto_mode_shows_the_level_the_host_actually_runs_at(self):
+        from App.tui.app import shown_permission
+        self.assertEqual(shown_permission('ask', 'auto'), 'yolo (auto mode)')
+        self.assertEqual(shown_permission(None, 'auto'), 'yolo (auto mode)')
+        self.assertEqual(shown_permission('read_only', 'auto'), 'read_only')  # Read-only stays read-only.
+        self.assertEqual(shown_permission('ask', 'chat'), 'ask')
+        self.assertEqual(shown_permission(None, 'chat'), 'ask')
+
     def test_empty_columns(self):
         from App.tui.glance import glance_columns
         columns = dict(glance_columns({'changes_count': 0, 'changes': [], 'services': [], 'skills': []}))

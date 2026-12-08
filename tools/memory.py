@@ -33,9 +33,27 @@ def _connect():
         conn.close()
 
 
+def embeddings_available():
+    """Embeddings need the llama.cpp runtime and an embedding model. Without them every
+    attempt fails, so memory runs keyword-only instead of trying (and logging a failure)
+    on each search."""
+    try:
+        from tools.llamacpp_backend.factory import configuration, backend_required
+        config = configuration()
+    except (OSError, ValueError, KeyError, ImportError):
+        return False
+    return bool(config.get('executable') and config.get('embedding')
+                and (config.get('backend') or not backend_required()))
+
+
+def mode():
+    """One word for status lines: how memory search ranks results right now."""
+    return "semantic" if embeddings_available() else "keyword only"
+
+
 def _embed(text, query=False):
     global _retry_after
-    if time.monotonic() < _retry_after:
+    if time.monotonic() < _retry_after or not embeddings_available():
         return None
     prefix = "search_query: " if query else "search_document: "
     try:
@@ -131,7 +149,7 @@ def run(args):
         with _connect() as conn:
             conn.execute("INSERT INTO memories VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, vector=excluded.vector, model=excluded.model, updated=excluded.updated",
                          (key, value, json.dumps(vector) if vector else None, identity if vector else None, time.time()))
-        return result({"saved": key, "indexed": bool(vector), "note": "" if vector else "Saved locally; configure embeddings in Settings, then reindex."})
+        return result({"saved": key, "indexed": bool(vector), "note": "" if vector else ("Saved locally; embedding failed, run reindex later." if embeddings_available() else "Saved; memory search is keyword only until llama.cpp embeddings are set up (verna --setup), then run reindex.")})
     if action == "search":
         query = str(args.get("query", "")).strip()
         if not query:

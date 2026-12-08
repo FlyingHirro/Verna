@@ -123,11 +123,38 @@ class CoreRepairIntegrationTests(unittest.TestCase):
             self.assertIn('file_ops', outcome['data']['call_repair'])
 
 
-from tests.inference_isolation import isolate_module
-isolate_module(globals())
+class EditShapeRepairTests(unittest.TestCase):
+    def test_single_file_path_inside_edits_moves_to_the_top(self):
+        result = fix('file_ops', {'action': 'edit', 'edits': [
+            {'path': 'a.py', 'find': 'x', 'replacement': 'y', 'expected_revision': 'r0123456789'}]})
+        self.assertEqual(result.args, {'action': 'edit', 'path': 'a.py', 'expected_revision': 'r0123456789',
+                                       'edits': [{'find': 'x', 'replacement': 'y'}]})
+        self.assertIn('path=<file>', result.notes[0])
 
-if __name__ == '__main__':
-    unittest.main()
+    def test_edits_naming_several_files_become_files_grouped_in_order(self):
+        result = fix('file_ops', {'action': 'edit', 'path': 'src', 'edits': [
+            {'path': 'a.py', 'find': 'x', 'replacement': 'y'}, {'path': 'b.py', 'find': 'p', 'replacement': 'q'},
+            {'path': 'a.py', 'find': 'z', 'replacement': 'w'}]})
+        self.assertEqual(result.args['path'], 'src')
+        self.assertEqual(result.args['files'], [
+            {'path': 'a.py', 'edits': [{'find': 'x', 'replacement': 'y'}, {'find': 'z', 'replacement': 'w'}]},
+            {'path': 'b.py', 'edits': [{'find': 'p', 'replacement': 'q'}]}])
+        self.assertNotIn('edits', result.args)
+        self.assertIn('files=', result.notes[0])
+
+    def test_conflicting_revisions_for_one_file_are_left_for_validation(self):
+        args = {'action': 'edit', 'edits': [
+            {'path': 'a.py', 'find': 'x', 'replacement': 'y', 'expected_revision': 'r1'},
+            {'path': 'a.py', 'find': 'z', 'replacement': 'w', 'expected_revision': 'r2'}]}
+        result = fix('file_ops', json.loads(json.dumps(args)))
+        self.assertEqual(result.args, args)
+        self.assertEqual(result.notes, [])
+
+    def test_context_lines_above_the_maximum_are_clamped_with_a_note(self):
+        result = fix('file_ops', {'action': 'edit', 'path': 'a.py', 'find': 'x', 'replacement': 'y',
+                                  'context_lines': 10})
+        self.assertEqual(result.args['context_lines'], 3)
+        self.assertIn('context_lines is at most 3', result.notes[0])
 
 
 class ExecuteCodeLanguageTests(unittest.TestCase):
@@ -143,3 +170,11 @@ class ExecuteCodeLanguageTests(unittest.TestCase):
 
     def test_given_language_is_never_changed(self):
         self.assertEqual(fix('execute_code', {'code': 'ls', 'language': 'python'}).args['language'], 'python')
+
+
+# Last, so every TestCase above (ExecuteCodeLanguageTests included) is isolated.
+from tests.inference_isolation import isolate_module  # noqa: E402
+isolate_module(globals())
+
+if __name__ == '__main__':
+    unittest.main()

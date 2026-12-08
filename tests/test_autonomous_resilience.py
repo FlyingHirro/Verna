@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from App import runtime_harness
-from App.verna_core import VernaCore, MAX_VAZIAS_AUTONOMO
+from App.verna_core import VernaCore, ContextWindowFull, MAX_VAZIAS_AUTONOMO, ESPERAS_FALHA_CHAT, MAX_VAZIAS_CHAT
 from tools import action_log, execution_control as execution, model_config
 from tools.llamacpp_backend.openai_stream import StreamProtocolError
 
@@ -61,6 +61,56 @@ class TransportRecovery(unittest.TestCase):
                 patch('builtins.print'), self.assertRaises(StreamProtocolError):
             self.core._consultar_com_recuperacao(copy.deepcopy(self.payload), 10)
         self.assertEqual(budgets, [32768, 65536, 65536])
+
+
+class ChatModeRecovery(unittest.TestCase):
+    """Chat turns get a lighter version of the autonomous recovery instead of ending on the first failure."""
+
+    def setUp(self):
+        self.core = VernaCore(None, persistir=False)
+        self.waits = []
+        for patcher in (patch.object(self.core, '_preparar_toolkit'),
+                        patch('App.verna_core.execution.wait', side_effect=lambda event, seconds: self.waits.append(seconds)),
+                        patch('builtins.print')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def ask(self, replies):
+        with patch.object(self.core, '_consultar_com_recuperacao', side_effect=replies) as request:
+            return self.core.enviar_mensagem('Hello'), request.call_count
+
+    def test_a_dropped_connection_is_retried_after_a_short_wait(self):
+        answer, calls = self.ask([ConnectionError('reset'), ConnectionError('reset'), response(text='Hi')])
+        self.assertEqual(answer, 'Hi')
+        self.assertEqual(calls, 3)
+        self.assertEqual(self.waits, list(ESPERAS_FALHA_CHAT))
+        self.assertFalse(self.core._task_exhausted)
+
+    def test_failures_past_the_retries_end_the_turn_in_english(self):
+        answer, calls = self.ask([ConnectionError('reset')] * (len(ESPERAS_FALHA_CHAT) + 1))
+        self.assertEqual(calls, len(ESPERAS_FALHA_CHAT) + 1)
+        self.assertTrue(answer.startswith('Error talking to the model:'), answer)
+
+    def test_a_full_context_window_is_not_retried(self):
+        answer, calls = self.ask([ContextWindowFull('no room'), response(text='never')])
+        self.assertEqual(calls, 1)
+        self.assertEqual(self.waits, [])
+        self.assertIn('no room', answer)
+
+    def test_a_rejected_call_is_explained_to_the_model_before_giving_up(self):
+        rejected = {'message': {'role': 'assistant', 'content': ''},
+                    'tool_protocol_error': 'path: required property missing'}
+        answer, calls = self.ask([rejected, response(text='Fixed')])
+        self.assertEqual(answer, 'Fixed')
+        notes = [m['content'] for m in self.core.historico if str(m.get('content', '')).startswith('[Runtime]')]
+        self.assertTrue(any('path: required property missing' in note for note in notes), notes)
+
+    def test_empty_replies_stop_after_the_notes_run_out(self):
+        empty = {'message': {'role': 'assistant', 'content': ''}}
+        answer, calls = self.ask([empty] * (MAX_VAZIAS_CHAT + 1))
+        self.assertEqual(calls, MAX_VAZIAS_CHAT + 1)
+        self.assertIn('no valid tool calls', answer)
+        self.assertTrue(self.core._task_exhausted)
 
 
 class AutonomousLoop(unittest.TestCase):

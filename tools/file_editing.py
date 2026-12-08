@@ -16,6 +16,41 @@ SHARING_RETRY_DELAYS = (.025, .05, .1, .2, .4)
 MAX_REVISIONS = 512
 _revisions = OrderedDict()
 _revision_lock = threading.Lock()
+# Per (writer, path): the latest (digest before, digest after) of this writer's own successful
+# writes. A find/replace edit whose revision is stale only through these is not a conflict:
+# 16 of 18 real "file changed since expected_revision" refusals came right after the same
+# agent's own edit of that file, with the model reusing the revision from before it.
+MAX_OWN_WRITES = 8
+_own_writes = {}
+
+
+def _writer():
+    """Who is writing: the current conversation and agent, so another agent's write is never 'own'."""
+    info = getattr(execution_control.current(), 'info', None) or {}
+    return info.get('conversation_id'), info.get('agent_id')
+
+
+def _record_own_write(path, before, after):
+    key = (_writer(), os.path.normcase(str(Path(path).resolve())))
+    with _revision_lock:
+        chain = _own_writes.setdefault(key, [])
+        chain.append((digest(before) if before is not None else None, digest(after)))
+        del chain[:-MAX_OWN_WRITES]
+
+
+def _only_own_writes_since(path, expected_digest, current_digest):
+    """True when the current bytes came from expected_digest's bytes through this writer's own writes only."""
+    key = (_writer(), os.path.normcase(str(Path(path).resolve())))
+    with _revision_lock:
+        chain = list(_own_writes.get(key, ()))
+    state = current_digest
+    for before, after in reversed(chain):
+        if after != state:
+            return False  # Someone else wrote in between.
+        state = before
+        if state == expected_digest:
+            return True
+    return False
 
 
 def digest(raw):
@@ -56,12 +91,19 @@ def _revision_state(path, raw, expected):
     return None
 
 
-def _check_revision(path, raw, expected):
+def _check_revision(path, raw, expected, *, allow_own=False):
+    """allow_own: a find/replace edit may follow this writer's own later writes (the find text
+    must still match exactly once); line edits and whole-file writes never do."""
     if expected is None:
         return
     if not isinstance(expected, str):
         raise ValueError('expected_revision must be the short revision string returned by file_ops read. Reread the file.')
     state = _revision_state(path, raw, expected)
+    if state == 'changed' and allow_own and raw is not None:
+        with _revision_lock:
+            record = _revisions.get(expected)
+        if record and _only_own_writes_since(path, record[1], digest(raw)):
+            return
     if state == 'unknown':
         raise ValueError('Unknown or expired expected_revision. Reread the file and copy its revision exactly; do not guess or repair it.')
     if state == 'other_file':
@@ -263,7 +305,7 @@ def edit_text(path, args):
     edits, anchored = _edit_entries(args)
     by_lines = anchored and any('lines' in edit for edit in edits)
     if not by_lines:
-        _check_revision(path, raw, args.get('expected_revision'))
+        _check_revision(path, raw, args.get('expected_revision'), allow_own=not anchored)
     encoding = args.get('encoding', 'utf-8-sig')
     output_encoding = 'utf-8' if encoding == 'utf-8-sig' and not raw.startswith(b'\xef\xbb\xbf') else encoding
     try:
@@ -305,6 +347,7 @@ def edit_text(path, args):
     preview, truncated = _diff(before, text, path)
     if not args.get('dry_run') and updated != raw:
         _commit(path, updated, raw)
+        _record_own_write(path, raw, updated)
     report = {'path': str(path), 'replacements': replacements, 'edits_applied': len(edits),
               'changed': updated != raw, 'dry_run': bool(args.get('dry_run')),
               'before_sha256': digest(raw), 'sha256': digest(updated),
@@ -352,5 +395,6 @@ def write_text(path, args, *, append=False):
     if len(updated) > MAX_EDIT_BYTES:
         raise ValueError('atomic text writes limited to 10 MB; file unchanged')
     _commit(path, updated, original, create=original is None)
+    _record_own_write(path, original, updated)
     return {'path': str(path), 'chars_written': len(text), 'sha256': digest(updated),
             'revision': revision(path, updated)}
