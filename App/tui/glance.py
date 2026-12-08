@@ -179,6 +179,7 @@ def glance_sections(info: dict) -> list:
     session = [' · '.join(p for p in (info.get('model'), info.get('backend')) if p) or '—',
                f"effort {info.get('effort') or 'default'}", f"permission {info.get('permission') or 'ask'}",
                f"{info.get('mode') or 'chat'} mode",
+               *([f"memory {info['memory']}"] if info.get('memory') else []),
                f"{len(skills)} skill{'s' if len(skills) != 1 else ''} on" if skills else 'no skills on',
                f"engine {info.get('engine') or '—'}"]
     if info.get('folder'):

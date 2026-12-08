@@ -92,6 +92,14 @@ class CommandSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unknown or expired'):
                 self.poll(value['session_id'], yield_time_ms=0)
 
+    def test_session_from_an_ended_turn_says_to_run_the_command_again(self):
+        earlier = execution.ExecutionControl()
+        with execution.scope(earlier):
+            value = self.command("print('done')")
+        earlier.closed.set()
+        with self.assertRaisesRegex(ValueError, 'earlier turn.*Run the command again'):
+            self.poll(value['session_id'], yield_time_ms=0)
+
     def test_local_timeout_kills_process_and_is_explicit(self):
         value = self.command("import time;time.sleep(30)", timeout=1)
         self.assertFalse(value['running'])

@@ -83,3 +83,11 @@ class RetrievalGate(unittest.TestCase):
                  'titulo': 'Launch plan', 'content': 'The launch codename was Gyro.'}]
         blocks = self.prepare('launch codename again', hits=hits)['chat']
         self.assertEqual(len(blocks), 1)
+
+
+from tests.inference_isolation import isolate_module  # noqa: E402  (keeps test calls out of ~/.verna logs)
+
+isolate_module(globals())
+
+if __name__ == '__main__':
+    unittest.main()

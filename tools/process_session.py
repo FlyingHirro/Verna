@@ -475,6 +475,18 @@ def _to_background(session):
         release_command_lease(token)
 
 
+def _expired_message(session):
+    """Say why the session is gone so the model re-runs the command instead of retrying the id."""
+    if session is not None and session.control is not None and session.control.closed.is_set():
+        why = 'it belonged to an earlier turn, and command sessions stop when their turn ends'
+    elif session is not None:
+        why = 'it belongs to another turn or agent'
+    else:
+        why = 'command sessions stop when the turn that started them ends'
+    return ('Unknown or expired command session for this turn: ' + why +
+            '. Run the command again instead of polling this session_id.')
+
+
 def run(args):
     execution.check()
     action = args.get('action')
@@ -485,7 +497,7 @@ def run(args):
         _prune()
         session = _sessions.get(identity)
         if session is None or session.control is not execution.current():
-            raise ValueError('Unknown or expired command session for this turn.')
+            raise ValueError(_expired_message(session))
         session.last_access = time.monotonic()
     wait_ms = number(args, 'yield_time_ms', 1000, 0, 10000, integer=True)
     number(args, 'max_output_chars', 32000, 256, 64000, integer=True)

@@ -160,7 +160,7 @@ class AgentPowerTests(unittest.TestCase):
         with patch.object(self.core, '_preparar_toolkit'), \
              patch.object(self.core, '_consultar_com_recuperacao', side_effect=lambda *_a, **_kw: copy.deepcopy(failure)) as request:
             answer = self.core.enviar_mensagem('Read the task file')
-        self.assertTrue(answer.startswith('Tarefa incompleta:'), answer)
+        self.assertTrue(answer.startswith('Task incomplete:'), answer)
         self.assertIn('Repeated tool failures', answer)
         self.assertEqual(request.call_count, 5)
 
@@ -194,7 +194,7 @@ class AgentPowerTests(unittest.TestCase):
         # Repeats past REPEAT_LIMIT are told "not run" and the run continues; only a long streak ends it.
         self.assertEqual(count, MAX_REPETICOES_AUTONOMO)
         self.assertEqual(run.call_count, REPEAT_LIMIT)
-        self.assertIn('repetida', answer)
+        self.assertIn('repeated', answer)
         self.assertTrue(any('Not run: this exact call' in m.get('content', '')
                             for m in self.core.historico if m.get('role') == 'tool'))
 

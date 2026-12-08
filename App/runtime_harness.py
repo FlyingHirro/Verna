@@ -173,7 +173,7 @@ class RuntimeHarness:
                 return owner._resultado_incompleto(str(exc))
             if hasattr(owner, '_finalizar_interrupcao'):
                 return owner._finalizar_interrupcao(exc.status)
-            return owner._finalizar('Tarefa incompleta: prazo excedido.' if exc.status == 'timeout' else 'Tarefa cancelada.')
+            return owner._finalizar('Task incomplete: the time limit ran out.' if exc.status == 'timeout' else 'Task cancelled.')
         finally:
             try:
                 if control is not None:

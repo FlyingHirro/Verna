@@ -74,6 +74,16 @@ NUM_PREDICT_CREATE_TOOL = 32768
 # forth between transports must not keep doubling it.
 NUM_PREDICT_PROTOCOLO_MAX = 65536
 
+
+class ContextWindowFull(ValueError):
+    """The prompt alone fills the context window: retrying the same request cannot help."""
+
+
+# Chat mode: model errors are retried after these waits (seconds) before the turn ends,
+# and an empty or rejected reply is sent back to the model this many times.
+ESPERAS_FALHA_CHAT = (5, 15)
+MAX_VAZIAS_CHAT = 2
+
 # Níveis de thinking: cada um liga o parâmetro nativo 'think' do runtime.
 NIVEIS_THINKING = {
     "desligado": {"think": False},
@@ -926,8 +936,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             remaining = context - self._template_margin(context) - self._prompt_tokens(
                 wire_payload['messages'], wire_payload.get('tools'))
             if remaining < 64:
-                raise ValueError(f'A janela de {context} tokens tem espaço insuficiente para as instruções, '
-                                 'a solicitação e as ferramentas ativas. Aumente o contexto nos ajustes do modelo.')
+                raise ContextWindowFull(f'The {context}-token context window has no room left for the instructions, '
+                                        'the request and the active tools. Raise the context in the model settings.')
             wire_payload = {**wire_payload, 'options': {**wire_payload['options'],
                 'num_predict': min(wire_payload['options'].get('num_predict', NUM_PREDICT_PADRAO), remaining)}}
         self._live_context = {'maximum': context, 'next_at': 0.0, 'rate': None}
@@ -1183,8 +1193,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
     def _resposta_vazia(self):
         self._task_exhausted = True
         return self._finalizar(
-            "O modelo não entregou texto ou chamadas válidas após as tentativas de recuperação. "
-            "O processamento foi interrompido; ações já executadas estão no Histórico de ações."
+            "The model sent no text and no valid tool calls after the recovery attempts, so I "
+            "stopped. Actions already taken are in the Action History."
         )
 
     def cancelar_modo_autonomo(self):
@@ -1264,8 +1274,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._task_exhausted = True
         self._stop_status = status
         partial = getattr(self, '_interrupted_text', '') or self._stream_text
-        notice = ('[Resposta interrompida por você. Contexto preservado.]'
-                  if status == 'cancelled' else '[Resposta interrompida: prazo excedido.]')
+        notice = ('[Answer stopped by you. Context kept.]'
+                  if status == 'cancelled' else '[Answer stopped: the time limit ran out.]')
         return self._finalizar((partial.rstrip() + '\n\n' if partial.strip() else '') + notice)
 
     def _finalizar(self, resposta):
@@ -2291,6 +2301,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         feitas = set()
         progrediu, sem_progresso = True, 0
         avisou_chamada_quebrada = False
+        falhas_inferencia = vazias = 0
 
         for rodada in range(MAX_TOOL_ROUNDS_TETO):
             sem_progresso = 0 if progrediu else sem_progresso + 1
@@ -2308,15 +2319,21 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     timeout=prazo('tool_creation' if criando_tool else 'chat'))
             except INFERENCE_ERRORS as e:
                 print(f"[inference exceção] {type(e).__name__}: {e}")
+                if falhas_inferencia < len(ESPERAS_FALHA_CHAT) and not isinstance(e, ContextWindowFull):
+                    # A dropped connection or a restarting server is usually back within seconds.
+                    execution.wait(self._cancelar_autonomo, ESPERAS_FALHA_CHAT[falhas_inferencia])
+                    falhas_inferencia += 1
+                    self._json_tool_mode, self._native_safe_mode = False, True
+                    progrediu = True  # A retry is not a round without progress.
+                    continue
                 self._task_exhausted = True
                 detail = str(e) if isinstance(e, ValueError) else type(e).__name__
-                return self._finalizar(f"Erro falando com o modelo: {detail}")
+                return self._finalizar(f"Error talking to the model: {detail}")
+            falhas_inferencia = 0
 
             if self._cancelar_autonomo.is_set():
                 return self._finalizar_interrupcao('cancelled')
-            mensagem = corpo.get("message")
-            if not mensagem:
-                return self._resposta_vazia()
+            mensagem = corpo.get("message") or {}
 
             tool_calls = mensagem.get("tool_calls")
 
@@ -2352,7 +2369,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                                                'Not finished: a call in this batch failed. Review its result.'})
                     if stalled:
                         self._task_exhausted = True
-                        return self._finalizar('Tarefa incompleta: ' + stalled)
+                        return self._finalizar('Task incomplete: ' + stalled)
                     reason = self._stop_hook_reason(answer) if answer is not None else None
                     if reason:
                         self.historico.append(self._stop_hook_note(reason))
@@ -2381,7 +2398,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 stalled = self._executar_chamadas(chamadas)
                 if stalled:
                     self._task_exhausted = True
-                    return self._finalizar('Tarefa incompleta: ' + stalled)
+                    return self._finalizar('Task incomplete: ' + stalled)
                 progrediu = self._rodada_progrediu(chamadas, feitas)
                 continue
 
@@ -2405,7 +2422,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 stalled = self._executar_chamadas([(nome, args)])
                 if stalled:
                     self._task_exhausted = True
-                    return self._finalizar('Tarefa incompleta: ' + stalled)
+                    return self._finalizar('Task incomplete: ' + stalled)
                 progrediu = self._rodada_progrediu([(nome, args)], feitas)
                 continue
 
@@ -2425,7 +2442,16 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 continue
 
             if not resposta:
-                return self._resposta_vazia()
+                if vazias >= MAX_VAZIAS_CHAT:
+                    return self._resposta_vazia()
+                vazias += 1
+                erro = corpo.get('tool_protocol_error')
+                self.historico.append({'role': 'user', 'content': (
+                    f'[Runtime] Your last reply was rejected and nothing ran: {erro}. Send the call again with '
+                    'arguments that match the tool schema exactly, or answer in plain text.' if erro else
+                    '[Runtime] Your last reply was empty. Answer the request, or call the tool you need.')})
+                progrediu = True
+                continue
 
             reason = self._stop_hook_reason(resposta)
             if reason:
@@ -2604,10 +2630,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 falhas_inferencia += 1
                 print(f"[autonomous] inference failure {falhas_inferencia}/{MAX_FALHAS_INFERENCIA_AUTONOMO}: "
                       f"{type(e).__name__}: {str(e)[:300]}")
-                if falhas_inferencia >= MAX_FALHAS_INFERENCIA_AUTONOMO:
+                if falhas_inferencia >= MAX_FALHAS_INFERENCIA_AUTONOMO or isinstance(e, ContextWindowFull):
                     self._task_exhausted = True
                     return self._finalizar(
-                        f"Modo autônomo interrompido após {falhas_inferencia} falhas seguidas do modelo: "
+                        f"Autonomous mode stopped after {falhas_inferencia} model failures in a row: "
                         f"{type(e).__name__}: {str(e)[:200]}")
                 # The next request starts on the native transport (it switches on its own
                 # failures); the backoff gives a crashed or restarting server time to return.
@@ -2653,8 +2679,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if repeticoes >= MAX_REPETICOES_AUTONOMO:
                     self._task_exhausted = True
                     return self._finalizar(
-                        f"Modo autônomo interrompido: a mesma chamada foi repetida {repeticoes} vezes "
-                        "seguidas. Confira os resultados no Histórico de ações.")
+                        f"Autonomous mode stopped: the same call was repeated {repeticoes} times "
+                        "in a row. Its results are in the Action History.")
                 if repeticoes > REPEAT_LIMIT:
                     # Not run again: its result is already above. The run goes on.
                     self._append_tool_request(mensagem)
@@ -2674,7 +2700,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     stalled = self._executar_chamadas(chamadas)
                     if stalled:
                         self._task_exhausted = True
-                        return self._finalizar('Tarefa incompleta: ' + stalled)
+                        return self._finalizar('Task incomplete: ' + stalled)
                     acoes_reais += len(outras)
                 narracoes_sem_progresso = 0
                 finais = [c for c in tool_calls if c["function"]["name"] == "concluir_tarefa_autonoma"]
@@ -2701,7 +2727,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     })
                     if not outras and valido and not erro and not self._cancelar_autonomo.is_set():
                         self._task_exhausted = status == 'incomplete'
-                        resumo_final = (("Tarefa incompleta: " if status == 'incomplete' else '')
+                        resumo_final = (("Task incomplete: " if status == 'incomplete' else '')
                                         + self._completion_answer(resumo.strip(), self._visible_content(mensagem)))
                 if resumo_final:
                     return self._finalizar(resumo_final)
@@ -2718,9 +2744,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             if narracoes_sem_progresso >= MAX_NARRACOES_SEM_PROGRESSO:
                 self._task_exhausted = True
                 return self._finalizar(
-                    f"Modo autônomo interrompido: {narracoes_sem_progresso} atualizações seguidas "
-                    f"sem nenhuma tool call nem sinal de conclusão — parece que travou narrando sem "
-                    f"agir. Última atualização: {texto_narrado or '(vazia)'}"
+                    f"Autonomous mode stopped: {narracoes_sem_progresso} updates in a row with no "
+                    f"tool call and no completion; the model seems stuck narrating instead of "
+                    f"acting. Last update: {texto_narrado or '(empty)'}"
                 )
 
             if acoes_reais == 0:
@@ -2738,6 +2764,6 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
         self._task_exhausted = True
         return self._finalizar(
-            f"Modo autônomo interrompido: usei as {MAX_CICLOS_AUTONOMO} rodadas disponíveis sem a "
-            f"tarefa ser marcada como concluída."
+            f"Autonomous mode stopped: all {MAX_CICLOS_AUTONOMO} rounds were used without the "
+            f"task being marked complete."
         )

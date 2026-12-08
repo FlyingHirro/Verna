@@ -236,6 +236,17 @@ BACKEND_ALIASES = {'llamacpp': 'llamacpp', 'llama.cpp': 'llamacpp', 'llama': 'll
 NO_PRESETS = 'No Strata presets are saved yet. Create one in Strata, or pick one in the desktop Settings.'
 
 
+def shown_permission(level, mode):
+    """The level a turn in ``mode`` actually runs at. The host raises autonomous runs to yolo
+    (``permissions.autonomous_level``) unless the session is read-only, so the session line says
+    so instead of showing the session's own setting."""
+    from tools import permissions
+    level = level or 'ask'
+    if mode == 'auto' and permissions.normalize(level) != permissions.READ_ONLY:
+        return 'yolo (auto mode)'
+    return level
+
+
 MUTATING = frozenset({'new', 'clear', 'resume', 'sessions', 'model', 'effort', 'permissions', 'rename',
                       'auto', 'undo', 'backend', 'restart', 'keep'})  # Wait for the running turn (read-only commands run at once).
 
@@ -468,14 +479,25 @@ class VernaApp(App):
             'model': self.model_name or '…',
             'backend': self.backend_name,
             'effort': getattr(session, 'effort', None) or 'default',
-            'permission': getattr(session, 'permission', None) or 'ask',
+            'permission': shown_permission(getattr(session, 'permission', None), self.mode),
             'mode': self.mode,
+            'memory': self._memory_mode(),
             'skills': list(self.active_skills),
             'engine': commands.owner_label(session.connection),
             'folder': folder,
             'version': VERSION,
             'plan': list(self.plan_steps),
         }
+
+    def _memory_mode(self):
+        """Checked once: whether embeddings are set up only changes through --setup."""
+        if getattr(self, '_memory_mode_text', None) is None:
+            try:
+                from tools import memory
+                self._memory_mode_text = memory.mode()
+            except Exception:  # The session panel must never break the chat.
+                self._memory_mode_text = ''
+        return self._memory_mode_text
 
     def refresh_info(self) -> None:
         chat = self.chat

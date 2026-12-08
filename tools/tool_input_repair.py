@@ -235,14 +235,67 @@ def _repair(name, args, schemas):
             notes.append('Several files go in paths=[...] with path="." (the project); this ran that way.')
         elif 'paths' in args and not args.get('path'):
             args['path'] = '.'
+    if name == 'file_ops' and str(args.get('action', '')).lower() == 'edit':
+        args = _edit_paths(args, notes)
     if schema.get('type', 'object') == 'object':
         args = _repair_object(args, schema, 0, notes)
+    if name == 'file_ops' and isinstance(args.get('context_lines'), int) and not isinstance(args['context_lines'], bool):
+        top = ((schema.get('properties') or {}).get('context_lines') or {}).get('maximum')
+        if isinstance(top, int) and args['context_lines'] > top:
+            args['context_lines'] = top
+            notes.append(f'context_lines is at most {top}; this ran with {top}.')
     if name == 'execute_code' and 'language' not in args and isinstance(args.get('code'), str) and args['code'].strip():
         # Worth a note: the choice decides which interpreter runs the text.
         language = _infer_language(args['code'])
         args['language'] = language
         notes.append(f'language was missing; this ran as "{language}". Pass language="{language}" next time.')
     return Repair(name, args, notes, trivial=not notes)
+
+
+def _edit_paths(args, notes):
+    """Edits that name their own file: file_ops edits=[{path, find, replacement}, ...].
+
+    Models reach for this shape to change several files at once, and the schema refused it
+    every time ("Missing required arguments: path", "'path' was unexpected"). path and
+    expected_revision move out of each entry: one file becomes a plain edit of that file,
+    several become the files=[{path, edits}] batch, each file still checked on its own.
+    """
+    edits = args.get('edits')
+    if (not isinstance(edits, list) or not edits or 'files' in args
+            or not any(isinstance(entry, dict) and 'path' in entry for entry in edits)):
+        return args
+    base = args.get('path')
+    groups = {}
+    for entry in edits:
+        if not isinstance(entry, dict):
+            return args
+        target = entry.get('path', base)
+        if not isinstance(target, str) or not target.strip():
+            return args
+        group = groups.setdefault(target, {'edits': [], 'revisions': set()})
+        group['edits'].append({key: value for key, value in entry.items() if key not in {'path', 'expected_revision'}})
+        if isinstance(entry.get('expected_revision'), str):
+            group['revisions'].add(entry['expected_revision'])
+    if any(len(group['revisions']) > 1 for group in groups.values()):
+        return args  # Two revisions for one file: nothing safe to choose.
+    rest = {key: value for key, value in args.items() if key not in {'edits', 'path', 'expected_revision'}}
+    if len(groups) == 1 and not (isinstance(base, str) and base.strip()):
+        (target, group), = groups.items()
+        fixed = {**rest, 'path': target, 'edits': group['edits']}
+        revision = next(iter(group['revisions']), args.get('expected_revision'))
+        if revision:
+            fixed['expected_revision'] = revision
+        notes.append('Edits for one file go in path=<file> with edits=[{find, replacement}]; this ran that way.')
+        return fixed
+    files = []
+    for target, group in groups.items():
+        item = {'path': target, 'edits': group['edits']}
+        if group['revisions']:
+            item['expected_revision'] = next(iter(group['revisions']))
+        files.append(item)
+    notes.append('Edits that name their own file go in files=[{path, edits: [...]}] (path is the folder they '
+                 'are relative to); this ran that way.')
+    return {**rest, 'path': base if isinstance(base, str) and base.strip() else '.', 'files': files}
 
 
 def _infer_language(code):
