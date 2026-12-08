@@ -8,7 +8,8 @@ from unittest.mock import patch
 from App import runtime_harness
 from App.verna_core import VernaCore, ContextWindowFull, MAX_VAZIAS_AUTONOMO, ESPERAS_FALHA_CHAT, MAX_VAZIAS_CHAT
 from tools import action_log, execution_control as execution, model_config
-from tools.llamacpp_backend.openai_stream import StreamProtocolError
+from tools import tool_result
+from tools.llamacpp_backend.openai_stream import StreamProtocolError, ToolCallTruncated
 
 
 TOOLS = [{'type': 'function', 'function': {'name': 'read_file', 'parameters': {
@@ -113,6 +114,39 @@ class ChatModeRecovery(unittest.TestCase):
         self.assertTrue(self.core._task_exhausted)
 
 
+class RecoverySettings(unittest.TestCase):
+    def setUp(self):
+        self.core = VernaCore(None, persistir=False)
+        self.payload = {'model': 'local', 'messages': [{'role': 'user', 'content': 'work'}],
+                        'tools': TOOLS, 'options': {'num_predict': 4096}}
+        patcher = patch('builtins.print')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_tool_call_cut_at_the_output_limit_is_a_note_not_a_transport_switch(self):
+        with patch.object(self.core, '_consultar_modelo_streaming', side_effect=ToolCallTruncated(4096)) as call:
+            body = self.core._consultar_com_recuperacao(copy.deepcopy(self.payload), 10)
+        self.assertEqual(call.call_count, 1)
+        self.assertFalse(self.core._json_tool_mode)
+        self.assertIn('cut off at the output limit (4096 tokens)', body['tool_protocol_error'])
+        self.assertIn('append', body['tool_protocol_error'])
+
+    def test_safe_sampling_and_json_mode_end_after_clean_rounds(self):
+        from App.verna_core import SAFE_MODE_CLEAN_ROUNDS, JSON_MODE_CLEAN_ROUNDS
+        self.core._native_safe_mode = True
+        with patch.object(self.core, '_consultar_modelo_streaming', return_value=CALL):
+            for _ in range(SAFE_MODE_CLEAN_ROUNDS):
+                self.core._consultar_com_recuperacao(copy.deepcopy(self.payload), 10)
+        self.assertFalse(self.core._native_safe_mode)
+        self.core._json_tool_mode = True
+        with patch.object(self.core, '_consultar_modelo_streaming', return_value=CALL):
+            for _ in range(JSON_MODE_CLEAN_ROUNDS - 1):
+                self.core._consultar_com_recuperacao(copy.deepcopy(self.payload), 10)
+            self.assertTrue(self.core._json_tool_mode)
+            self.core._consultar_com_recuperacao(copy.deepcopy(self.payload), 10)
+        self.assertFalse(self.core._json_tool_mode)
+
+
 class AutonomousLoop(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -153,6 +187,28 @@ class AutonomousLoop(unittest.TestCase):
         _, request = self.run_with([empty] * MAX_VAZIAS_AUTONOMO)
         self.assertTrue(self.core._task_exhausted)
         self.assertEqual(request.call_count, MAX_VAZIAS_AUTONOMO)
+
+    def test_polling_a_long_build_is_not_a_repeat_loop(self):
+        poll = response('process_session', {'session_id': 's1', 'action': 'poll', 'yield_time_ms': 10000})
+        running = tool_result.dumps({'session_id': 's1', 'running': True, 'stdout': 'compiling'})
+        with patch.object(self.core, '_executar_uma_chamada', return_value=running) as run:
+            answer, request = self.run_with([poll] * 15 + [finish('Built')])
+        self.assertIn('Built', answer)
+        self.assertEqual(run.call_count, 15)  # Every poll ran; none was refused as a repeat.
+        self.assertFalse(any('Not run' in str(m.get('content')) for m in self.core.historico))
+
+    def test_identical_non_polling_calls_still_end_the_run(self):
+        read = response('read_file', {'path': 'a.py'})
+        with patch.object(self.core, '_executar_uma_chamada', return_value=tool_result.dumps('same')):
+            answer, _ = self.run_with([read] * 20)
+        self.assertIn('same call was repeated', answer)
+
+    def test_the_recovery_budget_refills_after_a_successful_batch(self):
+        self.core._autonomous_mode = True
+        self.core._autonomous_stall_resets = 4
+        with patch.object(self.core, '_executar_uma_chamada', return_value=tool_result.dumps('fine')):
+            self.core._executar_chamadas([('read_file', {'path': 'a.py'})])
+        self.assertEqual(self.core._autonomous_stall_resets, 0)
 
     def test_narration_streak_switches_transport_and_continues(self):
         answer, _ = self.run_with([response(text=f'Working on step {n}') for n in range(5)] + [finish('Done')])

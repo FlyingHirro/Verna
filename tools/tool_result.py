@@ -1,5 +1,6 @@
 """Versioned result contract at the execution boundary; legacy tools are adapted here."""
 import json
+import re
 
 STATUSES = {'ok', 'error', 'blocked', 'declined', 'cancelled', 'timeout', 'conflict', 'incomplete'}
 
@@ -76,6 +77,20 @@ def _last_line(text):
     return lines[-1][:300] if lines else ''
 
 
+_ERROR_LINE = re.compile(r'^\s*(?:error\b|FAILED\b|FAIL:|Traceback\b|test result: FAILED|'
+                         r".*\bpanicked at\b|(?:\w+\.)*\w+(?:Error|Exception): )")
+
+
+def _error_line(*streams):
+    """The last line that names the failure. Cargo ends stderr with "Finished `dev` profile"
+    while the error is above or on stdout, so the plain last line misled the model."""
+    for stream in streams:
+        lines = [line.strip() for line in str(stream or '').splitlines() if _ERROR_LINE.match(line)]
+        if lines:
+            return lines[-1][:300]
+    return ''
+
+
 def failure_message(value, status):
     """A short reason for a failed result; the full payload already travels in ``data``.
 
@@ -93,7 +108,8 @@ def failure_message(value, status):
         parts.append('cancelled')
     if value.get('exit_code') not in (None, 0):
         parts.append(f"exit code {value['exit_code']}")
-    detail = _last_line(value.get('stderr')) or _last_line(value.get('stdout'))
+    detail = (_error_line(value.get('stdout'), value.get('stderr'))
+              or _last_line(value.get('stderr')) or _last_line(value.get('stdout')))
     if detail:
         parts.append(detail)
     return ': '.join(parts) if parts else f'{status}; see data'
@@ -110,6 +126,33 @@ def payload(value):
 def text(value):
     data = payload(value)
     return data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str)
+
+
+# Fields the model never acts on. Edit results carried three 64-hex hashes (23% of all edit
+# result text); finished command reports ~380 characters of default flags each. The action
+# log keeps the full result; only the conversation copy is slimmed.
+_DEFAULT_FIELDS = {'dry_run': False, 'diff_truncated': False, 'tty': False, 'output_format': 'text',
+                   'expected_exit_codes': [0], 'exit_code_expected': True, 'timed_out': False,
+                   'cancelled': False, 'terminated': False, 'output_lost': False, 'stopped_by_request': False}
+_HASH_FIELDS = ('before_sha256', 'sha256')
+
+
+def for_model(value):
+    """The conversation copy of a tool result, without hashes and default-valued flags."""
+    envelope = normalize(value)
+    data = envelope.get('data')
+    if not isinstance(data, dict) or not isinstance(value, str):
+        return value
+    slim = {key: item for key, item in data.items()
+            if key not in _HASH_FIELDS and not (key in _DEFAULT_FIELDS and item == _DEFAULT_FIELDS[key])}
+    if not data.get('running') and 'terminal_size' in slim and not data.get('tty'):
+        slim.pop('terminal_size')
+    if slim == data and not envelope.get('effects'):
+        return value
+    out = dict(envelope, data=slim)
+    if envelope.get('effects'):
+        out['effects'] = [{k: v for k, v in effect.items() if k != 'sha256'} for effect in envelope['effects']]
+    return json.dumps(out, ensure_ascii=False, default=str, allow_nan=False)
 
 
 def compact(value, max_chars):

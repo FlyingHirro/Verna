@@ -806,8 +806,10 @@ class LocalHost:
                 if status is None:
                     outcome = getattr(getattr(self.engine, '_cores', {}).get(cid), '_turn_outcome', None)
                     status = outcome.get('status') if isinstance(outcome, dict) and outcome.get('status') else 'completed'
-            except Exception:
-                status, reason, ledger, result = 'error', '', None, 'The request failed. Check the Verna app for details.'
+            except Exception as exc:
+                print(f'[local host] request failed: {type(exc).__name__}: {exc}')
+                # The detail stays in the engine log: exception text can carry private data.
+                status, reason, ledger, result = 'error', '', None, 'The request failed; the engine log has the details.'
             with self.condition:
                 client.running = None
                 self.deliver(client, 'finished', {'request_id': request_id, 'conversation_id': cid,
@@ -964,6 +966,16 @@ _ENGINE_REFUSALS = (
     ('Aguarde a geração terminar', 'Wait for the current answer to finish.'),
     ('Aguarde a resposta terminar', 'Wait for the answer to finish before changing skills.'),
     ('não está ativa', 'That skill is not active.'),
+    # Strata lifecycle (tools/strata_backend/lifecycle.py), which the desktop shows in Portuguese.
+    ('Strata não está rodando', 'Strata is not running. Start a model in the Strata app, or pick a preset: '
+                                'verna --setup --strata-preset NAME.'),
+    ('Strata já está rodando', 'Strata is already running another model. Stop it in Strata, or pick its preset: '
+                               'verna --setup --strata-preset NAME.'),
+    ('recusou a chave de API', 'Strata refused the API key. Check it with verna --setup --strata-key -, or restart '
+                               'the model in Strata.'),
+    ('não ficou pronto a tempo', 'Strata did not become ready in time.'),
+    ('foi parado antes de ficar pronto', 'Strata was stopped before it was ready.'),
+    ('não conseguiu iniciar o preset', 'Strata could not start the preset.'),
 )
 
 
@@ -1026,12 +1038,13 @@ def _working_folder(conversation_id, home):
 
 
 def _english_error(text, fallback):
-    """Known engine refusals in English; anything else (Portuguese engine text) becomes a generic message."""
-    text = str(text or '')
+    """Known engine refusals in English; anything else keeps the engine's own reason (it may be
+    Portuguese) instead of pointing a terminal user at an app they are not using."""
+    text = str(text or '').strip()
     for marker, message in _ENGINE_REFUSALS:
         if marker in text:
             return message
-    return fallback + ' Check the Verna app for details.'
+    return f'{fallback} {text[:300]}' if text else f'{fallback} The engine log has details.'
 
 
 def _peer_closed(sock):

@@ -109,6 +109,15 @@ def _check_revision(path, raw, expected, *, allow_own=False):
     if state == 'other_file':
         raise ValueError('expected_revision belongs to a different file. Reread this target file.')
     if state == 'changed':
+        if allow_own and raw is not None:
+            # A formatter or command the agent ran (cargo fmt, black) changed the file: 8 real
+            # edits in one night failed here, each costing a reread. The find text must still
+            # match the current content exactly once, so a retry with the fresh revision is safe.
+            fresh = revision(path, raw)
+            message = ('File changed since expected_revision was read (a formatter, command or another program '
+                       f'wrote it). File unchanged. If your find text still matches, retry with '
+                       f'expected_revision={fresh}; otherwise reread the file.')
+            raise EditConflict(message, {'error': message, 'path': str(path), 'revision': fresh})
         raise ValueError('File changed since expected_revision was read; reread it before editing. File unchanged.')
 
 
@@ -378,7 +387,9 @@ def write_text(path, args, *, append=False):
             raise ValueError('Choose either text or lf_lines')
         text = lf_text(args['lf_lines'], MAX_EDIT_BYTES)
     if not isinstance(text, str):
-        raise ValueError('text must be a string')
+        raise ValueError('text must be a string' + ('; write received none, so nothing was written. Send the '
+                         'whole content, or write the first part and then append the rest.'
+                         if text is None else ''))
     execution_control.check()
     if path.exists() and path.stat().st_size > MAX_EDIT_BYTES:
         raise ValueError('atomic text writes limited to existing files of 10 MB')

@@ -47,7 +47,17 @@ def conversations_for(folder):
     if project:
         links, _ = workspace_store.project_members(None)
         wanted |= {cid for cid, pid in links.items() if pid == project['id']}
-    return [c for c in conversation_store.listar_conversas() if c['id'] in wanted]
+    conversations = [c for c in conversation_store.listar_conversas() if c['id'] in wanted]
+    try:  # The newest task of each listed conversation: an interrupted one is shown on the home screen.
+        latest = {}
+        for task in workspace_store.listing('task', conversation_id=[c['id'] for c in conversations]):
+            latest.setdefault(task.get('conversation_id'), task.get('status'))
+        for conversation in conversations:
+            if latest.get(conversation['id']) == 'interrupted':
+                conversation['task_status'] = 'interrupted'
+    except (OSError, ValueError, KeyError):
+        pass
+    return conversations
 
 
 _SYSTEM_FOLDERS = ('SystemRoot', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData')

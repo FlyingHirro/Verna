@@ -155,6 +155,24 @@ def crash_log_path() -> Path:
     return settings_path().parent / 'cli-logs' / f'verna-{os.getpid()}.log'
 
 
+LOG_KEEP_DAYS = 14
+
+
+def prune_logs(now=None) -> None:
+    """One log per process was never cleaned up: drop CLI logs older than LOG_KEEP_DAYS."""
+    folder = crash_log_path().parent
+    limit = (now or time.time()) - LOG_KEEP_DAYS * 86400
+    try:
+        for path in folder.glob('verna-*.log'):
+            try:
+                if path.stat().st_mtime < limit:
+                    path.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def log_crash(error: BaseException) -> None:
     """Append ``error``'s traceback to the crash log, flushed to disk. Never raises: a logging
     failure must not hide the crash it was recording."""
@@ -383,6 +401,7 @@ class VernaApp(App):
         terminal, where the next shell prompt or a restart scrolls it away. Keep a plain copy
         in the CLI log (``DATA_DIR/cli-logs/verna-<pid>.log``) first."""
         log_crash(error)
+        self.crashed = True
         super()._handle_exception(error)
 
     def on_print(self, event: events.Print) -> None:
@@ -964,6 +983,7 @@ class VernaApp(App):
         self._note_queued()
         deep, self.deep_next = self.deep_next, False
         self.runner.start(body, attachments=attachments, mode=mode or self.mode, deep=deep)
+        self._set_title("working")
         return True
 
     async def _drain_queue(self) -> None:
@@ -1095,6 +1115,11 @@ class VernaApp(App):
             self._expired.discard(card.request_id)  # Closed by the host before it got here.
             reply(card.default)
             return
+        from App.tui.chat import LONG_TURN_SECONDS
+        running = self.chat.turn_seconds() if self.chat is not None else None
+        self._set_title('needs you')
+        self._attention('Verna needs you', 'An approval or a choice is waiting (it expires in 5 minutes).',
+                        desktop=running is not None and running >= LONG_TURN_SECONDS)
         while isinstance(self.screen, ModalScreen):
             self.screen.dismiss(None)  # A picker waiting on its result gets None, never hangs.
         if self._request is not None and not self._request[0].done:
@@ -1227,6 +1252,54 @@ class VernaApp(App):
                 self.chat.transcript.status(approvals.EXPIRED_TEXT, 'warning')
         self.notify(approvals.EXPIRED_TEXT, severity='warning', timeout=4)
 
+    # --- attention: bell, desktop notification, terminal title ---------------------
+
+    def _set_title(self, state: str) -> None:
+        """The terminal window/tab title, so a glance at the taskbar says what Verna is doing."""
+        if not load_settings().get('attention', True):
+            return
+        driver = getattr(self, '_driver', None)
+        try:
+            if driver is not None:
+                driver.write(f'\x1b]0;Verna · {state}\x07')
+        except Exception:  # A terminal without titles must never break the chat.
+            pass
+
+    def _attention(self, title: str, body: str, *, desktop: bool) -> None:
+        """Nothing used to signal that a long run ended or an approval was waiting (approvals
+        expire after 5 minutes unseen). Bell always; a desktop notification for long runs.
+        Off with "attention": false in cli-tui.json."""
+        if not load_settings().get('attention', True):
+            return
+        try:
+            self.bell()
+        except Exception:
+            pass
+        if desktop:
+            def send():
+                try:
+                    from tools import desktop_os
+                    desktop_os.notify({'title': title, 'texto': body, 'hint': ''})
+                except Exception:
+                    pass
+            threading.Thread(target=send, name='verna-tui-notify', daemon=True).start()
+
+    def _turn_attention(self, result) -> None:
+        from App.tui.chat import LONG_TURN_SECONDS
+        from App.tui.cost import duration
+        chat = self.chat
+        started = getattr(chat, '_turn_started', None) if chat is not None else None
+        seconds = time.monotonic() - started if started is not None else 0
+        self._set_title({'completed': 'done', 'incomplete': 'stopped early', 'error': 'failed'}.get(
+            result.status, 'interrupted'))
+        if seconds < LONG_TURN_SECONDS:
+            return
+        what = {'completed': 'finished', 'incomplete': 'stopped before finishing', 'error': 'failed'}.get(
+            result.status, 'was interrupted')
+        changed = f' · {self.changes_count} files changed' if getattr(self, 'changes_count', 0) else ''
+        self._attention(f'Verna {what}', f'{self.conversation_title or "Task"} · {duration(seconds)}{changed}',
+                        desktop=True)
+
     async def on_turn_finished(self, message: TurnFinished) -> None:
         self.turns_finished += 1
         self._finder_cache.pop('files', None)  # The turn may have made or removed files.
@@ -1243,6 +1316,7 @@ class VernaApp(App):
         self.apply_idle_events()
         self.refresh_state()
         self.refresh_changes()
+        self._turn_attention(result)
         if getattr(self.session, 'lost', False) and self.connect is not None:
             self.start_reconnect()
             return
@@ -1305,6 +1379,8 @@ class VernaApp(App):
         self.refresh_state()
         self.refresh_changes()
         self.notify(f'Reconnected (engine: {commands.owner_label(new.connection)}).', timeout=4)
+        if self.chat is not None and self.chat.is_mounted:  # A lasting record for the morning, not just a toast.
+            self.chat.transcript.status(time.strftime('%H:%M') + ' Lost the engine and reconnected.')
         if self._quitting:
             return
         await self._drain_queue()
@@ -1649,9 +1725,40 @@ class VernaApp(App):
         """Textual's Ctrl+Q: the same as Ctrl+D (cancel, deny, close)."""
         self.action_quit_app()
 
+    def _quit_warning(self):
+        """What quitting now would stop, or None. A long turn in this terminal, or (when this
+        terminal runs the engine) the turns of other terminals, which quitting also ends."""
+        from App.tui.chat import LONG_TURN_SECONDS
+        from App.tui.cost import duration
+        chat = self.chat
+        running = chat.turn_seconds() if chat is not None else None
+        if running is not None and running >= LONG_TURN_SECONDS:
+            return f'the task running here ({duration(running)})'
+        connection = getattr(self.session, 'connection', None)
+        if getattr(connection, 'owned', None):
+            try:
+                others = int(connection.client.health().get('clients') or 0) - 1
+            except Exception:
+                others = 0
+            if others > 0:
+                return (f"the engine this terminal runs, used by {others} other terminal"
+                        f"{'s' if others != 1 else ''}")
+        return None
+
     def action_quit_app(self, return_code: int = 0) -> None:
         """Leave. A waiting approval is answered 'no' (menus: cancelled) and a running turn is
-        cancelled; ``run_tui`` / ``verna_cli`` then close the Sessions and connections."""
+        cancelled; ``run_tui`` / ``verna_cli`` then close the Sessions and connections. Quitting
+        over a long task or an engine other terminals use needs a second press."""
+        from App.tui.chat import CONFIRM_PRESS_SECONDS
+        if return_code == 0 and not self._quitting:
+            now = clock()
+            armed = getattr(self, '_quit_armed', 0.0)
+            if not armed or now - armed > CONFIRM_PRESS_SECONDS:
+                warning = self._quit_warning()
+                if warning:
+                    self._quit_armed = now
+                    self.notify(f'Quitting stops {warning}. Press again to quit.', timeout=CONFIRM_PRESS_SECONDS)
+                    return
         self._quitting = True  # Pickers waiting in command workers return None.
         self._answer_waiting()
         if self._request is not None:

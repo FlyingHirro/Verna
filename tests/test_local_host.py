@@ -580,7 +580,7 @@ class LocalHostTests(unittest.TestCase):
         response = self.http('POST', '/v1/conversation', {'client_id': client['client_id'], 'action': 'rename',
                                                           'title': 'New title'})
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()['error'], 'Could not rename the conversation. Check the Verna app for details.')
+        self.assertEqual(response.json()['error'], 'Could not rename the conversation. Título inválido para a conversa.')
 
     def test_engine_refusals_reach_clients_in_english(self):
         client = self.session()
@@ -590,10 +590,10 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual(response.json()['error'], 'Wait for the current answer to finish.')
         self.engine.descarregar_modelo.return_value = {'ok': False, 'error': 'Falha estranha no llama.cpp'}
         error = self.http('POST', '/v1/model', {'unload': True}).json()['error']
-        self.assertEqual(error, 'Could not change the model. Check the Verna app for details.')
+        self.assertEqual(error, 'Could not change the model. Falha estranha no llama.cpp')
         cases = [('Aguarde a resposta terminar para desativar a skill.', 'Wait for the answer to finish before changing skills.'),
                  ('A skill review não está ativa.', 'That skill is not active.'),
-                 ('Erro desconhecido', 'Could not change the skill. Check the Verna app for details.')]
+                 ('Erro desconhecido', 'Could not change the skill. Erro desconhecido')]
         for engine_error, expected in cases:
             self.engine.alternar_skill.return_value = {'ok': False, 'active': [], 'error': engine_error}
             response = self.http('POST', '/v1/skill', {'client_id': client['client_id'], 'name': 'review', 'active': False})

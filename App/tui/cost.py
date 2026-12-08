@@ -54,8 +54,10 @@ def cached_share(item: dict):
 
 
 def duration(value) -> str:
-    """24.4 -> '24s', 125 -> '2m 05s'."""
+    """24.4 -> '24s', 125 -> '2m 05s', 11520 -> '3h 12m'."""
     value = max(0, int(round(value)))
+    if value >= 3600:
+        return f'{value // 3600}h {value % 3600 // 60:02d}m'
     return f'{value}s' if value < 60 else f'{value // 60}m {value % 60:02d}s'
 
 

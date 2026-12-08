@@ -27,6 +27,10 @@ READY_ERROR = "ready must be 'port:<1-65535>' or 'log:<regex>'"
 _lock = threading.RLock()
 _sessions = {}
 
+# A 10 s cap made a 5-minute build cost 4-5 model rounds of polling; waiting longer costs
+# nothing, because the wait ends when the command does and cancel still interrupts it.
+POLL_MAX_MS = 120000
+
 SCHEMA = schema('process_session',
     'Read, send stdin to, or terminate a command session returned by run_command/execute_code. '
     'Sessions belong to the current turn and stop when it ends or their timeout passes; '
@@ -38,7 +42,8 @@ SCHEMA = schema('process_session',
         'close_stdin': prop('boolean', description='Close stdin after writing, signalling EOF.'),
         'rows': prop('integer', minimum=2, maximum=300),
         'cols': prop('integer', minimum=10, maximum=500),
-        'yield_time_ms': prop('integer', minimum=0, maximum=10000),
+        'yield_time_ms': prop('integer', minimum=0, maximum=POLL_MAX_MS,
+                              description='How long to wait; returns as soon as the command ends.'),
         'max_output_chars': prop('integer', minimum=256, maximum=64000, default=32000),
         'stdout_offset': prop('integer', minimum=0, description='Replay output from this absolute character offset.'),
         'stderr_offset': prop('integer', minimum=0),
@@ -499,7 +504,7 @@ def run(args):
         if session is None or session.control is not execution.current():
             raise ValueError(_expired_message(session))
         session.last_access = time.monotonic()
-    wait_ms = number(args, 'yield_time_ms', 1000, 0, 10000, integer=True)
+    wait_ms = number(args, 'yield_time_ms', 1000, 0, POLL_MAX_MS, integer=True)
     number(args, 'max_output_chars', 32000, 256, 64000, integer=True)
     if action == 'write':
         text = args.get('stdin', '')
@@ -560,10 +565,33 @@ def run(args):
         session.stop.set()
         session.wait(3)
     session.wait(wait_ms / 1000)
-    report = session.report(args)
+    report = pipe_warning((session.origin.get('args') or {}).get('command'), session.report(args))
     # Requested termination is a completed action even though the killed child
     # has a nonzero OS exit code. Preserve that exit code as evidence.
     return encode_report(report)
+
+
+_FAILURE_MARKERS = re.compile(r'^(?:error(?:\[|:)|FAILED\b|FAIL:|Traceback \(most recent call last\)|'
+                              r"thread '.*' panicked|.*\bpanicked at\b|E\s+\w+Error\b|\w+Error: )",
+                              re.MULTILINE)
+
+
+def pipe_warning(command, report):
+    """Shell text ``a | tail`` exits with tail's code, so a failing ``a`` reads as success:
+    35 real commands (cargo clippy/test piped into tail/head) reported ok over errors. Flag
+    it rather than turning on pipefail, which would fail every ``grep | head`` that matches
+    nothing and leave it as an unresolved failed command."""
+    if (not isinstance(command, str) or report.get('running') or report.get('exit_code') != 0
+            or not re.search(r'(?<!\|)\|(?!\|)', command)):
+        return report
+    text = f"{report.get('stdout') or ''}\n{report.get('stderr') or ''}"
+    match = _FAILURE_MARKERS.search(text)
+    if match is None:
+        return report
+    line = text[match.start():].split('\n', 1)[0].strip()[:160]
+    return dict(report, warning=(
+        f'Exit code 0 is the last command of the pipe; the output shows a failure ("{line}"). '
+        'Check the first command: prefix "set -o pipefail;" or echo ${PIPESTATUS[0]}.'))
 
 
 def encode_report(report):

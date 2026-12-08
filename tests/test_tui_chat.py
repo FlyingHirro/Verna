@@ -541,7 +541,7 @@ class ChatScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press('escape')  # Second press gives up.
             await self.wait_for(pilot, lambda: app.turns_finished == 1)
             self.assertEqual(session.cancels, 2)
-            self.assertIn('Interrupted.', [n.plain for n in self.transcript(app).query(StatusNote)])
+            self.assertIn('Stopped.', [n.plain for n in self.transcript(app).query(StatusNote)])
             await pilot.press('escape')  # Idle: nothing to cancel.
             await pilot.pause()
             self.assertEqual(session.cancels, 2)

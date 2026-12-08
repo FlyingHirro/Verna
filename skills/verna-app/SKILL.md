@@ -17,13 +17,15 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m playwright install chromium
 .\.venv\Scripts\python.exe App\verna_ui_bridge.py
-# Validation:
-.\.venv\Scripts\python.exe -m unittest discover -s tests
+# Validation (the full suite: always the parallel runner, ~1 minute instead of ~6 serially):
+.\.venv\Scripts\python.exe bin\parallel_tests.py
+.\.venv\Scripts\python.exe bin\parallel_tests.py test_engine test_tui_chat   # only some modules
 .\.venv\Scripts\python.exe -m compileall -q App tools tests
 .\.venv\Scripts\python.exe -m pip check
 ```
 
 Do not recreate existing environments unnecessarily. Frontend tests need Chromium.
+On Linux the same commands use `.venv/bin/python` and `/` paths. Never write your own parallel test runner.
 Native code, schemas and UI require restart. This UTF-8 guide is loaded from the
 absolute application path by App/harness.py, independent of project/cwd; missing,
 empty, unreadable or oversized guides fail explicitly (maximum 40000 characters).
