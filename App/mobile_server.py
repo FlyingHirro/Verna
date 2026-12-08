@@ -375,6 +375,9 @@ class MobileServer:
         def run():
             try:
                 overrides = {'thinking': thinking} if rich else {}
+                if autonomous:  # Hiro's own phone: same as starting the run on the desktop.
+                    from tools import permissions
+                    overrides['permission_level'] = permissions.autonomous_level(None)
                 result = self.api._run_desktop_task(cid, text if text.strip() else 'Dá uma olhada nesse anexo.',
                     attachments, deep, autonomous, ui_request_id=key, **overrides)
                 status = 'finished'

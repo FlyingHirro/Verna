@@ -370,6 +370,16 @@ def effective(level):
     return level if level in LEVELS else get_level()
 
 
+def autonomous_level(level):
+    """The level for an autonomous run Hiro starts himself: yolo, so nothing waits on an approval.
+
+    Read-only is an explicit choice and stays. Only Hiro's own entry points (CLI/TUI, desktop,
+    phone) use this; routines, event triggers, Discord and the night shift keep their caps,
+    because text from other people can steer them.
+    """
+    return READ_ONLY if effective(level) == READ_ONLY else YOLO
+
+
 def denial_message(name):
     return (f'Blocked: the permission level is "{LABELS[READ_ONLY]}" (read-only), so {name} cannot write, '
             'execute or change anything. Do not retry or work around it; tell the user what would be needed.')

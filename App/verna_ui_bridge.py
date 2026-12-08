@@ -592,7 +592,9 @@ class Api(VernaEngine):
                 conversation_id = conversation_store.criar_conversa()
                 self.conversation_id_ativa = conversation_id
 
-        return self._run_desktop_task(conversation_id, texto, anexos, pesquisa_profunda, True, ui_request_id=request_id)
+        from tools import permissions
+        return self._run_desktop_task(conversation_id, texto, anexos, pesquisa_profunda, True, ui_request_id=request_id,
+                                      permission_level=permissions.autonomous_level(None))
 
     def _stream_pump(self):
         pump = self.__dict__.get('_ui_pump')

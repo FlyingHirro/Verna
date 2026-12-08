@@ -70,6 +70,9 @@ NUM_PREDICT_PADRAO = 2048
 NUM_PREDICT_PROFUNDO = 2500
 NUM_PREDICT_TOOL_RETRY = 2700
 NUM_PREDICT_CREATE_TOOL = 32768
+# A protocol retry doubles the output room once, up to this; switching back and
+# forth between transports must not keep doubling it.
+NUM_PREDICT_PROTOCOLO_MAX = 65536
 
 # Níveis de thinking: cada um liga o parâmetro nativo 'think' do runtime.
 NIVEIS_THINKING = {
@@ -125,14 +128,29 @@ MAX_BUSCAS_CONSECUTIVAS = 5
 MAX_TENTATIVAS_POR_URL = 3
 
 # --- Modo autônomo ---------------------------------------------------------
+# Autonomous mode runs unattended (overnight). Every guard below first tries to
+# recover (a note to the model, a transport switch, a backoff) and ends the run
+# only when the same failure persists far past any plausible transient.
 # Ciclos (não rodadas de usuário): cada volta do loop autônomo é uma chamada
 # ao runtime de inferência, igual MAX_TOOL_ROUNDS, só que sem parar pra esperar o Hiro.
-MAX_CICLOS_AUTONOMO = 60
+MAX_CICLOS_AUTONOMO = 10000
 
-# Se o modelo narrar (texto puro, sem tool call) essa quantidade de vezes
-# SEGUIDAS sem nunca chamar uma tool nem concluir_tarefa_autonoma, trata como
-# travada e encerra o modo autônomo em vez de queimar os 60 ciclos narrando.
-MAX_NARRACOES_SEM_PROGRESSO = 4
+# Narration (plain text, no tool call) in a row: every RECUPERAR_A_CADA the tool
+# transport is switched; only this many in a row end the run.
+MAX_NARRACOES_SEM_PROGRESSO = 12
+# Empty replies (no text, no valid call) in a row before the run ends.
+MAX_VAZIAS_AUTONOMO = 12
+# Identical consecutive call signatures: from REPEAT_LIMIT on the call is not run
+# again and the model is told so; this many in a row end the run.
+MAX_REPETICOES_AUTONOMO = 12
+# A streak of guard hits this long switches the tool transport before the next try.
+RECUPERAR_A_CADA = 3
+# Inference errors in a row (server down, stream broken): retried with backoff.
+MAX_FALHAS_INFERENCIA_AUTONOMO = 40
+ESPERA_FALHA_INFERENCIA_MAX = 120
+# Times a streak of MAX_FAILED_TOOL_BATCHES failed batches is answered with a
+# recovery note instead of ending the run.
+MAX_TRAVAMENTOS_AUTONOMO = 6
 
 # Autonomous rules travel with the autonomous request (turn data), so ordinary chat
 # turns never pay for them in the system prompt.
@@ -329,6 +347,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._verification = None
         self._json_tool_mode = False
         self._native_safe_mode = False
+        self._autonomous_mode = False
+        self._autonomous_stall_resets = 0
         self._base_system_prompt = build_system_prompt(PERSONALIDADE, TOOLS_DIRECTORY)
         self.historico = [{"role": "system", "content": self._base_system_prompt}]
 
@@ -1096,18 +1116,21 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 return {'message': {'role': 'assistant', 'content': ''}, 'done_reason': 'cancelled'}
             try:
                 body = self._consultar_modelo_streaming(payload, timeout=timeout)
-            except StreamProtocolError:
-                if not payload.get('tools') or self._json_tool_mode:
+            except StreamProtocolError as exc:
+                # Logged every time: a swallowed message left a failed night unexplained.
+                print(f"[inference protocol] attempt={attempt + 1} "
+                      f"protocol={'json' if self._json_tool_mode else 'native'} {exc}")
+                if not payload.get('tools') or attempt == 2:
                     raise
-                # The strict parser releases no incomplete call. Retry only the
-                # unresolved generation with more output room and a new protocol.
+                # The strict parser releases no incomplete call. Retry only the unresolved
+                # generation on the other transport: native -> JSON envelopes, or back to
+                # native when the server's own structured output failed.
                 self._native_safe_mode = True
-                self._json_tool_mode = True
-                budget = max(4096, budget * 2)
+                self._json_tool_mode = not self._json_tool_mode
+                if self._json_tool_mode:
+                    budget = max(budget, min(budget * 2, NUM_PREDICT_PROTOCOLO_MAX), 4096)
                 payload['options'].update(temperature=0, draft_num_predict=0,
                                            num_predict=budget)
-                if attempt == 2:
-                    raise
                 continue
             message = body.get("message") or {}
             if message.get("tool_calls") or self._visible_content(message):
@@ -1182,7 +1205,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             if last.get('tools'):
                 payload['tools'] = last['tools']
             if last.get('think') is not None:
-                payload['think'] = last['think']
+                # Thinking off: at the turn's own level (xhigh) the model spent the whole
+                # 3000-token budget thinking and returned no summary. The prompt prefix, and
+                # so the server's cache, does not depend on this setting.
+                payload['think'] = False
             text, complete = '', False
             with execution.helper_scope('context-summary'), self._runtime_harness.stream(
                     inference_client, payload, 120, self._cancelar_autonomo, 'context-compaction', 'summary') as stream:
@@ -1621,6 +1647,19 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     'Read their actual errors, check the active working_directory, and change '
                     'the arguments or approach. Never replay a declined operation. '
                     'If the required action is unavailable, explain the concrete blocker.'})
+        if (self._failed_tool_batches >= MAX_FAILED_TOOL_BATCHES and self._autonomous_mode
+                and self._autonomous_stall_resets < MAX_TRAVAMENTOS_AUTONOMO):
+            # Unattended: a failing streak is a reason to change approach, not to end the run.
+            self._autonomous_stall_resets += 1
+            self._failed_tool_batches = 0
+            details = '; '.join(str(item['error']['message'])[:200] for item in outcomes if item['error'])
+            self.historico.append({'role': 'user', '_completion_feedback': True,
+                'content': f'[Runtime recovery {self._autonomous_stall_resets}/{MAX_TRAVAMENTOS_AUTONOMO}] '
+                    f'{MAX_FAILED_TOOL_BATCHES} tool batches in a row failed ({details}). Stop repeating '
+                    'this approach. Re-read the relevant files, check the working directory, and try a '
+                    'different method. If it truly cannot be done, call concluir_tarefa_autonoma with '
+                    'status=incomplete and the concrete blocker.'})
+            return None
         if self._failed_tool_batches >= MAX_FAILED_TOOL_BATCHES:
             if (repeated and all(id(args) in repeated for _, args in chamadas)
                     and not any(self._last_call_error.get(self._call_fingerprint(n, a)) for n, a in chamadas)):
@@ -2027,7 +2066,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             from tools.interaction import validate
             if self._interact is None:
                 return "Error: interactive menus require the Verna UI; ask the question in normal chat."
-            return json.dumps(self._interact(validate(args)), ensure_ascii=False)
+            answer = self._ask_unattended(self._interact, validate(args))
+            if answer is None:
+                return json.dumps({'cancelled': True, 'timed_out': True, 'note': (
+                    'Nobody answered: this is an unattended autonomous run. Choose the option that best '
+                    'fits the task, note the assumption, and continue.')}, ensure_ascii=False)
+            return json.dumps(answer, ensure_ascii=False)
         if nome == "conversation_history" and args.get("action") == "search" and self.persistir:
             args = {**args, "conversation_id": self.conversation_id}
 
@@ -2079,7 +2123,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return tool_result.dumps(permissions.denial_message(nome), 'blocked')
         if decision == permissions.CONFIRM:
             approval_args = copy.deepcopy(args)
-            answer = self._confirm(nome, approval_args)
+            answer = self._ask_unattended(self._confirm, nome, approval_args)
+            if answer is None:
+                return tool_result.dumps(
+                    'Nobody answered the approval (unattended autonomous run). It was not run. Use an '
+                    'approach that needs no approval, or leave this step for the user in the final resumo.',
+                    'declined')
             if not answer:
                 return tool_result.dumps('The user did not confirm this action. It was not run.', 'declined')
             if answer == 'conversation' and approval_args == args:
@@ -2342,7 +2391,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         request = {'commands': commands, 'write_folders': folders, 'sites': sites,
                    'reason': str(args.get('reason') or '')[:300]}
         if (permissions.effective(self._permission_level) != permissions.YOLO
-                and not self._confirm('request_access', copy.deepcopy(request))):
+                and not self._ask_unattended(self._confirm, 'request_access', copy.deepcopy(request))):
             return tool_result.dumps('The user did not approve this access. Each call will ask on its own.',
                                      'declined')
         self._envelope['commands'].update(commands)
@@ -2397,6 +2446,27 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
     # -- modo autônomo -----------------------------------------------------
 
+    def _ask_unattended(self, ask, *args):
+        """Ask the user; in autonomous mode an unanswered question returns None instead of ending the run.
+
+        The hosts raise OperationStopped('timeout') when an approval or menu expires. In an
+        unattended run that is a declined step, not a reason to stop. A real cancel, or the
+        turn's own deadline (re-checked here), still stops it.
+        """
+        try:
+            return ask(*args)
+        except execution.OperationStopped as exc:
+            if not self._autonomous_mode or exc.status != 'timeout' or self._cancelar_autonomo.is_set():
+                raise
+            execution.check()
+            return None
+
+    def _alternar_protocolo_autonomo(self, motivo):
+        """Switch the tool transport (native <-> JSON envelopes) after a streak of bad rounds."""
+        self._native_safe_mode = True
+        self._json_tool_mode = not self._json_tool_mode
+        print(f"[autonomous] {motivo}; tool transport now {'json' if self._json_tool_mode else 'native'}")
+
     @execution.task_turn
     def enviar_mensagem_autonoma(self, texto, anexos=None, on_progresso_autonomo=None,
                                  pesquisa_profunda=False, resume_id=None):
@@ -2450,6 +2520,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         ultima_chamada = None
         repeticoes = 0
         narracoes_sem_progresso = 0
+        vazias = 0
+        falhas_inferencia = 0
+        self._autonomous_stall_resets = 0
 
         for _ in range(MAX_CICLOS_AUTONOMO):
             execution.check()
@@ -2463,15 +2536,25 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     timeout=prazo('tool_creation' if criando_tool else 'autonomous'))
 
             except INFERENCE_ERRORS as e:
-                self._task_exhausted = True
-                return self._finalizar(f"Modo autônomo interrompido: {type(e).__name__}: {str(e)[:200]}")
-
-            mensagem = corpo.get("message")
-            if not mensagem:
-                return self._resposta_vazia()
+                falhas_inferencia += 1
+                print(f"[autonomous] inference failure {falhas_inferencia}/{MAX_FALHAS_INFERENCIA_AUTONOMO}: "
+                      f"{type(e).__name__}: {str(e)[:300]}")
+                if falhas_inferencia >= MAX_FALHAS_INFERENCIA_AUTONOMO:
+                    self._task_exhausted = True
+                    return self._finalizar(
+                        f"Modo autônomo interrompido após {falhas_inferencia} falhas seguidas do modelo: "
+                        f"{type(e).__name__}: {str(e)[:200]}")
+                # The next request starts on the native transport (it switches on its own
+                # failures); the backoff gives a crashed or restarting server time to return.
+                self._json_tool_mode, self._native_safe_mode = False, True
+                execution.wait(self._cancelar_autonomo,
+                               min(ESPERA_FALHA_INFERENCIA_MAX, 5 * 2 ** min(falhas_inferencia - 1, 5)))
+                continue
+            falhas_inferencia = 0
 
             if self._cancelar_autonomo.is_set():
                 return self._finalizar_interrupcao('cancelled')
+            mensagem = corpo.get("message") or {}
             tool_calls = mensagem.get("tool_calls")
             texto_narrado = self._visible_content(mensagem)
             if not tool_calls:
@@ -2482,14 +2565,42 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     tool_calls = [{"function": {"name": nome, "arguments": args}}]
                     mensagem = {"role": "assistant", "content": "", "tool_calls": tool_calls}
 
+            if not tool_calls and not texto_narrado:
+                vazias += 1
+                if vazias >= MAX_VAZIAS_AUTONOMO:
+                    return self._resposta_vazia()
+                if vazias % RECUPERAR_A_CADA == 0:
+                    self._alternar_protocolo_autonomo(f'{vazias} empty replies in a row')
+                erro = corpo.get('tool_protocol_error')
+                self.historico.append({'role': 'user', 'content': (
+                    f'[Runtime] Your last reply was rejected and nothing ran: {erro}. Send the call '
+                    'again with arguments that match the tool schema exactly.' if erro else
+                    '[Runtime] Your last reply was empty and nothing ran. Continue the task: call the '
+                    'next tool now.')})
+                continue
+            vazias = 0
+
             if tool_calls:
                 nomes = [c["function"]["name"] for c in tool_calls]
                 signature = json.dumps([c['function'] for c in tool_calls], sort_keys=True, ensure_ascii=False)
                 repeticoes = repeticoes + 1 if signature == ultima_chamada else 1
                 ultima_chamada = signature
-                if repeticoes > 3:
+                if repeticoes >= MAX_REPETICOES_AUTONOMO:
                     self._task_exhausted = True
-                    return self._finalizar("Modo autônomo interrompido: a mesma chamada foi repetida 3 vezes. Confira os resultados no Histórico de ações.")
+                    return self._finalizar(
+                        f"Modo autônomo interrompido: a mesma chamada foi repetida {repeticoes} vezes "
+                        "seguidas. Confira os resultados no Histórico de ações.")
+                if repeticoes > REPEAT_LIMIT:
+                    # Not run again: its result is already above. The run goes on.
+                    self._append_tool_request(mensagem)
+                    for call in tool_calls:
+                        self.historico.append({
+                            'role': 'tool', 'tool_name': call['function']['name'], 'tool_call_id': call.get('id'),
+                            'content': (f'Not run: this exact call was already made {repeticoes - 1} times in a '
+                                        'row and its result is above. Do something different to make progress.')})
+                    if repeticoes % RECUPERAR_A_CADA == 0:
+                        self._alternar_protocolo_autonomo(f'{repeticoes} identical calls in a row')
+                    continue
 
                 self._append_tool_request(mensagem)
                 outras = [c for c in tool_calls if c["function"]["name"] != "concluir_tarefa_autonoma"]
@@ -2531,13 +2642,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 continue
 
             narracoes_sem_progresso += 1
+            self.historico.append({"role": "assistant", "content": texto_narrado})
+            progresso(texto_narrado)
 
-            if texto_narrado:
-                self.historico.append({"role": "assistant", "content": texto_narrado})
-                progresso(texto_narrado)
-            else:
-                return self._resposta_vazia()
-
+            if narracoes_sem_progresso % RECUPERAR_A_CADA == 0:
+                # Text instead of calls can be the transport failing, not the model refusing.
+                self._alternar_protocolo_autonomo(f'{narracoes_sem_progresso} narrations without a call')
             if narracoes_sem_progresso >= MAX_NARRACOES_SEM_PROGRESSO:
                 self._task_exhausted = True
                 return self._finalizar(
