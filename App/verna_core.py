@@ -115,6 +115,9 @@ MAX_FAILED_TOOL_BATCHES = 5
 # The REPEAT_LIMIT-th consecutive identical call in a turn is not run again.
 REPEAT_LIMIT = 3
 # Calls whose answer changes with time or screen state may repeat freely.
+# Reading or checking twice is harmless: a timeout here has no unknown effects to protect.
+_IDEMPOTENT_TOOLS = frozenset({'run_tests', 'verify_artifact', 'static_check', 'fetch_page', 'web_search',
+                               'search_files', 'grep', 'action_history', 'conversation_history'})
 _REPEATABLE_TOOLS = frozenset({'process_session', 'time_flow', 'browser', 'desktop', 'take_screenshot',
                                'system_stats', 'gpu_stats', 'interactive_menu', 'static_check'})
 # Memories below this similarity never reach the prompt: every turn used to carry the
@@ -153,6 +156,11 @@ MAX_VAZIAS_AUTONOMO = 12
 # Identical consecutive call signatures: from REPEAT_LIMIT on the call is not run
 # again and the model is told so; this many in a row end the run.
 MAX_REPETICOES_AUTONOMO = 12
+# Polling a long build or a page repeats the same call by design; only a runaway loop ends the run.
+MAX_REPETICOES_REPETIVEIS = 200
+# Clean model rounds in a row before recovery settings return to the defaults.
+SAFE_MODE_CLEAN_ROUNDS = 10
+JSON_MODE_CLEAN_ROUNDS = 30
 # A streak of guard hits this long switches the tool transport before the next try.
 RECUPERAR_A_CADA = 3
 # Inference errors in a row (server down, stream broken): retried with backoff.
@@ -383,7 +391,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             m for m in mensagens_iniciais
             if m.get("role") in ("user", "assistant") and m.get("content")
         ]
-        restored = self._restore_working_history() if mensagens_validas else None
+        restored = self._restore_working_history(mensagens_validas) if mensagens_validas else None
         if restored is not None:
             self.historico.extend(restored)
             self.historico_truncado = False
@@ -776,8 +784,17 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 encontrados = conversation_store.buscar_mensagens(
                     texto, excluir_conversa=self.conversation_id, limite=3, projeto_da_conversa=self.conversation_id)
                 termos_query = conversation_store._termos(texto)
+                from tools import memory
+                # Without embeddings nothing checks the topic, so two short shared words are not enough.
+                semantica = memory.embeddings_available()
+
+                def basta(termos):
+                    if len(termos) < 2:
+                        return False
+                    return (semantica or len(termos) >= 3 or len(termos) >= 0.6 * len(termos_query)
+                            or all(len(t) >= 6 for t in termos))
                 lexical = [m for m in encontrados
-                           if len(m["termos_correspondentes"]) >= 2
+                           if basta(m["termos_correspondentes"])
                            or (len(termos_query) <= 2 and
                                any(len(t) >= 6 for t in m["termos_correspondentes"]))]
                 relevantes = self._semantic_relevance(texto, lexical)
@@ -1131,7 +1148,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         return text.strip() if trim else text
 
     def _consultar_com_recuperacao(self, payload, timeout):
-        from tools.llamacpp_backend.openai_stream import StreamProtocolError
+        from tools.llamacpp_backend.openai_stream import StreamProtocolError, ToolCallTruncated
         payload = {**payload, "options": dict(payload.get("options", {}))}
         if self._native_safe_mode:
             # Recovery may change sampling and transport, never the thinking choice.
@@ -1151,6 +1168,15 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 # Logged every time: a swallowed message left a failed night unexplained.
                 print(f"[inference protocol] attempt={attempt + 1} "
                       f"protocol={'json' if self._json_tool_mode else 'native'} {exc}")
+                if isinstance(exc, ToolCallTruncated):
+                    # Switching to JSON re-read the whole prompt and failed the same way (one
+                    # step cost ~17 minutes). Tell the model to send a smaller call instead.
+                    limit = f'{exc.tokens} tokens' if exc.tokens else f'{budget} tokens'
+                    return {'message': {'role': 'assistant', 'content': ''}, 'done_reason': 'length',
+                            'tool_protocol_error': (
+                                f'your tool call was cut off at the output limit ({limit}) before its arguments '
+                                'were complete, so nothing ran. Send less per call: write a large file in parts '
+                                '(write, then append), or split edits across calls')}
                 if not payload.get('tools') or attempt == 2:
                     raise
                 # The strict parser releases no incomplete call. Retry only the unresolved
@@ -1165,7 +1191,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 continue
             message = body.get("message") or {}
             if message.get("tool_calls") or self._visible_content(message):
+                if attempt == 0:
+                    self._recover_defaults_after_clean_rounds()
+                else:
+                    self._clean_rounds = 0
                 return body
+            self._clean_rounds = 0
             print(f"[inference empty] attempt={attempt + 1} done_reason={body.get('done_reason')} "
                   f"eval_count={body.get('eval_count')} thinking_chars={body.get('thinking_chars')}")
             if self._cancelar_autonomo.is_set() or body.get('done_reason') == 'cancelled':
@@ -1189,6 +1220,21 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 budget = max(budget, 4096)
                 payload["options"]["num_predict"] = budget
         return body
+
+    def _recover_defaults_after_clean_rounds(self):
+        """One transient error used to leave safe sampling (temperature 0, no speculative
+        drafting) and JSON envelopes on for the rest of a multi-day run: slower, and temperature
+        0 makes repetition loops likelier. After enough clean rounds, go back to the defaults."""
+        self._clean_rounds = getattr(self, '_clean_rounds', 0) + 1
+        if self._native_safe_mode and not self._json_tool_mode and self._clean_rounds >= SAFE_MODE_CLEAN_ROUNDS:
+            self._native_safe_mode = False
+            self._clean_rounds = 0
+            print(f'[tool protocol] {SAFE_MODE_CLEAN_ROUNDS} clean rounds; normal sampling and drafting again.')
+        elif self._json_tool_mode and self._clean_rounds >= JSON_MODE_CLEAN_ROUNDS:
+            # Native calls are the faster path; switching changes the tool header once.
+            self._json_tool_mode = False
+            self._clean_rounds = 0
+            print(f'[tool protocol] {JSON_MODE_CLEAN_ROUNDS} clean rounds; native tool calls again.')
 
     def _resposta_vazia(self):
         self._task_exhausted = True
@@ -1235,12 +1281,20 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 'options': {'num_ctx': context, 'num_predict': 3000, 'draft_num_predict': 0}}
             if last.get('tools'):
                 payload['tools'] = last['tools']
-            if last.get('think') is not None:
-                # Thinking off: at the turn's own level (xhigh) the model spent the whole
-                # 3000-token budget thinking and returned no summary. The prompt prefix, and
-                # so the server's cache, does not depend on this setting.
-                payload['think'] = False
-            text, complete = '', False
+            think = last.get('think')
+            if think is not None:
+                if think in (False, True, 'medium'):
+                    # At the default effort the template adds no reasoning line, so thinking
+                    # off keeps the prompt prefix (and the server's cache) unchanged.
+                    payload['think'] = False
+                else:
+                    # At low/high/xhigh the template opens the system prompt with a "Reasoning
+                    # effort is set to ..." line that thinking off removes, so turning it off
+                    # re-read the whole conversation (~75 s at 90K tokens). Keep the level and
+                    # cap the thinking instead: unbounded, it used all 3000 tokens.
+                    payload['think'] = think
+                    payload['options']['thinking_budget'] = 800
+            text, thought, complete = '', '', False
             with execution.helper_scope('context-summary'), self._runtime_harness.stream(
                     inference_client, payload, 120, self._cancelar_autonomo, 'context-compaction', 'summary') as stream:
                 for item in stream:
@@ -1248,14 +1302,20 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     if (chunk.get('message') or {}).get('tool_calls'):
                         raise ValueError('Summary requested tools')
                     text += (chunk.get('message') or {}).get('content') or ''
+                    thought += (chunk.get('message') or {}).get('thinking') or ''
                     if len(text) > 6000:
                         raise ValueError('Summary exceeded output budget')
                     if chunk.get('done'):
                         complete = chunk.get('done_reason') == 'stop'
             from tools.thought_stream import visible_text
             handoff = visible_text(text).strip()
+            if 'GOAL' not in handoff and 'GOAL' in thought:
+                # The model sometimes writes the whole summary inside its thinking.
+                handoff = thought[thought.index('GOAL'):].strip()
             if not complete or 'GOAL' not in handoff:
-                raise ValueError('Incomplete context summary')
+                raise ValueError(f'Incomplete context summary (complete={complete}, '
+                                 f'{len(text)} chars of text, {len(thought)} of thinking)')
+            self._summary_attempts = 0  # Only consecutive failures use up the attempts.
             changed = []
             if self._verification is not None:
                 changed = sorted(self._verification.changed())[:40]
@@ -1266,7 +1326,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         except execution.OperationStopped:
             execution.check()  # Preserve parent cancellation/deadline.
             return fallback
-        except Exception:
+        except Exception as exc:
+            print(f'[context summary] fell back to the extractive summary: {type(exc).__name__}: {str(exc)[:300]}')
             return fallback
 
     def _finalizar_interrupcao(self, status):
@@ -1332,17 +1393,31 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         except Exception as exc:  # Resuming is a convenience; it must never fail a turn.
             print(f'[working history] Cannot save: {type(exc).__name__}: {exc}')
 
-    def _restore_working_history(self):
-        """The saved working messages when they still match the transcript, else None."""
+    def _restore_working_history(self, transcript=()):
+        """The saved working messages when they still match the transcript, else None. (Each turn
+        saves right after storing its user message, so a crash mid-turn still matches.)"""
         if not self.persistir or self.conversation_id is None:
             return None
         try:
             saved = conversation_store.load_working_history(self.conversation_id)
-            if saved is None or saved[1] != conversation_store.contar_mensagens(self.conversation_id):
+            if saved is None:
                 return None
-        except Exception:
+            if saved[1] != conversation_store.contar_mensagens(self.conversation_id):
+                return None
+        except Exception as exc:
+            print(f'[working history] Cannot restore: {type(exc).__name__}: {exc}')
             return None
         return [m for m in saved[0] if isinstance(m, dict) and m.get('role') in {'user', 'assistant', 'tool'}]
+
+    # Mid-turn saves: an overnight turn used to save only when it ended, so a crash lost
+    # every tool result of every earlier turn.
+    WORKING_HISTORY_EVERY = 180  # seconds
+
+    def _save_working_history_periodically(self):
+        now = time.monotonic()
+        if now - getattr(self, '_working_history_saved_at', 0.0) >= self.WORKING_HISTORY_EVERY:
+            self._working_history_saved_at = now
+            self._save_working_history()
 
     def _processar_anexos(self, anexos):
         """Runs the right tool on each attached file path automatically —
@@ -1474,10 +1549,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if receipt.get('passed'):
                     for target in list(self._failed_mutations):
                         tool, path = json.loads(target)
-                        if (tool in {'run_command', 'execute_code'}
-                                and not self._failed_mutations[target].get('uncertain')):
-                            # Tests passing on the current code supersede an earlier failed command;
-                            # a timeout or cancel has unknown effects and still needs its own rerun.
+                        if tool in {'run_command', 'execute_code'}:
+                            # Tests passing on the current code supersede an earlier failed command,
+                            # a timed-out one included: whatever it did, the code now passes.
                             self._failed_mutations.pop(target, None)
                             self._restart_pending_mutations.discard(target)
                             continue
@@ -1535,7 +1609,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         else:
             previous = self._failed_attempts.get(fingerprint, {})
             self._failed_attempts[fingerprint] = {'status':outcome['status'], 'count':previous.get('count',0)+1,
-                'uncertain': outcome['status'] in {'timeout','cancelled'} or bool(outcome.get('effects')),
+                'uncertain': nome not in _IDEMPOTENT_TOOLS and (outcome['status'] in {'timeout','cancelled'}
+                                                                or bool(outcome.get('effects'))),
                 'epoch': self._workspace_epoch}
         if isinstance(args,dict) and required(nome,args) & {'write','execute'}:
             target = self._mutation_key(nome, args)
@@ -1667,18 +1742,22 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if id(batch[position - index][1]) not in repeated:
                     self._remember_call_outcome(nome, batch[position - index][1], outcomes[-1])
                 from tools import services  # New errors/exits of this turn's background commands.
-                result = services.attach(result)
+                result = services.attach(tool_result.for_model(result))
                 message = {'role': 'tool', 'tool_name': nome, 'content': result}
                 if identities[position]:
                     message['tool_call_id'] = identities[position]
                 self.historico.append(message)
             index = end
         self._ultimos_resultados = outcomes
+        self._save_working_history_periodically()
         self._hint_batched_reads(chamadas, outcomes)
         self._hint_batched_edits(chamadas, outcomes)
         if outcomes:
             self._failed_tool_batches = (self._failed_tool_batches + 1
                                          if all(not item['ok'] for item in outcomes) else 0)
+            if self._failed_tool_batches == 0:
+                # Streaks hours apart are separate problems: only consecutive streaks use up the budget.
+                self._autonomous_stall_resets = 0
         if self._failed_tool_batches == 2:
             self.historico.append({'role': 'user', '_completion_feedback': True,
                 'content': '[Runtime recovery check] Consecutive tool batches failed. '
@@ -1909,9 +1988,52 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             error = f"exit code {data['exit_code']}"
         status = outcome['status']
         return {'tool': nome, 'status': status,
-                'uncertain': status in {'timeout', 'cancelled'} or bool(outcome.get('effects')),
+                'uncertain': nome not in _IDEMPOTENT_TOOLS and (status in {'timeout', 'cancelled'}
+                                                               or bool(outcome.get('effects'))),
                 'target': str(action_log.redact(str(label or '')))[:160],
                 'error': str(error or '')[:200], 'at': time.strftime('%Y-%m-%d %H:%M')}
+
+    # Bookkeeping the model never acts on: the action log (3-4K), failed attempts keyed by
+    # 64-hex hashes (2.5K) and verification details made one update result 13.5K characters.
+    _CHECKPOINT_HIDDEN = ('actions', 'failed_attempts', 'verification', 'loaded_tools', 'version', 'updated_at')
+
+    @classmethod
+    def _checkpoint_view(cls, state):
+        """The checkpoint as the model needs it: goal, plan, decisions, what is left."""
+        if not isinstance(state, dict):
+            return state
+        view = {key: value for key, value in state.items() if key not in cls._CHECKPOINT_HIDDEN}
+        if state.get('failed_mutations'):
+            view['failed_mutations'] = [f"{entry.get('tool')} {entry.get('target')}: {entry.get('status')}"
+                                        for entry in state['failed_mutations'].values() if isinstance(entry, dict)]
+        if state.get('actions'):
+            view['recent_actions'] = len(state['actions'])
+        return view
+
+    def _append_tool_result(self, message):
+        """Add a tool result to the current round, ahead of runtime notes the round's other calls
+        added: assistant(tool_calls) -> tool -> user note -> tool split the round, so pruning
+        could orphan the last result from its call and strict chat templates reject the shape."""
+        position = len(self.historico)
+        while position > 0 and self.historico[position - 1].get('role') == 'user':
+            position -= 1
+        if position > 0 and self.historico[position - 1].get('role') in {'tool', 'assistant'}:
+            self.historico.insert(position, message)
+        else:
+            self.historico.append(message)
+
+    def _blocked_repeat_reason(self, nome, args, previous):
+        """Why this exact call is not run again, with the way forward for that reason."""
+        if previous.get('status') == 'declined':
+            return ('Not run: this exact call was declined. Do not replay it; choose another approach '
+                    'or explain the blocker.')
+        if previous.get('uncertain'):
+            return (f'Not run: this exact call ended with {previous.get("status", "a timeout")}, so its effects '
+                    'are unknown. Check the current state first (read the files, git status, run_tests), then '
+                    'send it with changed arguments if it is still needed (for example a longer timeout).')
+        error = self._last_call_error.get(self._call_fingerprint(nome, args)) or ''
+        return ('Not run: this exact call already failed twice' + (f' ({error[:200]})' if error else '') +
+                '. Change the arguments or the approach.')
 
     def _executar_uma_chamada(self, nome, args):
         # Enforce remote policy before argument preparation or resource inspection.
@@ -1926,8 +2048,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             previous = {}
         # Discovery and file operations stay retryable; each call checks current
         # arguments, file state and approval independently of earlier failures.
-        if nome not in {'load_tools','file_ops'} and (previous.get('status') == 'declined' or previous.get('uncertain') or (previous.get('count',0) >= 2 and nome not in {'run_tests','verify_artifact'})):
-            return tool_result.dumps('Repeated failed/declined call blocked. Inspect the result and change the arguments or approach; do not blindly replay this operation.', 'blocked')
+        if nome not in {'load_tools','file_ops'} and (previous.get('status') == 'declined' or previous.get('uncertain') or (previous.get('count',0) >= 2 and nome not in _IDEMPOTENT_TOOLS)):
+            return tool_result.dumps(self._blocked_repeat_reason(nome, args, previous), 'blocked')
         if not isinstance(args, dict):
             return tool_result.dumps('Tool arguments must be an object.', 'error')
         # A file mutation that ended in an uncertain state (timeout/cancel/error)
@@ -1937,8 +2059,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # receipt (verify_artifact/run_tests) or a confirmed same-target
         # success clears it.
         if isinstance(args, dict) and self._mutation_key(nome, args) in self._restart_pending_mutations:
-            return tool_result.dumps('Uncertain mutation pending verification after restart. Verify the artifact '
-                                     'state with verify_artifact (or run_tests) instead of replaying this call blindly.',
+            return tool_result.dumps('Not run: this call failed before the task was resumed and may have '
+                                     'changed something. Check first: verify_artifact for a file, or a passing '
+                                     'run_tests for a command, clears it; then run it again only if still needed.',
                                      'blocked')
         args = operation_guard.prepare(nome, self._project_arguments(nome, args))
         if nome == 'file_ops' and args.get('action') == 'write' and not args.get('overwrite'):
@@ -1995,7 +2118,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 return args, tool_result.dumps(
                     'The file changed since that write was refused, so the kept content was dropped. Read it and '
                     'write again.', 'conflict')
-            return args, None
+            return args, tool_result.dumps(
+                'write received no text (or lf_lines), and there is no refused write to apply; nothing was '
+                'written. Send the whole content in text, or write the first part and then append the rest.',
+                'error')
         if args.get('overwrite') or not has_content or not os.path.isfile(path):
             return args, None
         if (self._failed_mutations.get(self._mutation_key('file_ops', args)) or {}).get('uncertain'):
@@ -2100,13 +2226,18 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                         'accepted_task_ids': sorted(acceptable),
                         'next_step': 'Copy the exact current ID from read. For current-task updates, task_id is optional and may be omitted.'}, 'conflict')
             if args['action'] == 'read':
-                return json.dumps({'current': self._task_state,
-                                   'saved': self._checkpoint_store.load(requested_id, resumable=requested_id is None)}, ensure_ascii=False)
+                saved = self._checkpoint_store.load(requested_id, resumable=requested_id is None)
+                current = self._task_state
+                same = bool(saved and current and saved.get('task_id') == current.get('task_id'))
+                return json.dumps({'current': self._checkpoint_view(current),
+                                   'saved': 'same task as current' if same else self._checkpoint_view(saved)},
+                                  ensure_ascii=False)
             if args['action'] == 'resume':
                 if self._task_started_explicitly and self._task_state['task_id'] != args['task_id']:
                     return tool_result.dumps('Finish or discard new task work before adopting a different checkpoint.', 'blocked')
                 self._begin_task_turn(self._current_turn_text, resume_id=args['task_id'])
-                return json.dumps({'resumed': True, 'state': self._task_state}, ensure_ascii=False)
+                return json.dumps({'resumed': True, 'state': self._checkpoint_view(self._task_state)},
+                                  ensure_ascii=False)
             if args['action'] == 'discard':
                 discarded = self._checkpoint_store.load(requested_id)
                 if discarded:
@@ -2119,7 +2250,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             self._checkpoint_dirty = True
             self._task_started_explicitly = True
             self._sync_task_context()
-            return json.dumps({'recorded': True, 'state': self._task_state}, ensure_ascii=False)
+            return json.dumps({'recorded': True, 'task_id': self._task_state.get('task_id'),
+                               'revision': self._task_state.get('revision')}, ensure_ascii=False)
         if nome == "task_progress":
             from tools import workspace_store
             if not self._desktop_task_id:
@@ -2293,6 +2425,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self.historico.append(self._mensagem_tarefa)
         if self.persistir:
             conversation_store.adicionar_mensagem(self.conversation_id, "user", texto, anexos)
+            # Saved with the new message at once: a crash mid-turn then still finds history that
+            # matches the transcript, instead of falling back to plain text for every turn.
+            self._save_working_history()
+            self._working_history_saved_at = time.monotonic()
 
         if anexos:
             self._processar_anexos(anexos)
@@ -2363,10 +2499,12 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     accepted = stalled is None and all(item.get('ok') for item in outcomes)
                     answer = self._chat_completion_call(speculative[-1:]) if accepted else None
                     for final in speculative:
-                        self.historico.append({'role': 'tool', 'tool_name': 'concluir_tarefa_autonoma',
-                                               'tool_call_id': final.get('id'),
-                                               'content': 'Completion accepted.' if answer else
-                                               'Not finished: a call in this batch failed. Review its result.'})
+                        self._append_tool_result({'role': 'tool', 'tool_name': 'concluir_tarefa_autonoma',
+                                                  'tool_call_id': final.get('id'),
+                                                  'content': 'Completion accepted.' if answer else
+                                                  'Not finished: a call in this batch failed. Review its result.'
+                                                  if not accepted else
+                                                  'Not finished: the completion needs a nonempty resumo.'})
                     if stalled:
                         self._task_exhausted = True
                         return self._finalizar('Task incomplete: ' + stalled)
@@ -2517,13 +2655,20 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         return False, NUM_PREDICT_PROFUNDO if deep_research else NUM_PREDICT_PADRAO
 
     def _rodada_progrediu(self, chamadas, feitas):
-        """True when the last batch succeeded at a call not already made this turn."""
+        """True when the last batch learned something new: a call not already made this turn
+        succeeded, or a call failed with an error not seen before (a test failure after an edit,
+        a stale revision, a refused argument are things to fix, not a stall). Blocked repeats
+        teach nothing; a turn still ends at MAX_TOOL_ROUNDS_TETO and on repeated failed batches."""
         novo = False
         for (nome, args), resultado in zip(chamadas, getattr(self, '_ultimos_resultados', [])):
+            chave = self._call_fingerprint(nome, args)
             if resultado.get('ok'):
-                chave = self._call_fingerprint(nome, args)
                 novo = novo or chave not in feitas
                 feitas.add(chave)
+            elif resultado.get('status') != 'blocked':
+                erro = (chave, str((resultado.get('error') or {}).get('message', ''))[:300])
+                novo = novo or erro not in feitas
+                feitas.add(erro)
         return novo
 
     def _mensagem_limite_rodadas(self, rodadas, parado):
@@ -2603,6 +2748,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self.historico.append(self._mensagem_tarefa)
         if self.persistir:
             conversation_store.adicionar_mensagem(self.conversation_id, "user", texto, anexos)
+            # Saved with the new message at once: a crash mid-turn then still finds history that
+            # matches the transcript, instead of falling back to plain text for every turn.
+            self._save_working_history()
+            self._working_history_saved_at = time.monotonic()
 
         if anexos:
             self._processar_anexos(anexos)
@@ -2676,12 +2825,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 signature = json.dumps([c['function'] for c in tool_calls], sort_keys=True, ensure_ascii=False)
                 repeticoes = repeticoes + 1 if signature == ultima_chamada else 1
                 ultima_chamada = signature
-                if repeticoes >= MAX_REPETICOES_AUTONOMO:
+                # Polls and screenshots answer differently over time (chat mode exempts them too).
+                repetivel = all(nome in _REPEATABLE_TOOLS for nome in nomes)
+                if repeticoes >= (MAX_REPETICOES_REPETIVEIS if repetivel else MAX_REPETICOES_AUTONOMO):
                     self._task_exhausted = True
                     return self._finalizar(
                         f"Autonomous mode stopped: the same call was repeated {repeticoes} times "
                         "in a row. Its results are in the Action History.")
-                if repeticoes > REPEAT_LIMIT:
+                if repeticoes > REPEAT_LIMIT and not repetivel:
                     # Not run again: its result is already above. The run goes on.
                     self._append_tool_request(mensagem)
                     for call in tool_calls:
@@ -2718,7 +2869,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                         hook_reason = self._stop_hook_reason(resumo)
                         if hook_reason:
                             erro = "Hiro's Stop hook did not accept this as finished: " + hook_reason
-                    self.historico.append({
+                    self._append_tool_result({
                         "role": "tool", "tool_name": "concluir_tarefa_autonoma",
                         'tool_call_id': final.get('id'),
                         "content": ("Review the tool results above, then call completion separately."
@@ -2736,7 +2887,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
             narracoes_sem_progresso += 1
             self.historico.append({"role": "assistant", "content": texto_narrado})
-            progresso(texto_narrado)
+            try:
+                progresso(texto_narrado)
+            except Exception as exc:  # A UI or store error must not end an unattended run.
+                print(f'[autonomous] progress callback failed: {type(exc).__name__}: {exc}')
 
             if narracoes_sem_progresso % RECUPERAR_A_CADA == 0:
                 # Text instead of calls can be the transport failing, not the model refusing.
@@ -2760,7 +2914,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     "Continue the task by calling tools. When truly finished, call "
                     "concluir_tarefa_autonoma with a summary — just stopping is not enough."
                 )
-            self.historico.append({"role": "user", "content": msg_continuar})
+            self.historico.append({"role": "user", "content": msg_continuar, "_runtime_note": True})
 
         self._task_exhausted = True
         return self._finalizar(

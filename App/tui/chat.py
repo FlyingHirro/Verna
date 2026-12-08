@@ -30,6 +30,9 @@ from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, PromptInput, Transcript,
 
 PLACEHOLDER = 'Ask a follow-up…'
 SERVICES_TICK_SECONDS = 3  # How often the side panel's "running for" times refresh.
+# Past this, stopping a turn needs a second press: one Esc too many ended multi-hour runs.
+LONG_TURN_SECONDS = 120
+CONFIRM_PRESS_SECONDS = 3.0
 
 
 class ChatScreen(Screen):
@@ -127,6 +130,8 @@ class ChatScreen(Screen):
     def _tick_services(self) -> None:
         if self.services.running:
             self._refresh_side()
+        if self.busy and self.activity_text():
+            self.show_hints()  # Keeps the elapsed time and last-output age current.
 
     def _refresh_side(self) -> None:
         refresh_side = getattr(self.app, 'refresh_info', None)
@@ -160,7 +165,19 @@ class ChatScreen(Screen):
             prompt = next(iter(self.query('#prompt')), None)
             typing = prompt is not None and prompt.text.strip() and not self.app.active_card().has_focus
             keys = [('tab', 'to answer')] if typing else self.app.active_card().hint_keys()
-        self.hints.show(getattr(self.app, 'mode', 'chat'), state, keys)
+        self.hints.show(getattr(self.app, 'mode', 'chat'), state, keys, self.activity_text())
+
+    def activity_text(self) -> str:
+        """'working 7h12m · last output 40s ago': in the morning, tells a long run from a stuck one."""
+        running = self.turn_seconds() if hasattr(self, 'app') else None
+        if running is None or running < 60:
+            return ''
+        from App.tui.cost import duration
+        text = f'working {duration(running)}'
+        last = getattr(self, '_last_event_at', None)
+        if last is not None and time.monotonic() - last >= 30:
+            text += f' · last output {duration(time.monotonic() - last)} ago'
+        return text
 
     def on_text_area_changed(self, event) -> None:
         if self.busy:
@@ -179,7 +196,7 @@ class ChatScreen(Screen):
         if card is not None and not card.done:
             card.answer('keep')  # A new message instead of y: the plan card stands down.
         self._turn_steps = []
-        self._turn_started = time.monotonic()
+        self._turn_started = self._last_event_at = time.monotonic()
         self._started.clear()
         self._answered = False
         self._queued_shown = False
@@ -190,6 +207,7 @@ class ChatScreen(Screen):
     def turn_finished(self, result) -> None:
         transcript = self.transcript
         status = result.status
+        stopped_by_user = self.interrupting  # Esc was pressed; set_busy below clears it.
         if not self._answered and result.text and status in ('completed', 'incomplete'):
             transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
         transcript.end_turn()
@@ -201,8 +219,14 @@ class ChatScreen(Screen):
         if self.services.running:  # A turn's commands stop with it.
             self.services.clear()
             self._refresh_side()
-        if status in ('cancelled', 'interrupted'):
-            transcript.status('Interrupted.', 'warning')
+        if status == 'cancelled' or (status == 'interrupted' and stopped_by_user):
+            transcript.status('Stopped.', 'warning')
+        elif status == 'interrupted':
+            # Not the user: the engine went away (crash, restart, or the terminal that runs it quit).
+            transcript.status('The engine stopped mid-task. Send "continue" to resume from the saved '
+                              'progress.', 'warning')
+        if status in ('cancelled', 'interrupted') and getattr(self.app, 'changes_count', 0):
+            transcript.status(f'{self.app.changes_count} files changed so far · /changes to review · /undo')
         elif status == 'incomplete':
             transcript.status(INCOMPLETE_TEXT.get(getattr(result, 'reason', ''), INCOMPLETE_TEXT['']), 'warning')
         elif status == 'error':
@@ -216,6 +240,13 @@ class ChatScreen(Screen):
         if status == 'completed' and getattr(self.app, 'mode', None) == 'plan':
             self.app.show_plan_card(getattr(self, '_turn_steps', []))
 
+    def turn_seconds(self):
+        """How long the running turn has been going, or None when idle."""
+        started = getattr(self, '_turn_started', None)
+        if started is None or not self.app.runner.busy:
+            return None
+        return time.monotonic() - started
+
     def add_receipt(self) -> None:
         """The turn's receipt line: time, model rounds, tokens, cache (App.tui.cost)."""
         from App.tui.cost import receipt_text
@@ -227,6 +258,7 @@ class ChatScreen(Screen):
         self.transcript.receipt(receipt_text(rounds, seconds))
 
     def turn_event(self, event: dict) -> None:
+        self._last_event_at = time.monotonic()
         kind = event.get('kind')
         data = event.get('data') if isinstance(event.get('data'), dict) else {}
         transcript = self.transcript
@@ -333,6 +365,15 @@ class ChatScreen(Screen):
         runner = self.app.runner
         if not runner.busy:
             return
+        running = self.turn_seconds()
+        if running is not None and running >= LONG_TURN_SECONDS and not self.interrupting:
+            now = time.monotonic()
+            if now - getattr(self, '_stop_armed', 0.0) > CONFIRM_PRESS_SECONDS:
+                self._stop_armed = now
+                from App.tui.cost import duration
+                self.app.notify(f'Press Esc again to stop the task (running {duration(running)}).',
+                                timeout=CONFIRM_PRESS_SECONDS)
+                return
         self.interrupting = True
         self.show_hints()
         start = getattr(self.app, 'in_thread', None)

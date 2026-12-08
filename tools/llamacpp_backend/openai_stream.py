@@ -4,6 +4,15 @@ import httpx
 
 class StreamProtocolError(ValueError):pass
 
+
+class ToolCallTruncated(StreamProtocolError):
+    """The output limit cut a tool call before its arguments were complete. Not a transport
+    fault: the other transport hits the same limit, so the model must send a smaller call."""
+    def __init__(self,tokens=None):
+        self.tokens=tokens
+        super().__init__('Tool call cut off at the output limit'+(f' ({tokens} tokens)' if tokens else '')
+                         +'; no calls released')
+
 def raise_http_error(response):
     """Include the local server's actual diagnostic instead of only HTTP 400."""
     if response.is_error:
@@ -144,7 +153,9 @@ def verna_chunks(events,model):
             for index,slot in sorted(calls.items()):
                 if not slot['id'] or not slot['name']:raise StreamProtocolError('Incomplete tool identity')
                 try:args=json.loads(''.join(slot['arguments']))
-                except ValueError as exc:raise StreamProtocolError('Incomplete/malformed tool JSON; no calls released') from exc
+                except ValueError as exc:
+                    if reason=='length':raise ToolCallTruncated(usage.get('completion_tokens')) from exc
+                    raise StreamProtocolError('Incomplete/malformed tool JSON; no calls released') from exc
                 if not isinstance(args,dict):raise StreamProtocolError('Tool arguments are not an object')
                 parsed.append({'id':slot['id'],'type':'function','function':{'name':slot['name'],'arguments':args}})
             if parsed and reason!='tool_calls':raise StreamProtocolError('Calls ended without tool_calls finish; no calls released')

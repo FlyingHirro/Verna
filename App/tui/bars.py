@@ -160,13 +160,17 @@ class HintLine(Widget):
         self.mode = 'chat'
         self.state = 'idle'
         self.keys = ()
+        self.activity = ''
 
-    def show(self, mode: str, state: str, keys=()) -> None:
-        self.mode, self.state, self.keys = mode, state, tuple(keys)
+    def show(self, mode: str, state: str, keys=(), activity: str = '') -> None:
+        self.mode, self.state, self.keys, self.activity = mode, state, tuple(keys), activity
         self.refresh()
 
     def _parts(self) -> tuple:
-        return hint_parts(self.mode, self.state, self.screen_kind, self.keys)
+        word, note, keys = hint_parts(self.mode, self.state, self.screen_kind, self.keys)
+        if self.activity and self.state in ('working', 'queued', 'behind'):
+            note = f'{note} · {self.activity}' if note else self.activity
+        return word, note, keys
 
     @property
     def plain(self) -> str:

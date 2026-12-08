@@ -59,5 +59,4 @@ class DeliveryChecksMixin:
             lines.append(f"- {entry.get('tool', tool)} {entry.get('target') or target}{when} ({detail})")
         return ('Unresolved failed calls (each could have changed something):\n' + '\n'.join(lines)
                 + '\nTo clear one: run that call again successfully. A passing run_tests on the current code also '
-                'clears failed commands and the files it tested; verify_artifact clears a file. Failures with '
-                'unknown effects (timeout, cancel) clear only by rerunning the same call or verify_artifact.')
+                'clears failed commands (timeouts included) and the files it tested; verify_artifact clears a file.')

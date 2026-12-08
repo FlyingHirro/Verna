@@ -273,6 +273,9 @@ def _run(options, out, connect, folder) -> int:
         return 1
     except KeyboardInterrupt:
         return 130
+    except Exception as exc:  # A database lock or a permission error read as a raw traceback.
+        _error(f'could not start the Verna engine: {type(exc).__name__}: {exc}')
+        return 1
     session = None
     try:
         try:

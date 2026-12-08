@@ -40,6 +40,15 @@ TITULO_PADRAO = "Nova conversa"
 TAMANHO_TITULO_AUTO = 48
 TAMANHO_PREVIEW = 80
 _STOPWORDS = {"a", "o", "as", "os", "de", "da", "do", "das", "dos", "e", "em", "na", "no", "nas", "nos", "um", "uma", "que", "com", "para", "por", "me", "eu", "voce", "voces", "ela", "ele", "isso", "isto", "aquele", "aquela", "sobre", "como", "qual", "quais", "quando", "onde", "mais", "outro", "outra", "outros", "outras", "chat", "chats", "conversa", "conversas", "falamos", "falei", "lembra", "lembrar", "the", "and", "for", "you", "what", "that", "from", "this", "about"}
+# Conversational filler: "great. Thanks, Verna" matched three of these and pulled an unrelated
+# chat's excerpt into the prompt, where it stayed for the rest of the conversation.
+_STOPWORDS |= {"verna", "great", "thanks", "thank", "like", "just", "now", "can", "could", "would", "will",
+               "want", "need", "make", "done", "did", "yes", "okay", "please", "pls", "keep", "going", "work",
+               "working", "also", "then", "there", "here", "have", "has", "but", "not", "all", "are", "was",
+               "your", "our", "they", "them", "how", "why", "who", "which", "some", "any", "get", "got", "know",
+               "think", "really", "very", "much", "good", "nice", "cool", "sure", "well", "still", "even",
+               "more", "let", "lets", "one", "too", "into", "out", "with", "been", "were", "its", "it's", "dont",
+               "didn", "doesn", "isn", "what's", "that's", "should", "sim", "obrigado", "valeu", "beleza"}
 
 
 def _termos(texto):

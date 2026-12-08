@@ -14,6 +14,10 @@ from tools import permissions
 POLL = 0.2  # Seconds; short waits keep Ctrl+C responsive on Windows.
 CANCEL_GRACE = 15.0  # Seconds to wait for the host to finish a cancelled turn before giving up on it.
 IDLE_LIMIT = 200  # Events kept between turns for take_idle_events().
+# A dropped stream is reopened from the last event seen for this long, inside the host's
+# 10 s DISCONNECT_GRACE: past that the host counts this client as gone and cancels its turn.
+RESUME_WINDOW = 7.0
+RESUME_PAUSE = 0.5
 _END = object()  # The event stream ended quietly (close_events).
 
 
@@ -168,19 +172,35 @@ class Session:
     # --- events ------------------------------------------------------------
 
     def _read(self):
-        try:
-            if not self._closing:  # A close() before the stream opened must still stop it.
-                for event in self.client.events():
-                    if self._closing:
-                        break
-                    self._events.put(event)
-                    self._watch_event(event)
-        except Exception as exc:  # Any end of the stream other than close() means the host is unreachable.
-            if not self._closing:
+        after, failed_at = 0, None
+        while True:
+            try:
+                if not self._closing:  # A close() before the stream opened must still stop it.
+                    for event in self.client.events(after=after):
+                        failed_at = None
+                        if self._closing:
+                            break
+                        if isinstance(event, dict) and isinstance(event.get('seq'), int):
+                            after = event['seq']
+                        self._events.put(event)
+                        self._watch_event(event)
+                        if self.lost:  # host_closing: the engine is going away for good.
+                            return
+            except Exception as exc:  # Any end of the stream other than close() means the host is unreachable...
+                if self._closing:
+                    break
+                # ...unless it comes back at once: a read timeout or a stall of a few seconds
+                # (swap, a busy host) used to end a healthy overnight turn. The host keeps the
+                # events since `after`, so nothing is missed or delivered twice.
+                failed_at = failed_at or time.monotonic()
+                if not self.lost and time.monotonic() - failed_at < RESUME_WINDOW:
+                    time.sleep(RESUME_PAUSE)
+                    continue
                 self._events.put(exc if isinstance(exc, HostLost)
                                  else HostLost(str(exc) or 'The connection to the Verna engine failed.'))
                 self._mark_lost()
                 return
+            break
         self._events.put(_END)
 
     def _watch_event(self, event):

@@ -486,14 +486,37 @@ class SessionTests(unittest.TestCase):
             client.push("text", **text_event("Half", rid))
             client.queue.put(HostLost("The Verna engine closed the connection."))
 
+        from App.cli import session as session_module
         client = FakeClient(script)
-        session = self.session(client)
-        result, _ = self.turn(session)
+        with patch.object(session_module, "RESUME_WINDOW", 0):  # No reconnect attempt: lost at once.
+            session = self.session(client)
+            result, _ = self.turn(session)
         self.assertEqual(result, TurnResult("Half", "interrupted"))
         self.assertTrue(session.lost)
         result, _ = self.turn(session)
         self.assertEqual(result.status, "interrupted")
         self.assertEqual(len(client.sent), 1)  # A lost session never sends again.
+
+    def test_a_dropped_stream_reopens_after_the_last_event_and_the_turn_goes_on(self):
+        afters = []
+
+        class Flaky(FakeClient):
+            def events(self, after=0):
+                afters.append(after)
+                yield from super().events(after)
+
+        def script(client, rid):
+            client.push("text", **text_event("Half", rid))
+            client.queue.put(HostLost("The Verna engine closed the connection."))  # A short drop...
+            client.push("text", **text_event(" done", rid))  # ...then the same stream resumes.
+            client.push("finished", request_id=rid, status="completed", result="Half done")
+
+        client = Flaky(script)
+        session = self.session(client)
+        result, _ = self.turn(session)
+        self.assertEqual(result, TurnResult("Half done", "completed"))
+        self.assertFalse(session.lost)
+        self.assertEqual(afters[-1], 1)  # Reopened after the last event seen, so nothing repeats.
 
     def test_session_cancel_gives_up_after_deadline(self):
         from App.cli import session as session_module

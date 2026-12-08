@@ -202,6 +202,28 @@ def json_tool_payload(payload):
     return wire
 
 
+def _issue_message(issue):
+    """jsonschema quotes the whole offending value: a stringified 48 KB "files" array came back
+    as a 48 KB error. Name the problem; for a string meant to be an array or object, say why
+    it did not decode."""
+    value = issue.instance
+    if isinstance(value, str) and issue.validator == 'type' and set(
+            [issue.validator_value] if isinstance(issue.validator_value, str) else issue.validator_value) & {'array', 'object'}:
+        try:
+            json.loads(value)
+            return f'expected {issue.validator_value}, got a string; send the value itself, not text.'
+        except ValueError as exc:
+            near = value[max(0, exc.pos - 30):exc.pos + 30].replace('\n', ' ')
+            return (f'expected {issue.validator_value}, got a string that is not valid JSON ({exc.msg} at char '
+                    f'{exc.pos} near {near!r}); send a real {issue.validator_value}.')
+    message = issue.message
+    if len(message) > 400:
+        shown = repr(value)
+        message = message.replace(shown, shown[:150] + f'... ({len(shown)} chars)') if shown in message \
+            else message[:400] + '...'
+    return message
+
+
 def validate_arguments(arguments, parameters):
     try:
         # Discriminated action branches provide much better errors than the
@@ -217,12 +239,12 @@ def validate_arguments(arguments, parameters):
                         issue = next(Draft202012Validator(branch, registry=Registry()).iter_errors(arguments), None)
                         if issue is not None:
                             path = '.'.join(map(str, issue.absolute_path)) or discriminator + '=' + value
-                            raise ValueError(path + ': ' + issue.message)
+                            raise ValueError(path + ': ' + _issue_message(issue))
         validator = Draft202012Validator(parameters, registry=Registry())
         error = next(validator.iter_errors(arguments), None)
         if error is not None:
             path = '.'.join(map(str, error.absolute_path))
-            raise ValueError((path + ': ' if path else '') + error.message)
+            raise ValueError((path + ': ' if path else '') + _issue_message(error))
     except ValueError:
         raise
     except Exception as exc:
