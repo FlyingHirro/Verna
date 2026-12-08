@@ -10,8 +10,8 @@ VernaCore instance (its own historico), persisted via
 tools/conversation_store.py so past conversations survive an app restart.
 VernaCore instances are created lazily and cached per conversation_id.
 
-Run with:  python verna_ui_bridge.py
-Requires:  pip install pywebview
+Run with:  python verna_ui_bridge.py   (bin/verna-desktop on Linux)
+Requires:  pip install pywebview; on Linux also PyGObject and WebKitGTK (GTK backend)
 Must be run from a location where `import tools` resolves (same folder as
 your existing tools/ package and verna_core.py) — copy this file and
 verna_core.py next to your tools/ folder before running.
@@ -36,7 +36,8 @@ if PASTA_PROJETO_VERNA not in sys.path:
 
 from tools import conversation_store, action_log, reminders
 from tools import execution_control as execution
-from App.reminder_service import ReminderScheduler, windows_toast
+from App.reminder_service import ReminderScheduler
+from tools import desktop_os
 from App.runtime_services import RuntimeServices
 
 
@@ -434,21 +435,19 @@ class Api(VernaEngine):
         return runtime_settings()
 
     def escolher_arquivo_modelo(self, kind):
-        filters = {'projector':('Projetor de visão (*.gguf)',), 'draft_model':('Modelo draft (*.gguf)',),
-                   'executable':('llama-server (*.exe)',), 'backend':('Backend GPU (*.dll)',), 'embedding_model':('Modelo de embeddings (*.gguf)',)}
-        if kind not in filters:
+        filters = desktop_os.file_types(kind)
+        if filters is None:
             raise ValueError('Tipo de arquivo inválido.')
-        selected = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=filters[kind])
+        selected = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=filters)
         return str(Path(selected[0]).resolve()) if selected else None
 
     def abrir_pasta_modelos(self):
         from tools.llamacpp_backend.factory import configuration
         from tools.llamacpp_backend.model_library import catalog
-        import os
         directory = catalog(configuration())['directory']
         if not directory:
             raise ValueError('Escolha a pasta de modelos primeiro.')
-        os.startfile(directory)
+        desktop_os.open_path(directory)
         return True
 
     def escolher_pasta_modelos(self):
@@ -468,11 +467,10 @@ class Api(VernaEngine):
                     delivery["channels"].append("app")
             except Exception as exc:
                 delivery["app_error"] = str(exc)
-        try:
-            windows_toast(item)
-            delivery["channels"].append("windows")
+        try:  # 'windows' on Windows (toast), 'desktop' on Linux (freedesktop notification).
+            delivery["channels"].append(desktop_os.notify(item))
         except Exception as exc:
-            delivery["windows_error"] = str(exc)
+            delivery["system_error" if not desktop_os.WINDOWS else "windows_error"] = str(exc)
         if not delivery["channels"]:
             delivery["error"] = "Não foi possível exibir a notificação. " + str(delivery)
         return delivery
@@ -830,10 +828,26 @@ def main():
     api.set_window(window)
     window.events.loaded += api.start_services
     window.events.closing += api.prepare_shutdown
+    options = {}
+    if not desktop_os.WINDOWS:
+        options = _linux_window_options()
     try:
-        webview.start()
+        webview.start(**options)
     finally:
         api.stop_services()
+
+
+def _linux_window_options():
+    """GTK + WebKitGTK; the window's app id 'verna' matches verna.desktop (icon, taskbar grouping)."""
+    try:
+        from gi.repository import GLib
+    except ImportError:
+        raise SystemExit('The desktop window needs PyGObject and WebKitGTK. On Arch: '
+                         'sudo pacman -S python-gobject webkit2gtk-4.1, then '
+                         '.venv/bin/python -m pip install -r requirements.txt (see README, Linux).')
+    GLib.set_prgname('verna')
+    GLib.set_application_name('Verna')
+    return {'gui': 'gtk', 'icon': str(desktop_os.ICON)}
 
 
 if __name__ == "__main__":

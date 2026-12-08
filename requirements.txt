@@ -1,5 +1,7 @@
-# Desktop window (Windows). On Linux Verna runs as the terminal app, which does not need it.
-pywebview>=6.2,<7; sys_platform == "win32"
+# Desktop window: WebView2 on Windows; GTK + WebKitGTK on Linux through PyGObject, which builds
+# against the system's GObject introspection and cairo (see README, Linux desktop app).
+pywebview>=6.2,<7
+PyGObject>=3.50,<4; sys_platform == "linux"
 requests>=2.34,<3
 httpx>=0.27,<1
 jsonschema>=4.23,<5
@@ -37,5 +39,5 @@ faster-whisper>=1.2,<2
 av>=11,<19
 pypdfium2>=5,<6
 rich>=13.9,<16
-# Full-screen terminal app (verna), the only interactive mode.
+# Full-screen terminal app (verna).
 textual>=8.2,<9

@@ -1,4 +1,9 @@
 /* Apply local appearance before first paint; no bridge or network is required. */
+// The desktop runs in WebView2 on Windows and WebKitGTK on Linux; wording that names
+// OS features (shortcuts, settings, file managers) reads this flag.
+window.vernaPlatform = /^Win/.test(navigator.platform) ? 'windows'
+  : /^Mac/.test(navigator.platform) ? 'macos' : 'linux';
+document.documentElement.dataset.platform = window.vernaPlatform;
 (() => {
   const key = 'verna.appearance';
   const defaults = {theme: 'system', font: 'system', scale: '100', width: 'balanced'};
