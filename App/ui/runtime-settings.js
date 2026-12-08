@@ -377,7 +377,9 @@
     previewTimer = setTimeout(runPreview, 200);
   }
   async function runPreview() {
-    if (pending || !unsaved || !form.checkValidity()) return;
+    // Read validity without checkValidity(): it fires `invalid`, which jumps to that field's tab.
+    // Only an explicit save (reportValidity) should move the user to the tab with the problem.
+    if (pending || !unsaved || [...form.elements].some(field => !field.validity.valid)) return;
     const current = ++previewTicket, model = targetModel();
     try {
       const result = await api().previsualizar_configuracao_modelo(changes(true));

@@ -664,6 +664,27 @@ $$not rendered$$
         self.assertEqual(saved['backend'], 'C:/runtime/ggml-vulkan.dll')
         self.assertEqual(self.errors, [])
 
+    def test_runtime_tab_stays_put_while_a_files_field_is_invalid(self):
+        # The background preview used checkValidity(), whose `invalid` events jumped to Arquivos e servidor.
+        self.page.evaluate("Object.assign(__runtime,{executable:''})")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        load = self.page.get_by_role('tab', name='Carregamento', exact=True)
+        self.assertEqual(load.get_attribute('aria-selected'), 'true')
+        self.page.locator('#runtimeContext').fill('16384')
+        self.page.wait_for_timeout(500)  # past the 200 ms preview debounce
+        self.assertEqual(load.get_attribute('aria-selected'), 'true')
+        self.assertFalse(self.page.locator('#runtimeLoadPanel').is_hidden())
+        # Reopening settings keeps the tab the user picked.
+        self.page.get_by_role('tab', name='Geração', exact=True).click()
+        self.page.evaluate("window.dispatchEvent(new Event('verna:settings'))")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.page.get_by_role('tab', name='Geração', exact=True).get_attribute('aria-selected'), 'true')
+        # An explicit save still takes the user to the field that needs fixing.
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('document.getElementById("runtimeFilesTab").getAttribute("aria-selected")==="true"')
+        self.assertEqual(self.errors, [])
+
     def test_tool_popover_closes_pins_and_rail_footer_stays_reachable(self):
         panel, trigger = self.page.locator('#toolPanel'), self.page.locator('#openToolPanel')
         is_open = lambda: panel.evaluate('e=>e.open')
