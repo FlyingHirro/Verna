@@ -66,7 +66,10 @@ def hint_parts(mode: str, state: str, screen: str, keys=()) -> tuple:
         note = NOTES.get(state) or ('reads only' if mode == 'plan' else '')
         return mode, note, WORKING_KEYS
     note = 'reads only' if mode == 'plan' else 'tab to switch'
-    return mode, note, HOME_KEYS if screen == 'home' else CHAT_KEYS
+    idle_keys = HOME_KEYS if screen == 'home' else CHAT_KEYS
+    if keys:  # E.g. 'ctrl+r continue' after a stopped turn, before the usual keys.
+        idle_keys = '   '.join(f'{key} {label}' for key, label in keys) + '   ' + idle_keys
+    return mode, note, idle_keys
 
 
 class Ribbon(Widget):

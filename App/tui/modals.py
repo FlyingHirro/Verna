@@ -24,6 +24,7 @@ KEYS = (
     ('Ctrl+T', 'show / hide thinking'),
     ('Ctrl+O', "expand the running step's output, or open / fold the newest tool tree"),
     ('Ctrl+K', 'model'),
+    ('Ctrl+R', 'continue the answer after it was stopped or cut short'),
     ('PageUp / PageDown', 'scroll the conversation'),
     ('Ctrl+Home / Ctrl+End', 'top / bottom of the conversation'),
     ('F1', 'this list'),

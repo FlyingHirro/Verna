@@ -391,6 +391,7 @@ A `panel-float` capsule (`--r-xl`, `border-strong`). The "+" opens attachments, 
 - **User:** `panel-2` bubble, max 80%.
 - **Progress (autonomous):** dashed box, muted italic.
 - **Actions:** a small `panel` toolbar under the message on hover or focus, always visible on touch.
+- **Continue:** when the latest turn stopped (cancelled, interrupted, incomplete, error), its last answer ends with a muted note and an outline "Continuar" button (chevrons icon), always visible; it sends "Continuar" through the composer and leaves when a turn starts.
 - **Thinking:** a collapsible muted block with a left rule.
 
 ### Rail
