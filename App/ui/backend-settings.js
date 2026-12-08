@@ -15,12 +15,14 @@
   }
 
   function applyBackend(name) {
+    const changed = card.dataset.backend !== name;
     current = name;
     backend.value = name;
     card.dataset.backend = name;
     strata.hidden = name !== 'strata';
     // The llama.cpp load/generation tabs are hidden for Strata; show the tab that stays.
-    el(name === 'strata' ? 'runtimeFilesTab' : 'runtimeLoadTab')?.click();
+    // Only on a real backend change, so reopening settings keeps the tab the user picked.
+    if (changed) el(name === 'strata' ? 'runtimeFilesTab' : 'runtimeLoadTab')?.click();
   }
 
   function describeState(info) {
