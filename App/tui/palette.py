@@ -25,7 +25,8 @@ DESCRIPTIONS = {
     'quit': 'Leave Verna',
 }
 COMMAND_KEYS = {'model': 'ctrl+k', 'resume': 'ctrl+l', 'help': 'f1', 'exit': 'ctrl+d', 'quit': 'ctrl+d'}
-TUI_COMMAND_KEYS = {'sessions': 'ctrl+l', 'glance': 'ctrl+g', 'side': 'ctrl+b', 'keys': 'f1', 'files': '@'}
+TUI_COMMAND_KEYS = {'sessions': 'ctrl+l', 'glance': 'ctrl+g', 'side': 'ctrl+b', 'keys': 'f1', 'files': '@',
+                    'continue': 'ctrl+r'}
 NEEDS_TEXT =frozenset({'rename', 'auto'})  # Put into the prompt so the rest can be typed.
 
 

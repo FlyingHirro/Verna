@@ -584,6 +584,17 @@ class WorkspaceFeatures:
                     'tasks': tasks, 'routines': store.listing('routine'), 'trigger_status': self._trigger_status(),
                     'artifacts': [x for x in store.listing('artifact') if x['conversation_id'] == cid],
                     'summary': summaries, 'conversation_id': cid}
+        if action == 'last_turn':
+            # The open conversation's newest turn, so the chat can offer "Continuar" after a stopped
+            # one. By start time: finishing a resume rewrites the resumed task after the new one.
+            recent = store.listing('task', limit=20, conversation_id=cid)
+            task = max(recent, key=lambda t: t.get('started') or 0, default={})
+            return {'conversation_id': cid, 'task_id': task.get('id'), 'status': task.get('status'),
+                    'ui_request_id': task.get('ui_request_id'),
+                    # Cancelled or interrupted while still queued: no answer was started.
+                    'ran': bool(task.get('finished') or task.get('events')),
+                    'running': any(t.get('status') in {'running', 'queued', 'waiting', 'resuming'}
+                                   for t in recent)}
         if action == 'conversation_messages':
             page = conversation_store.pagina_mensagens(cid, args.get('offset'), args.get('limit', 120))
             return {'conversation_id': cid, 'messages': page.pop('items'), **page}

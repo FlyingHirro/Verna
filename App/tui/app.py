@@ -37,7 +37,7 @@ from App.tui import pickers
 from App.tui.pickers import (ListModal, PickerModal,
                              SkillsModal)
 from App.tui.screens import HomeScreen, git_branch
-from App.tui.widgets import PALETTE
+from App.tui.widgets import CONTINUE_TEXT, PALETTE
 
 MODES = ('chat', 'auto', 'plan')
 QUIT_PRESS_SECONDS = 2.0  # Ctrl+C twice on an empty box within this long quits.
@@ -119,6 +119,7 @@ TUI_COMMAND_HELP = (  # The full-screen app's own slash commands: (name, argumen
     ('restart', '', 'relaunch Verna so its own code changes take effect'),
     ('cost', '', 'model rounds of this conversation: tokens, cache reuse, time, why it re-read'),
     ('keep', '[note]', 'keep the last finished task as a night-shift replay case'),
+    ('continue', '', 'resume the answer that was stopped or cut short (Ctrl+R)'),
 )
 TUI_COMMANDS = tuple(name for name, _args, _what in TUI_COMMAND_HELP)
 TUI_HELP = 'Full-screen app\n' + '\n'.join(
@@ -693,6 +694,31 @@ class VernaApp(App):
             self.call_later(self.show_cost)
         elif name == 'keep':
             self.work(lambda: self._keep(arg))
+        elif name == 'continue':
+            self.continue_answer(typed=True)
+
+    def continue_answer(self, *, typed: bool = False) -> bool:
+        """Ctrl+R, the Continue control and /continue: send ``CONTINUE_TEXT`` as a message, the
+        way typing it and pressing Enter does, so the host resumes the stopped turn's saved
+        progress (``App.task_checkpoint.is_resume_request``). The key and the control work only
+        while the newest turn's offer stands (``typed``, /continue, sends it anyway); nothing
+        happens while a turn runs or a card waits. True when it was sent."""
+        chat = self.chat
+        live = chat is not None and chat.is_mounted
+        if self.runner.busy or self._sending:
+            if typed:
+                self.notify('A turn is running: Continue works once it stops.', severity='warning', timeout=3)
+            return False
+        if self.active_card() is not None:
+            if typed:
+                self.notify('Answer the waiting card first.', severity='warning', timeout=3)
+            return False
+        if not typed and not (live and chat.continue_offered):
+            return False
+        if live:
+            chat.retire_continue()  # At once: a second press must not send it twice.
+        self.run_command_line(CONTINUE_TEXT)
+        return True
 
     async def show_cost(self) -> None:
         """``/cost``: this conversation's model rounds as a table (never reaches the model)."""

@@ -25,14 +25,16 @@ INCOMPLETE_TEXT = {
     'plan_pending': 'Finished with plan steps still pending.',
     '': 'Finished, but Verna marked the task incomplete.',
 }
-from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, PromptInput, Transcript,
-                             is_plan_tool, tool_key)
+from App.tui.widgets import (CONTINUE_KEY, NARROW_WIDTH, QUEUED_TEXT, ContinueOffer, PromptInput,
+                             Transcript, is_plan_tool, tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
 SERVICES_TICK_SECONDS = 3  # How often the side panel's "running for" times refresh.
 # Past this, stopping a turn needs a second press: one Esc too many ended multi-hour runs.
 LONG_TURN_SECONDS = 120
 CONFIRM_PRESS_SECONDS = 3.0
+# A turn that ended with one of these offers Continue (App.tui.widgets.ContinueOffer).
+CONTINUE_STATUSES = frozenset({'cancelled', 'interrupted', 'incomplete', 'error'})
 
 
 class ChatScreen(Screen):
@@ -45,6 +47,7 @@ class ChatScreen(Screen):
         Binding('pagedown', "scroll_transcript('page_down')", 'scroll down', priority=True, show=False),
         Binding('ctrl+home', "scroll_transcript('scroll_home')", 'top', priority=True, show=False),
         Binding('ctrl+end', "scroll_transcript('scroll_end')", 'bottom', priority=True, show=False),
+        Binding(CONTINUE_KEY, 'continue_turn', 'continue', priority=True, show=False),
     ]
 
     def __init__(self, **kwargs):
@@ -56,6 +59,7 @@ class ChatScreen(Screen):
         self.busy = False
         self.interrupting = False
         self.task_status = None    # 'queued' (behind another request) / 'waiting' / None.
+        self._continue_offer = None  # The newest stopped turn's ContinueOffer, while it stands.
 
     def compose(self) -> ComposeResult:
         yield Ribbon(id='ribbon')
@@ -161,7 +165,9 @@ class ChatScreen(Screen):
     def show_hints(self) -> None:
         state = self.hint_state()
         keys = ()
-        if state == 'waiting':
+        if state == 'idle' and self.continue_offered:
+            keys = [(CONTINUE_KEY, 'continue')]
+        elif state == 'waiting':
             prompt = next(iter(self.query('#prompt')), None)
             typing = prompt is not None and prompt.text.strip() and not self.app.active_card().has_focus
             keys = [('tab', 'to answer')] if typing else self.app.active_card().hint_keys()
@@ -191,7 +197,29 @@ class ChatScreen(Screen):
 
     # --- turn lifecycle ---------------------------------------------------------
 
+    @property
+    def continue_offered(self) -> bool:
+        offer = self._continue_offer
+        return offer is not None and offer.is_attached
+
+    def offer_continue(self) -> None:
+        """Put the Continue control under the turn that just ended; an older one goes away."""
+        self.retire_continue()
+        self._continue_offer = self.transcript.continue_offer()
+        self.show_hints()
+
+    def retire_continue(self) -> None:
+        """Take the Continue control away (a new turn starts, or it was used)."""
+        offer, self._continue_offer = self._continue_offer, None
+        if offer is None:
+            return
+        if offer.is_attached:
+            offer.remove()
+        if self.is_mounted:
+            self.show_hints()
+
     def begin_turn(self, text: str) -> None:
+        self.retire_continue()  # Only the newest stopped turn offers Continue.
         card = getattr(self.app, '_local_card', None)
         if card is not None and not card.done:
             card.answer('keep')  # A new message instead of y: the plan card stands down.
@@ -223,7 +251,7 @@ class ChatScreen(Screen):
             transcript.status('Stopped.', 'warning')
         elif status == 'interrupted':
             # Not the user: the engine went away (crash, restart, or the terminal that runs it quit).
-            transcript.status('The engine stopped mid-task. Send "continue" to resume from the saved '
+            transcript.status(f'The engine stopped mid-task. Continue ({CONTINUE_KEY}) resumes from the saved '
                               'progress.', 'warning')
         if status in ('cancelled', 'interrupted') and getattr(self.app, 'changes_count', 0):
             transcript.status(f'{self.app.changes_count} files changed so far · /changes to review · /undo')
@@ -239,6 +267,10 @@ class ChatScreen(Screen):
                 transcript.status(line)
         if status == 'completed' and getattr(self.app, 'mode', None) == 'plan':
             self.app.show_plan_card(getattr(self, '_turn_steps', []))
+        if status in CONTINUE_STATUSES:
+            self.offer_continue()
+        else:
+            self.retire_continue()
 
     def turn_seconds(self):
         """How long the running turn has been going, or None when idle."""
@@ -381,6 +413,15 @@ class ChatScreen(Screen):
             start(runner.cancel, 'cancel')  # A daemon thread: quitting never waits for it.
         else:
             threading.Thread(target=runner.cancel, name='verna-tui-cancel', daemon=True).start()
+
+    def action_continue_turn(self) -> None:
+        """Ctrl+R: the same as clicking the Continue control."""
+        self.app.continue_answer()
+
+    def on_continue_offer_pressed(self, message: ContinueOffer.Pressed) -> None:
+        message.stop()
+        if message.control is self._continue_offer:  # An older, retired one does nothing.
+            self.app.continue_answer()
 
     def action_scroll_transcript(self, how: str) -> None:
         """PageUp / PageDown / Ctrl+Home / Ctrl+End: scroll the conversation (scrolling up stops
