@@ -17,6 +17,17 @@ window.vernaUI = {
       textPreviewRequest = payload.request_id;
       return;
     }
+    if (payload.kind === 'keep') {
+      // Text the model showed before calling tools: it was said, so it stays as a
+      // message of its own instead of vanishing when the next round starts.
+      if (payload.request_id === textPreviewRequest) {
+        const shown = (textPreview?.firstChild?.textContent || '') + textPreviewValue;
+        clearTextPreview();
+        if (shown.trim()) addMessage('assistant', shown, chatScroll, {transient: true});
+      }
+      textPreviewRequest = payload.request_id;
+      return;
+    }
     if (payload.kind !== 'delta' || payload.request_id !== textPreviewRequest) return;
     if (!textPreview) {
       textPreview = document.createElement('div');
@@ -476,7 +487,9 @@ function addMessage(role, texto, parent = chatScroll, metadata = {}) {
   if (role === 'assistant' || role === 'user') {
     row.dataset.conversationId = conversaAtivaId ?? '';
     if (metadata.id != null) row.dataset.messageId = metadata.id;
-    if (parent === chatScroll) {
+    // A transient row (text kept from a round before tool calls) is not a stored
+    // message: an index would shift every later row's match with the database.
+    if (parent === chatScroll && !metadata.transient) {
       const last = chatScroll.querySelector('[data-message-index]:last-of-type') || [...chatScroll.querySelectorAll('[data-message-index]')].at(-1);
       row.dataset.messageIndex = last ? Number(last.dataset.messageIndex) + 1 : historyOffset;
     }

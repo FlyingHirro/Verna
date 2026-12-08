@@ -68,10 +68,17 @@ class MobileServer:
                 # Chunks, joined only when a phone asks: rebuilding a 240 KB string
                 # per token ran on the inference thread under this lock.
                 cid = str(data.get('conversation_id'))
-                live = self.live.setdefault(cid, {'text': _Tail(240000), 'thought': _Tail(120000)})
+                live = self.live.setdefault(cid, {'text': _Tail(240000), 'thought': _Tail(120000),
+                                                  'kept': _Tail(240000)})
                 if kind == 'thought':
                     live['thought'].add(str(data.get('text', '')))
                 elif data.get('kind') == 'reset':
+                    live['text'].clear()
+                elif data.get('kind') == 'keep':
+                    # Text shown before tool calls stays visible after the next round's reset.
+                    shown = live['text'].value()
+                    if shown.strip():
+                        live['kept'].add(shown + '\n\n')
                     live['text'].clear()
                 elif data.get('kind') == 'delta':
                     live['text'].add(str(data.get('text', '')))

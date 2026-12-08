@@ -962,7 +962,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             try:
                 decoded = decode_json_tool_response(body, payload["tools"])
                 if decoded['message'].get('tool_calls'):
-                    self._emit_text('reset')
+                    self._settle_preview(decoded['message']['tool_calls'])
                 return decoded
             except ValueError as exc:
                 self._emit_text('reset')
@@ -974,7 +974,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         return body
 
     def _emit_text(self, kind, text='', **details):
-        if kind == 'reset':
+        if kind in ('reset', 'keep'):
             self._stream_text = ''
         try:
             self._on_texto({**details, 'kind': kind, 'text': text, 'request_id': self._stream_id,
@@ -982,6 +982,27 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                             'task_id': self._desktop_task_id, 'ui_request_id': self._ui_request_id})
         except Exception:
             pass  # A UI failure cannot restart inference or replay tools.
+
+    def _keep_shown_text(self):
+        """End this round's live text. Text already on screen stays there ('keep'): the model
+        said it, and it is in the history the model sees, so erasing it made answers vanish."""
+        self._emit_text('keep' if self._stream_text.strip() else 'reset')
+
+    def _settle_preview(self, tool_calls):
+        """Text streamed before tool calls is kept on screen, though it is not the turn's answer.
+
+        A lone completion call is left open: when it ends the turn its answer takes the
+        preview's place (_completion_answer); when it is refused the loop keeps the text.
+        """
+        if not all(call['function']['name'] == 'concluir_tarefa_autonoma' for call in tool_calls):
+            self._keep_shown_text()
+
+    @staticmethod
+    def _completion_answer(resumo, shown):
+        """The answer of a turn ended by a completion call that also showed text: the fuller of
+        the two. A full answer followed by a short resumo was replaced by the resumo."""
+        shown = (shown or '').strip()
+        return shown if len(shown) > len(resumo) else resumo
 
     def _emitir_progresso(self, progress):
         """Live ctx and tok/s during generation, at most twice a second."""
@@ -1089,8 +1110,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         if not done:
             raise ValueError("Model stream ended without a completion marker.")
         if chamadas:
-            self._emit_text('reset')
             mensagem["tool_calls"] = list(chamadas.values())
+            self._settle_preview(mensagem["tool_calls"])
         return {"message": mensagem, **metadata}
 
     @staticmethod
@@ -2300,8 +2321,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             tool_calls = mensagem.get("tool_calls")
 
             if tool_calls:
-                finished = self._chat_completion_call(tool_calls)
+                finished = self._chat_completion_call(tool_calls, self._visible_content(mensagem))
                 reason = self._stop_hook_reason(finished) if finished is not None else None
+                if finished is None or reason:
+                    self._keep_shown_text()  # The turn goes on: what was shown stays.
                 if reason:
                     self._append_tool_request(mensagem)
                     for call in tool_calls:
@@ -2406,6 +2429,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
 
             reason = self._stop_hook_reason(resposta)
             if reason:
+                self._keep_shown_text()
                 self.historico.append({'role': 'assistant', 'content': resposta})
                 self.historico.append(self._stop_hook_note(reason))
                 progrediu = True
@@ -2440,8 +2464,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         return json.dumps({'granted': request, 'note': 'Calls inside this access run without asking; '
                            'Verna\'s own files, deletions and code execution still ask.'}, ensure_ascii=False)
 
-    def _chat_completion_call(self, tool_calls):
-        """In chat, a lone completion call ends the turn with its summary as the answer.
+    def _chat_completion_call(self, tool_calls, shown=''):
+        """In chat, a lone completion call ends the turn with its summary as the answer
+        (or with the text shown before it, when that is fuller).
 
         Mixed with other calls it is dropped: those run first and the model answers after.
         """
@@ -2453,7 +2478,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             return None
         if args.get('status') == 'incomplete':
             self._task_exhausted = True
-        return resumo.strip()
+        return self._completion_answer(resumo.strip(), shown)
 
     def _output_budget(self, deep_research):
         """(creating a tool, output budget) for the next model round.
@@ -2676,9 +2701,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     })
                     if not outras and valido and not erro and not self._cancelar_autonomo.is_set():
                         self._task_exhausted = status == 'incomplete'
-                        resumo_final = ("Tarefa incompleta: " if status == 'incomplete' else '') + resumo.strip()
+                        resumo_final = (("Tarefa incompleta: " if status == 'incomplete' else '')
+                                        + self._completion_answer(resumo.strip(), self._visible_content(mensagem)))
                 if resumo_final:
                     return self._finalizar(resumo_final)
+                self._keep_shown_text()  # Completion refused: what was shown stays.
                 continue
 
             narracoes_sem_progresso += 1

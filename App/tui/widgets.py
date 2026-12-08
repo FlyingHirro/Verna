@@ -854,6 +854,10 @@ class Transcript(VerticalScroll):
         if self._answer is not None:
             self._answer.reset()
 
+    def answer_keep(self) -> None:
+        """The streamed text stays as it is; the next round's text starts a new block."""
+        self._close_answer()
+
     # --- thinking ------------------------------------------------------------
 
     def thinking(self, text: str) -> None:

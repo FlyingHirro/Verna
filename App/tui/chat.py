@@ -242,6 +242,11 @@ class ChatScreen(Screen):
                 elif sub == 'reset':
                     self._answered = False  # A final result with no new deltas still shows.
                     transcript.answer_reset()
+                elif sub == 'keep':
+                    # Text shown before tool calls stays; it is not the answer, so a final
+                    # result with no new deltas still shows.
+                    self._answered = False
+                    transcript.answer_keep()
                 elif sub == 'context':
                     self.ribbon.set_context(data.get('used'), data.get('maximum'), data.get('rate'))
                 elif sub == 'round':
