@@ -1443,6 +1443,13 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 if receipt.get('passed'):
                     for target in list(self._failed_mutations):
                         tool, path = json.loads(target)
+                        if (tool in {'run_command', 'execute_code'}
+                                and not self._failed_mutations[target].get('uncertain')):
+                            # Tests passing on the current code supersede an earlier failed command;
+                            # a timeout or cancel has unknown effects and still needs its own rerun.
+                            self._failed_mutations.pop(target, None)
+                            self._restart_pending_mutations.discard(target)
+                            continue
                         if tool not in {'file_ops', 'write_file'} or path not in receipt.get('tested_files', []):
                             continue
                         now = operation_guard.stamp(path)
@@ -1507,10 +1514,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             elif outcome['status'] in {'blocked', 'declined'}:
                 # Never attempted, so nothing is half-done: a refusal is not a failed change.
                 self._failed_mutations.pop(target, None)
+            elif self._never_ran(nome, outcome):
+                pass  # Bad arguments or a program that never started: nothing to resolve.
             else:
-                self._failed_mutations[target] = {
-                    'tool': nome, 'status': outcome['status'],
-                    'uncertain': outcome['status'] in {'timeout', 'cancelled'} or bool(outcome.get('effects'))}
+                self._failed_mutations[target] = self._failure_entry(nome, args, outcome)
         if outcome['ok'] and not self._tainted and permissions.taints(nome, args, self._permission_workspace()
                                                                    or self._working_folder()):
             self._tainted = True
@@ -1524,7 +1531,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     self._failed_mutations.pop(target, None)
                     self._restart_pending_mutations.discard(target)
                 else:
-                    self._failed_mutations[target] = {'tool': source['tool'], 'status': outcome['status'],
+                    self._failed_mutations[target] = {**self._failure_entry(source['tool'], source['args'], outcome),
                                                        'session_id': args.get('session_id')}
         entry = {'id':action_id,'tool':nome,'status':outcome['status']}
         if isinstance(args, dict):
@@ -1841,6 +1848,39 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                         if key in args}
             target = 'command:' + hashlib.sha256(json.dumps(identity, sort_keys=True, default=str).encode()).hexdigest()
         return json.dumps([nome, target], default=str)
+
+    @staticmethod
+    def _never_ran(nome, outcome):
+        """A failure where nothing was attempted: refused arguments, or a program that never started."""
+        data = outcome.get('data')
+        if not isinstance(data, dict):
+            return False
+        if data.get('executed') is False:
+            return True
+        return (nome in {'run_command', 'execute_code'} and 'exit_code' in data and data['exit_code'] is None
+                and bool(data.get('error')) and not any(
+                    data.get(flag) for flag in ('running', 'timed_out', 'cancelled', 'terminated')))
+
+    @staticmethod
+    def _failure_entry(nome, args, outcome):
+        """A failed mutation as the completion gate shows it: what ran, how it failed, when."""
+        args = args if isinstance(args, dict) else {}
+        if nome in {'run_command', 'execute_code'}:
+            argv = args.get('argv')
+            code = str(args.get('code') or '').strip().splitlines()
+            label = (args.get('command') or (' '.join(map(str, argv)) if isinstance(argv, list) else argv)
+                     or (code[0] if code else ''))
+        else:
+            label = args.get('path') or args.get('destination') or args.get('action')
+        data = outcome.get('data') if isinstance(outcome.get('data'), dict) else {}
+        error = (outcome.get('error') or {}).get('message') or data.get('error')
+        if not error and data.get('exit_code') is not None:
+            error = f"exit code {data['exit_code']}"
+        status = outcome['status']
+        return {'tool': nome, 'status': status,
+                'uncertain': status in {'timeout', 'cancelled'} or bool(outcome.get('effects')),
+                'target': str(action_log.redact(str(label or '')))[:160],
+                'error': str(error or '')[:200], 'at': time.strftime('%Y-%m-%d %H:%M')}
 
     def _executar_uma_chamada(self, nome, args):
         # Enforce remote policy before argument preparation or resource inspection.

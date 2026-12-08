@@ -404,8 +404,9 @@ def argument_error(name, args):
     missing = [key for key in parameters.get('required', []) if key not in args]
     if missing:
         details = {key: parameters.get('properties', {}).get(key, {}) for key in missing}
+        # executed=False: the call was refused before running, so nothing can be half-done.
         return dumps({'error': f"Missing required arguments for {name}: {', '.join(missing)}",
-                      'required_parameters': details,
+                      'executed': False, 'required_parameters': details,
                       'next_step': 'Correct the arguments using the loaded tool schema; do not repeat the same call.'}, 'error')
     try:
         from tools.tool_protocol import validate_arguments
@@ -421,7 +422,7 @@ def argument_error(name, args):
             guidance['hash_recovery'] = ('expected_sha256 is optional and must be the exact full 64-character value. '
                 'Reread and use the short expected_revision token, or omit optional preconditions for an ordinary '
                 'guarded conversation edit. Never guess or repair a hash.')
-        return dumps({'error': f'Invalid arguments for {name}: {exc}', **guidance,
+        return dumps({'error': f'Invalid arguments for {name}: {exc}', 'executed': False, **guidance,
                       'next_step': 'Correct the arguments using the supplied schema; no call was executed.'}, 'error')
     return None
 

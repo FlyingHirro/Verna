@@ -12,6 +12,24 @@ import collections
 from tools.verification import VerificationState
 
 
+def _legacy_never_ran(key, entry):
+    """A file failure saved before entries carried details, from a call that never ran.
+
+    Such checkpoints recorded refused arguments too: a file call with no path (keyed by
+    its action name, e.g. "edit") or a batch call keyed by its folder. Neither changed
+    anything, and no later call could clear them, so they blocked completion forever.
+    """
+    if 'target' in entry or entry.get('uncertain') or entry.get('status') != 'error':
+        return False
+    try:
+        tool, target = json.loads(key)
+    except (TypeError, ValueError):
+        return False
+    if tool not in {'file_ops', 'write_file'}:
+        return False
+    return not (isinstance(target, str) and os.path.isabs(target)) or os.path.isdir(target)
+
+
 class TaskStateMixin:
     def _begin_task_turn(self, text, resume_id=None, *, desktop_resume=False):
         from App.task_checkpoint import TaskCheckpoint, CheckpointError, project_key, is_resume_request, new_state, bound_request
@@ -55,7 +73,8 @@ class TaskStateMixin:
             saved['user_updates'] = (saved['user_updates'] + [bound_request(text, 800)])[-12:]
             self._plan = copy.deepcopy(saved['plan'])
             self._context_summary = saved.get('summary', '')
-            self._failed_mutations = copy.deepcopy(saved['failed_mutations'])
+            self._failed_mutations = {key: entry for key, entry in copy.deepcopy(saved['failed_mutations']).items()
+                                      if not _legacy_never_ran(key, entry)}
             self._restart_pending_mutations = set(self._failed_mutations)
             self._failed_attempts = copy.deepcopy(saved['failed_attempts'])
             self._task_actions = collections.deque(saved['actions'], maxlen=40)
