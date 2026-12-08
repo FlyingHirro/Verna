@@ -22,7 +22,39 @@ $total = (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-
             if isinstance(gpu.get('total'), (int,float)) and gpu['total']>0:result['vram_total']=gpu['total']
         except (OSError, subprocess.TimeoutExpired, ValueError):
             result['vram_error']='Windows did not return GPU memory counters'
+    else:
+        gpu = linux_vram()
+        if gpu:
+            result['vram_used'], result['vram_total'] = gpu
     return result
+
+
+def linux_vram(drm_root='/sys/class/drm'):
+    """(used, total) bytes summed over GPUs, or None: amdgpu sysfs counters, else nvidia-smi."""
+    from pathlib import Path
+    used = total = 0
+    for device in sorted(Path(drm_root).glob('card[0-9]*/device')):
+        try:  # amdgpu (and Intel Arc with xe) publish these; a connector's 'device' has neither.
+            card_used = int((device / 'mem_info_vram_used').read_text())
+            card_total = int((device / 'mem_info_vram_total').read_text())
+        except (OSError, ValueError):
+            continue
+        used, total = used + card_used, total + card_total
+    if total:
+        return used, total
+    import shutil
+    smi = shutil.which('nvidia-smi')
+    if not smi:
+        return None
+    try:
+        response = subprocess.run([smi, '--query-gpu=memory.used,memory.total', '--format=csv,noheader,nounits'],
+                                  capture_output=True, text=True, timeout=5)
+        rows = [line.split(',') for line in response.stdout.splitlines() if line.strip()]
+        used = sum(int(row[0]) for row in rows) * 1024 * 1024
+        total = sum(int(row[1]) for row in rows) * 1024 * 1024
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+    return (used, total) if total else None
 
 
 def runtime_snapshot():

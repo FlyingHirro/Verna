@@ -4,7 +4,6 @@ import json
 import mimetypes
 import os
 import re
-import subprocess
 import threading
 import time
 import uuid
@@ -362,11 +361,11 @@ class WorkspaceFeatures:
                                message_count=conversation_store.contar_mensagens(conversation_id))
                 store.save('summary', summary, conversation_id)
                 if routine_id:
-                    from App.reminder_service import windows_toast
+                    from tools import desktop_os
                     title = 'Rotina da Verna · ' + store.get('task', task_id)['status']
                     notification = {'id': task_id, 'title': title, 'texto': text[:160], 'hint': 'Abra Tarefas na Verna para conferir o resultado.'}
                     try:
-                        windows_toast(notification)
+                        desktop_os.notify(notification)
                     except Exception as exc:
                         self._task_event(task_id, conversation_id, 'notification_error', str(exc))
                     if self._window:
@@ -722,11 +721,11 @@ class WorkspaceFeatures:
             if not isinstance(paths,list) or len(paths)>30: raise ValueError('Selecione até 30 arquivos por vez')
             return [describe(self,path,cid) for path in paths]
         if action == 'screen':
-            from PIL import ImageGrab
+            from tools import desktop_os
             directory = DATA_DIR / 'screenshots'
             directory.mkdir(parents=True, exist_ok=True)
             path = directory / (uuid.uuid4().hex + '.png')
-            ImageGrab.grab().save(path)
+            desktop_os.grab_screen().save(path)
             from App.contextual_files import describe
             if args.get('compact'):
                 return describe(self,path,cid,'Captura de tela.png',register=False)
@@ -746,10 +745,12 @@ class WorkspaceFeatures:
             if action == 'artifact_open':
                 if path.suffix.lower() not in {'.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.txt', '.md', '.csv', '.json', '.html', '.htm', '.docx', '.xlsx', '.pptx', '.log'}:
                     raise ValueError('Abertura externa indisponível para este formato. Copie o caminho para inspecioná-lo manualmente.')
-                os.startfile(path)
+                from tools import desktop_os
+                desktop_os.open_path(path)
                 return True
             if action == 'artifact_folder':
-                subprocess.Popen(['explorer.exe', '/select,', str(path)])
+                from tools import desktop_os
+                desktop_os.reveal_path(path)
                 return True
             if path.stat().st_size > 20 * 1024 * 1024:
                 raise ValueError('Prévia limitada a 20 MB; abra no aplicativo padrão')
@@ -803,7 +804,8 @@ class WorkspaceFeatures:
         if action == 'voice_select':
             if not any(v['name'] == args['name'] for v in self._voice.voices()):
                 raise ValueError('Voz não instalada')
-            return store.save('setting', {'name': args['name']}, 'voice')
+            # Merged: the same record keeps the hands-free Piper voice ('piper').
+            return store.save('setting', {**(store.get('setting', 'voice') or {}), 'name': args['name']}, 'voice')
         if action == 'speak_piper':
             self._speaker.stop()
             self._speaker.say(str(args.get('text', ''))[:2000])

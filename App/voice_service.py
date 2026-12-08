@@ -106,6 +106,8 @@ class VoiceService:
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
 
     def voices(self):
+        if os.name != 'nt':
+            return self._piper_voices()
         process = self._powershell("[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; @($s.GetInstalledVoices() | ForEach-Object { @{name=$_.VoiceInfo.Name;language=$_.VoiceInfo.Culture.Name} }) | ConvertTo-Json -Compress; $s.Dispose()")
         output, error = process.communicate(timeout=15)
         if process.returncode:
@@ -113,6 +115,13 @@ class VoiceService:
         raw = output.decode('utf-8-sig', errors='replace').strip()
         values = json.loads(raw or '[]')
         return [values] if isinstance(values, dict) else values
+
+    @staticmethod
+    def _piper_voices():
+        """Read-aloud voices outside Windows: the Piper catalog (downloaded on first use)."""
+        from App import voice_tts
+        return [{'name': voice, 'language': voice.split('-', 1)[0].replace('_', '-'), 'label': label,
+                 'installed': voice_tts.installed(voice)} for voice, label in voice_tts.VOICES]
 
     def speak(self, text, voice=None):
         self.stop_speech()
@@ -126,17 +135,26 @@ class VoiceService:
             if not english:
                 raise ValueError('Instale uma voz inglesa em Configurações do Windows → Hora e idioma → Fala, ou selecione outra voz no painel Voz.')
             voice = english[0]['name']
+        if os.name != 'nt':
+            from App.voice_tts import PiperSpeaker
+            self.speaker = PiperSpeaker(voice=voice)
+            self.speaker.say(str(text)[:20000])
+            return {'speaking': True, 'voice': voice}
         env = dict(os.environ, VERNA_SPEAK_TEXT=str(text)[:20000], VERNA_SPEAK_VOICE=voice)
         script = "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SelectVoice($env:VERNA_SPEAK_VOICE); $s.Speak($env:VERNA_SPEAK_TEXT); $s.Dispose()"
         self.speaker = self._powershell(script, env)
         return {'speaking': True, 'voice': voice}
 
     def stop_speech(self):
-        if self.speaker:
-            if self.speaker.poll() is None:
-                self.speaker.terminate()
-            self.speaker.communicate(timeout=5)
-            self.speaker = None
+        speaker, self.speaker = self.speaker, None
+        if speaker is None:
+            return True
+        if not isinstance(speaker, subprocess.Popen):  # A Piper speaker (outside Windows).
+            speaker.stop()
+            return True
+        if speaker.poll() is None:
+            speaker.terminate()
+        speaker.communicate(timeout=5)
         return True
 
     def close(self):

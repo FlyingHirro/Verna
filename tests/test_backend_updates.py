@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
@@ -60,9 +61,13 @@ def version_runner(build_for_path):
 
 
 class LlamaCppUpdateTests(unittest.TestCase):
+    """The Windows build (zip, .exe, .dll), whatever system runs the tests."""
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
+        platform = patch.object(updates, 'PLATFORM', 'windows')
+        platform.start()
+        self.addCleanup(platform.stop)
 
     def tearDown(self):
         self.directory.cleanup()
@@ -151,6 +156,76 @@ class LlamaCppUpdateTests(unittest.TestCase):
             (folder / 'hip/ggml-hip.dll').write_text('x')
         (self.root / 'llamacpp').mkdir()
         self.assertEqual([b['build'] for b in updates.llamacpp_builds(self.root)], [12623, 12556])
+
+
+def release_tar(build, backend=True):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+        files = {f'llama-b{build}/llama-server': f'fake server {build}'}
+        if backend:
+            files[f'llama-b{build}/libggml-hip.so'] = 'fake hip'
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755
+            archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def linux_releases(build, data):
+    return [{'tag_name': f'b{build}', 'prerelease': True, 'assets': [
+        asset(f'llama-b{build}-bin-ubuntu-vulkan-x64.tar.gz'),
+        asset(f'llama-b{build}-bin-win-rocm-10.0-x64.zip'),
+        asset(f'llama-b{build}-bin-ubuntu-rocm-10.0-x64.tar.gz', data)]}]
+
+
+class LinuxLlamaCppUpdateTests(unittest.TestCase):
+    """The Ubuntu ROCm build: a tar.gz with llama-server and libggml-hip.so."""
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        platform = patch.object(updates, 'PLATFORM', 'linux')
+        platform.start()
+        self.addCleanup(platform.stop)
+
+    def install(self, data):
+        latest = updates.llamacpp_latest(http_factory=github(linux_releases(13068, data), b''))
+        self.assertEqual(latest['asset'], 'llama-b13068-bin-ubuntu-rocm-10.0-x64.tar.gz')
+        with patch('subprocess.run', side_effect=version_runner(lambda path: 13068)), \
+             patch('tools.llamacpp_backend.factory.update_settings') as save:
+            result = updates.llamacpp_install(latest, self.root, lambda line: None,
+                                              http_factory=github([], data))
+        return result, save
+
+    def test_installs_the_ubuntu_rocm_tarball_keeping_the_execute_bit(self):
+        result, save = self.install(release_tar(13068))
+        folder = self.root / 'llamacpp-rocm-b13068'
+        server = folder / 'llama-b13068' / 'llama-server'
+        self.assertEqual(Path(result['executable']), server)
+        self.assertEqual(Path(result['backend']), folder / 'llama-b13068' / 'libggml-hip.so')
+        self.assertTrue(server.stat().st_mode & 0o100)
+        save.assert_called_once_with({'executable': str(server), 'backend': result['backend'], 'load': False})
+        self.assertEqual([build['build'] for build in updates.llamacpp_builds(self.root)], [13068])
+        self.assertEqual(updates.runtime_root({'executable': str(server)}), self.root)
+
+    def test_a_server_without_a_separate_backend_library_is_accepted(self):
+        result, save = self.install(release_tar(13068, backend=False))
+        self.assertEqual(result['backend'], '')
+
+    def test_tar_with_parent_paths_is_refused(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
+            info = tarfile.TarInfo('../escape')
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b'x'))
+        with self.assertRaises(updates.UpdateError):
+            self.install(buffer.getvalue())
+        self.assertFalse((self.root.parent / 'escape').exists())
+
+    def test_default_runtime_folder_follows_xdg(self):
+        with patch.dict('os.environ', {'XDG_DATA_HOME': str(self.root)}):
+            self.assertEqual(updates.runtime_root({}), self.root / 'verna' / 'runtime')
 
 
 class StrataUpdateTests(unittest.TestCase):

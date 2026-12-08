@@ -1,8 +1,8 @@
 """Check and install updates for both inference backends.
 
 llama.cpp: official ggml-org builds. They are tagged b<N> and published as prereleases,
-so `releases/latest` (v1.0.0) is the wrong source; the newest b<N> with a Windows ROCm
-zip wins. A new build goes into its own folder, is test-started, and only then becomes
+so `releases/latest` (v1.0.0) is the wrong source; the newest b<N> with a ROCm build for
+this system wins (a Windows zip, or an Ubuntu tar.gz on Linux, which needs ROCm installed). A new build goes into its own folder, is test-started, and only then becomes
 the configured runtime; older folders stay for rollback.
 
 Strata: its own signed `strata update` (engine + control; the desktop app updates itself).
@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import tarfile
 import threading
 import zipfile
 from pathlib import Path
@@ -19,7 +20,14 @@ from pathlib import Path
 import httpx
 
 RELEASES_URL = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10'
-ASSET = re.compile(r'^llama-b(\d+)-bin-win-rocm-[\d.]+-x64\.zip$')
+PLATFORM = 'windows' if os.name == 'nt' else 'linux'
+# Per system: the release asset, the server and HIP backend file names inside it.
+BUILDS = {
+    'windows': {'asset': re.compile(r'^llama-b(\d+)-bin-win-rocm-[\d.]+-x64\.zip$'), 'suffix': '.zip',
+                'server': 'llama-server.exe', 'backend': 'ggml-hip.dll', 'label': 'Windows ROCm'},
+    'linux': {'asset': re.compile(r'^llama-b(\d+)-bin-ubuntu-rocm-[\d.]+-x64\.tar\.gz$'), 'suffix': '.tar.gz',
+              'server': 'llama-server', 'backend': 'libggml-hip.so', 'label': 'Linux ROCm'},
+}
 FOLDER = re.compile(r'^llamacpp-rocm-b(\d+)$')
 _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -62,14 +70,14 @@ def llamacpp_latest(http_factory=_http):
         if not tag:
             continue
         for item in release.get('assets') or []:
-            match = ASSET.match(item.get('name') or '')
+            match = BUILDS[PLATFORM]['asset'].match(item.get('name') or '')
             digest = item.get('digest') or ''
             if match and digest.startswith('sha256:'):
                 candidates.append({'build': int(tag[1]), 'tag': release['tag_name'], 'asset': item['name'],
                                    'url': item['browser_download_url'], 'size': item.get('size'),
                                    'sha256': digest.removeprefix('sha256:')})
     if not candidates:
-        raise UpdateError('Nenhuma versão do llama.cpp para Windows ROCm foi encontrada no GitHub.')
+        raise UpdateError(f"Nenhuma versão do llama.cpp para {BUILDS[PLATFORM]['label']} foi encontrada no GitHub.")
     return max(candidates, key=lambda candidate: candidate['build'])
 
 
@@ -78,13 +86,24 @@ def _find(folder, name):
 
 
 def _extract(archive, target):
-    with zipfile.ZipFile(archive) as bundle:
-        root = target.resolve()
-        for member in bundle.namelist():
+    root = target.resolve()
+    def check(names):
+        for member in names:
             destination = (root / member).resolve()
             if destination != root and root not in destination.parents:
                 raise UpdateError('O pacote do llama.cpp tem caminhos inválidos. Nada foi alterado.')
-        bundle.extractall(root)
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as bundle:
+            check(bundle.namelist())
+            bundle.extractall(root)
+        return
+    try:
+        with tarfile.open(archive, 'r:*') as bundle:
+            check(bundle.getnames())
+            # 'data' refuses links out of the folder and device files, and keeps the execute bit.
+            bundle.extractall(root, filter='data')
+    except tarfile.TarError as exc:
+        raise UpdateError(f'O pacote do llama.cpp não pôde ser extraído: {exc}. Nada foi alterado.') from exc
 
 
 def _use(executable, backend, build):
@@ -92,7 +111,7 @@ def _use(executable, backend, build):
     if found != build:
         raise UpdateError(f'O llama-server novo informou o build {found}, esperado {build}.')
     from tools.llamacpp_backend.factory import update_settings
-    update_settings({'executable': str(executable), 'backend': str(backend), 'load': False})
+    update_settings({'executable': str(executable), 'backend': str(backend or ''), 'load': False})
 
 
 def _configured_inside(folder):
@@ -113,7 +132,7 @@ def llamacpp_install(release, runtime_root, progress, http_factory=_http):
     runtime_root.mkdir(parents=True, exist_ok=True)
     build = release['build']
     target = runtime_root / f'llamacpp-rocm-b{build}'
-    archive = runtime_root / f'.download-b{build}.zip'
+    archive = runtime_root / f".download-b{build}{BUILDS[PLATFORM]['suffix']}"
     created = not target.exists()
     try:
         if created:
@@ -136,13 +155,15 @@ def llamacpp_install(release, runtime_root, progress, http_factory=_http):
                 raise UpdateError('O download não confere (SHA-256). Nada foi alterado.')
             progress('Extraindo…')
             _extract(archive, target)
-        executable, backend = _find(target, 'llama-server.exe'), _find(target, 'ggml-hip.dll')
-        if not executable or not backend:
-            raise UpdateError('O pacote não tem llama-server.exe e ggml-hip.dll. Nada foi alterado.')
+        names = BUILDS[PLATFORM]
+        executable, backend = _find(target, names['server']), _find(target, names['backend'])
+        # Linux builds may link HIP into the server; only Windows always ships the backend DLL.
+        if not executable or (not backend and PLATFORM == 'windows'):
+            raise UpdateError(f"O pacote não tem {names['server']} e {names['backend']}. Nada foi alterado.")
         progress('Testando o novo llama-server…')
         _use(executable, backend, build)
         progress(f'llama.cpp b{build} instalado. Vale a partir da próxima mensagem.')
-        return {'build': build, 'executable': str(executable), 'backend': str(backend)}
+        return {'build': build, 'executable': str(executable), 'backend': str(backend or '')}
     except BaseException:
         if created and not _configured_inside(target):
             shutil.rmtree(target, ignore_errors=True)
@@ -155,9 +176,10 @@ def llamacpp_builds(runtime_root):
     builds = []
     for folder in Path(runtime_root).glob('llamacpp-rocm-b*'):
         match = FOLDER.match(folder.name)
-        executable, backend = folder / 'llama-server.exe', _find(folder, 'ggml-hip.dll')
-        if match and executable.is_file() and backend:
-            builds.append({'build': int(match[1]), 'executable': str(executable), 'backend': str(backend)})
+        names = BUILDS[PLATFORM]
+        executable, backend = _find(folder, names['server']), _find(folder, names['backend'])
+        if match and executable and executable.is_file() and (backend or PLATFORM != 'windows'):
+            builds.append({'build': int(match[1]), 'executable': str(executable), 'backend': str(backend or '')})
     return sorted(builds, key=lambda item: item['build'], reverse=True)
 
 
@@ -172,14 +194,19 @@ def llamacpp_rollback(build, runtime_root, progress):
 
 
 def runtime_root(config=None):
-    """Where builds live: beside the configured one, else %LOCALAPPDATA%/Verna/runtime."""
+    """Where builds live: beside the configured one, else %LOCALAPPDATA%/Verna/runtime
+    (~/.local/share/verna/runtime on Linux)."""
     if config is None:
         from tools.llamacpp_backend.factory import configuration
         config = configuration()
     executable = config.get('executable')
-    if executable and FOLDER.match(Path(executable).parent.name):
-        return Path(executable).parent.parent
-    return Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'Verna/runtime'
+    if executable:  # The server may sit in a subfolder of the build folder (build/bin on Linux).
+        for parent in Path(executable).parents:
+            if FOLDER.match(parent.name):
+                return parent.parent
+    if PLATFORM == 'windows':
+        return Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'Verna/runtime'
+    return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'verna/runtime'
 
 
 # --- Strata -------------------------------------------------------------------

@@ -17,6 +17,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tools import workspace_store as store
@@ -199,7 +200,10 @@ class SystemProbe:
     @staticmethod
     def removable_drives():
         import psutil
-        return {p.mountpoint for p in psutil.disk_partitions(all=False) if 'removable' in (p.opts or '')}
+        partitions = psutil.disk_partitions(all=False)
+        if os.name == 'nt':
+            return {p.mountpoint for p in partitions if 'removable' in (p.opts or '')}
+        return {p.mountpoint for p in partitions if _linux_removable(p.device, p.mountpoint)}
 
     @staticmethod
     def battery():
@@ -208,8 +212,46 @@ class SystemProbe:
         return None if info is None else (round(info.percent), bool(info.power_plugged))
 
     def locked(self):
-        # Windows runs LogonUI.exe while the lock screen is shown.
-        return 'logonui.exe' in self.process_names()
+        if os.name == 'nt':
+            # Windows runs LogonUI.exe while the lock screen is shown.
+            return 'logonui.exe' in self.process_names()
+        # Wayland/X11 lockers run as their own process; GNOME and KDE lock inside the shell and
+        # set logind's LockedHint instead.
+        return bool(LINUX_LOCKERS & self.process_names()) or _logind_locked()
+
+
+# Screen lockers that run as a separate process while the screen is locked.
+LINUX_LOCKERS = {'hyprlock', 'swaylock', 'gtklock', 'waylock', 'i3lock', 'xsecurelock', 'slock',
+                 'kscreenlocker_greet', 'xscreensaver-auth'}
+# udisks mounts USB sticks and external disks here (removable=0 is common on USB SSDs).
+LINUX_REMOVABLE_MOUNTS = ('/run/media/', '/media/', '/mnt/usb')
+
+
+def _linux_removable(device, mountpoint):
+    if any(str(mountpoint).startswith(prefix) for prefix in LINUX_REMOVABLE_MOUNTS):
+        return True
+    name = os.path.basename(str(device))
+    block = Path('/sys/class/block') / name
+    for flag in (block / 'removable', block.resolve().parent / 'removable'):  # a disk, or a partition's disk
+        try:
+            if flag.read_text().strip() == '1':
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _logind_locked():
+    session = os.environ.get('XDG_SESSION_ID')
+    if not session:
+        return False
+    import subprocess
+    try:
+        result = subprocess.run(['loginctl', 'show-session', session, '-p', 'LockedHint', '--value'],
+                                capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip() == 'yes'
 
 
 def make_watcher(trigger):

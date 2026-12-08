@@ -3,6 +3,7 @@
 No model, public tunnel, arbitrary RPC dispatch or second inference service.
 """
 import hmac
+import os
 import hashlib
 import json
 import secrets
@@ -118,7 +119,8 @@ class MobileServer:
             raise ValueError('Desative o acesso atual antes de mudar a rede.')
         address = tailscale_connection.local_ipv4()
         if not address:
-            raise ValueError('Conecte o Tailscale no Windows, atualize os endereços e tente novamente.')
+            where = 'no Windows' if os.name == 'nt' else 'neste computador (tailscale up)'
+            raise ValueError(f'Conecte o Tailscale {where}, atualize os endereços e tente novamente.')
         try:
             return self.start(host=address, port=port)
         except OSError as exc:
