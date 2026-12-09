@@ -492,7 +492,7 @@ class CancellationTests(Isolated):
         core = VernaCore(None, persistir=False)
         with patch.object(core, '_consultar_com_recuperacao', side_effect=execution.OperationStopped('timeout')) as request:
             answer = core.enviar_mensagem('test deadline')
-        self.assertIn('prazo excedido', answer)
+        self.assertIn('time limit ran out', answer)
         self.assertTrue(core._task_exhausted)
         self.assertEqual(core._stop_status, 'timeout')
         request.assert_called_once()

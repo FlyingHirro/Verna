@@ -157,6 +157,44 @@ class DesktopTaskOutcomeTests(unittest.TestCase):
         model.assert_not_called()
         self.assertEqual(workspace_store.get('task', task['id'])['status'], 'incomplete')
 
+    # `last_turn`: what the chat's "Continuar" button reads about the open conversation.
+    def last_turn(self):
+        response = self.bridge.workspace('last_turn', {'conversation_id': self.cid})
+        self.assertTrue(response['ok'], response)
+        return response['data']
+
+    def test_a_new_conversation_has_no_turn_to_continue(self):
+        self.assertEqual(self.last_turn(), {'conversation_id': self.cid, 'task_id': None, 'status': None,
+                                            'ui_request_id': None, 'ran': False, 'running': False})
+
+    def test_a_stopped_turn_is_reported_until_a_turn_completes(self):
+        def stopped(*_, **__):
+            self.core._cancelar_autonomo.set()  # The user pressed stop while the model answered.
+            return answer('Partial')
+        with patch.object(self.core, '_consultar_com_recuperacao', side_effect=stopped):
+            self.bridge._run_desktop_task(self.cid, 'Write a long text', ui_request_id=7)
+        turn = self.last_turn()
+        self.assertEqual((turn['status'], turn['ran'], turn['running'], turn['ui_request_id']),
+                         ('cancelled', True, False, 7))
+        self.run_task('Continuar', [answer('The rest.')])
+        self.assertEqual(self.last_turn()['status'], 'completed')
+
+    def test_newest_started_turn_wins_and_queued_cancellations_did_not_run(self):
+        now = time.time()
+        newer = workspace_store.save('task', {'conversation_id': self.cid, 'objective': 'B', 'status': 'cancelled',
+                                              'events': [], 'started': now})
+        # Finishing a resume rewrites the resumed task last; it is still the older turn.
+        workspace_store.save('task', {'conversation_id': self.cid, 'objective': 'A', 'status': 'resumed',
+                                      'events': [{'kind': 'started'}], 'finished': now - 5, 'started': now - 10})
+        turn = self.last_turn()
+        self.assertEqual((turn['task_id'], turn['status'], turn['ran']), (newer['id'], 'cancelled', False))
+        workspace_store.save('task', {'conversation_id': self.cid + 1, 'objective': 'C', 'status': 'running',
+                                      'events': [], 'started': now + 1})
+        self.assertFalse(self.last_turn()['running'])
+        workspace_store.update('task', newer['id'], {'status': 'queued'})
+        self.assertTrue(self.last_turn()['running'])
+
+
 from tests.inference_isolation import isolate_module  # noqa: E402  (unittest-proof isolation)
 
 isolate_module(globals())

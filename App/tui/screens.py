@@ -53,6 +53,8 @@ def recent_rows(conversations, n: int = RECENT) -> list:
         if not isinstance(conv, dict) or conv.get('id') is None:
             continue
         parts = [_when(conv.get('atualizado_em') or conv.get('updated_at'))]
+        if conv.get('task_status') == 'interrupted':  # Last night's run died: say so, and how to resume.
+            parts.insert(0, 'interrupted · send "continue"')
         count = conv.get('messages', conv.get('mensagens'))
         if isinstance(count, int):
             parts.append(f'{count} messages')

@@ -420,6 +420,18 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual(self.message(client['client_id'], autonomous='yes').status_code, 400)
         self.engine._run_desktop_task.assert_not_called()
 
+    def test_autonomous_turns_run_at_yolo_unless_read_only(self):
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        for requested, expected in (('ask', 'yolo'), ('trusted_project', 'yolo'), ('read_only', 'read_only')):
+            reply = self.message(client['client_id'], permission=requested, autonomous=True)
+            self.assertEqual(reply.status_code, 202, reply.text)
+            stream.next('finished')
+            self.assertEqual(self.calls[-1]['permission_level'], expected)
+        self.message(client['client_id'], permission='ask')
+        stream.next('finished')
+        self.assertEqual(self.calls[-1]['permission_level'], 'ask')  # Chat turns keep the chosen level.
+
     # --- approvals ---------------------------------------------------------
 
     def test_confirm_goes_only_to_requesting_client_and_answer_flows_back(self):
@@ -568,7 +580,7 @@ class LocalHostTests(unittest.TestCase):
         response = self.http('POST', '/v1/conversation', {'client_id': client['client_id'], 'action': 'rename',
                                                           'title': 'New title'})
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.json()['error'], 'Could not rename the conversation. Check the Verna app for details.')
+        self.assertEqual(response.json()['error'], 'Could not rename the conversation. Título inválido para a conversa.')
 
     def test_engine_refusals_reach_clients_in_english(self):
         client = self.session()
@@ -578,10 +590,10 @@ class LocalHostTests(unittest.TestCase):
         self.assertEqual(response.json()['error'], 'Wait for the current answer to finish.')
         self.engine.descarregar_modelo.return_value = {'ok': False, 'error': 'Falha estranha no llama.cpp'}
         error = self.http('POST', '/v1/model', {'unload': True}).json()['error']
-        self.assertEqual(error, 'Could not change the model. Check the Verna app for details.')
+        self.assertEqual(error, 'Could not change the model. Falha estranha no llama.cpp')
         cases = [('Aguarde a resposta terminar para desativar a skill.', 'Wait for the answer to finish before changing skills.'),
                  ('A skill review não está ativa.', 'That skill is not active.'),
-                 ('Erro desconhecido', 'Could not change the skill. Check the Verna app for details.')]
+                 ('Erro desconhecido', 'Could not change the skill. Erro desconhecido')]
         for engine_error, expected in cases:
             self.engine.alternar_skill.return_value = {'ok': False, 'active': [], 'error': engine_error}
             response = self.http('POST', '/v1/skill', {'client_id': client['client_id'], 'name': 'review', 'active': False})
@@ -607,6 +619,27 @@ class LocalHostTests(unittest.TestCase):
             confirm = stream.next('confirm')['data']
             self.assertEqual(errors.get(timeout=5), 'timeout')
         stream.next('confirm_closed', where=lambda d: d['id'] == confirm['id'])
+
+    def test_stop_cancels_the_task_before_its_approval_wakes_it(self):
+        from tools import execution_control
+        client = self.session()
+        stream = self.stream(client['client_id'])
+        order = queue.Queue()
+        self.engine.cancelar_modo_autonomo.side_effect = lambda *a, **kw: order.put('cancel') or True
+
+        def run(cid, *args, **kw):
+            try:
+                kw['channel'].confirm('task-1', cid, 'fetch_page', {'url': 'https://a.example'})
+                order.put('declined')  # Would let the task call the model again.
+            except execution_control.OperationStopped as exc:
+                order.put(exc.status)
+            return 'done'
+
+        self.engine._run_desktop_task.side_effect = run
+        self.message(client['client_id'])
+        stream.next('confirm')
+        self.host.stop()
+        self.assertEqual([order.get(timeout=5), order.get(timeout=5)], ['cancel', 'cancelled'])
 
     def test_disconnect_cancels_running_task(self):
         self.release.clear()

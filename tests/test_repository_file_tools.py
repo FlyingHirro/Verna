@@ -51,11 +51,33 @@ class RepositoryFileToolsTests(unittest.TestCase):
         self.path.write_bytes(b'original')
         token = self.call('read')['revision']
         self.path.write_bytes(b'outside')
-        for action, args in [('edit', {'find': 'outside', 'replacement': 'model'}),
-                             ('write', {'text': 'model', 'overwrite': True}), ('append', {'text': 'model'})]:
+        for action, args in [('write', {'text': 'model', 'overwrite': True}), ('append', {'text': 'model'})]:
             with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'File changed since expected_revision'):
                 self.call(action, expected_revision=token, **args)
             self.assertEqual(self.path.read_bytes(), b'outside')
+        # A find edit is refused too, with a fresh revision to retry with (the find must still match).
+        conflict = self.call('edit', find='outside', replacement='model', expected_revision=token)
+        self.assertEqual(conflict['status'], 'conflict')
+        self.assertIn('File changed since expected_revision', conflict['error'])
+        self.assertNotEqual(conflict['revision'], token)
+        self.assertEqual(self.path.read_bytes(), b'outside')
+
+    def test_revision_stale_only_through_own_edits_is_accepted(self):
+        self.path.write_bytes(b'one two')
+        token = self.call('read')['revision']
+        self.call('edit', find='one', replacement='ONE', expected_revision=token)
+        # The model reuses the token from before its own edit: nothing else touched the file.
+        self.call('edit', find='two', replacement='TWO', expected_revision=token)
+        self.assertEqual(self.path.read_bytes(), b'ONE TWO')
+
+    def test_revision_stale_through_an_outside_change_is_still_refused(self):
+        self.path.write_bytes(b'one two')
+        token = self.call('read')['revision']
+        self.call('edit', find='one', replacement='ONE', expected_revision=token)
+        self.path.write_bytes(b'ONE two outside')
+        conflict = self.call('edit', find='two', replacement='TWO', expected_revision=token)
+        self.assertEqual(conflict['status'], 'conflict')
+        self.assertEqual(self.path.read_bytes(), b'ONE two outside')
 
     def test_revision_is_path_bound_and_unknown_refs_require_reread(self):
         self.path.write_bytes(b'one')

@@ -229,6 +229,13 @@ StatusNote {
     margin: 0 0 1 0;
 }
 
+/* Under a stopped / cut-short turn's status line: click (or ctrl+r) to resume. */
+ContinueOffer {
+    width: auto;
+    height: 1;
+    margin: 0 0 1 1;
+}
+
 #chat-main #dock {
     margin: 1 0 0 0;
 }

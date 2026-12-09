@@ -135,14 +135,32 @@ def _install_path():
     return 0
 
 
-def _install_link(install, launcher) -> int:
+def _install_desktop():
+    """Linux: the desktop window in the application menu (verna.desktop) and verna-desktop on PATH."""
+    if os.name == 'nt':
+        print('On Windows, start the desktop app with .venv\\Scripts\\python.exe App\\verna_ui_bridge.py.')
+        return 0
+    from App.cli import install
+    launcher = Path(PASTA_PROJETO_VERNA) / 'bin' / 'verna-desktop'
+    icon = Path(PASTA_PROJETO_VERNA) / 'App' / 'ui' / 'verna-logo.png'
+    try:
+        written = install.install_desktop_entry(launcher, icon)
+    except OSError as exc:
+        _error(f'could not write the application menu entry ({exc}).')
+        return 1
+    print('Added Verna to the application menu (verna.desktop).' if written
+          else 'Verna is already in the application menu.')
+    return _install_link(install, launcher, 'verna-desktop')
+
+
+def _install_link(install, launcher, name='verna') -> int:
     folder = Path.home() / '.local' / 'bin'
     try:
-        added = install.link_into_user_bin(str(launcher), folder)
+        added = install.link_into_user_bin(str(launcher), folder, name)
     except OSError as exc:
-        _error(f'could not link verna into {folder} ({exc}).')
+        _error(f'could not link {name} into {folder} ({exc}).')
         return 1
-    print(f'Linked {folder / "verna"} -> {launcher}.' if added else f'{folder / "verna"} already links to Verna.')
+    print(f'Linked {folder / name} -> {launcher}.' if added else f'{folder / name} already links to Verna.')
     if not install.on_path(folder):
         print(f'{folder} is not on your PATH yet: add  export PATH="$HOME/.local/bin:$PATH"  to ~/.profile '
               'and open a new terminal.')
@@ -207,6 +225,8 @@ def main(argv=None, *, connect=None, folder=None, engine_log=None) -> int:
         return setup.run(options.setup_args)
     if options.install_path:
         return _install_path()
+    if options.install_desktop:
+        return _install_desktop()
     if options.replay:
         return _replay(options, engine_log)
     if options.print_mode and not (options.prompt or '').strip() and not _piped(sys.stdin):
@@ -253,6 +273,9 @@ def _run(options, out, connect, folder) -> int:
         return 1
     except KeyboardInterrupt:
         return 130
+    except Exception as exc:  # A database lock or a permission error read as a raw traceback.
+        _error(f'could not start the Verna engine: {type(exc).__name__}: {exc}')
+        return 1
     session = None
     try:
         try:

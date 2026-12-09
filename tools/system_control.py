@@ -40,12 +40,42 @@ def run_open_app(args: dict) -> str:
         return "Error: no app/path provided"
 
     try:
-        os.startfile(name)  # Windows-only
+        if os.name == "nt":
+            os.startfile(name)  # Windows-only
+        else:
+            _open_posix(name)
         return f"Opened '{name}'"
     except FileNotFoundError:
         return f"Error: '{name}' not found"
     except Exception as e:
         return f"Error opening '{name}': {type(e).__name__}: {e}"
+
+
+def _open_posix(name):
+    """A path opens in its default app; a command on PATH or an installed .desktop app starts."""
+    import shlex
+    import shutil
+    from tools import desktop_os
+    path = os.path.expanduser(name)
+    if os.path.exists(path):
+        desktop_os.open_path(path)
+        return
+    argv = shlex.split(name)
+    if argv and shutil.which(argv[0]):
+        desktop_os.start_detached(argv)
+        return
+    launcher = shutil.which("gtk-launch")
+    desktop_id = name[:-len(".desktop")] if name.endswith(".desktop") else name
+    if launcher and _desktop_entry_exists(desktop_id):
+        desktop_os.start_detached([launcher, desktop_id])
+        return
+    raise FileNotFoundError(name)
+
+
+def _desktop_entry_exists(desktop_id):
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    dirs = [data_home] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    return any(os.path.isfile(os.path.join(d, "applications", desktop_id + ".desktop")) for d in dirs if d)
 
 
 # --- volume_control ---------------------------------------------------------
@@ -96,6 +126,8 @@ def _obter_interface_volume():
 
 
 def run_volume_control(args: dict) -> str:
+    if os.name != "nt":
+        return _volume_posix(args)
     if not _PYCAW_DISPONIVEL:
         return "pycaw não está instalado. Rode: pip install pycaw comtypes"
 
@@ -135,13 +167,65 @@ def run_volume_control(args: dict) -> str:
     return "Ação inválida. Use 'get', 'set', 'mute' ou 'unmute'."
 
 
+def _volume_posix(args: dict) -> str:
+    """Linux: the default output through PipeWire (wpctl), else PulseAudio (pactl)."""
+    import re
+    import shutil
+    import subprocess
+    acao = str(args.get("acao", "")).strip().lower()
+    if acao not in {"get", "set", "mute", "unmute"}:
+        return "Ação inválida. Use 'get', 'set', 'mute' ou 'unmute'."
+    nivel = None
+    if acao == "set":
+        if args.get("nivel") is None:
+            return "Nenhum nível foi fornecido. Use 'nivel' entre 0 e 100."
+        try:
+            nivel = max(0, min(100, int(args.get("nivel"))))
+        except (TypeError, ValueError):
+            return f"Nível inválido: '{args.get('nivel')}'. Deve ser um número entre 0 e 100."
+
+    def run(*argv):
+        return subprocess.run(argv, capture_output=True, text=True, timeout=5, check=True).stdout
+
+    try:
+        if shutil.which("wpctl"):
+            sink = "@DEFAULT_AUDIO_SINK@"
+            if acao == "get":
+                output = run("wpctl", "get-volume", sink)  # "Volume: 0.40 [MUTED]"
+                match = re.search(r"Volume:\s*([\d.]+)", output)
+                if not match:
+                    return f"Não foi possível ler o volume: {output.strip()}"
+                return f"Volume atual: {round(float(match.group(1)) * 100)}%{' (mudo)' if 'MUTED' in output else ''}"
+            if acao == "set":
+                run("wpctl", "set-volume", sink, f"{nivel / 100:.2f}")
+            else:
+                run("wpctl", "set-mute", sink, "1" if acao == "mute" else "0")
+        elif shutil.which("pactl"):
+            sink = "@DEFAULT_SINK@"
+            if acao == "get":
+                volume = re.search(r"(\d+)%", run("pactl", "get-sink-volume", sink))
+                muted = "yes" in run("pactl", "get-sink-mute", sink).lower()
+                return f"Volume atual: {volume.group(1) if volume else '?'}%{' (mudo)' if muted else ''}"
+            if acao == "set":
+                run("pactl", "set-sink-volume", sink, f"{nivel}%")
+            else:
+                run("pactl", "set-sink-mute", sink, "1" if acao == "mute" else "0")
+        else:
+            return "Nenhum controle de volume encontrado: instale wireplumber (wpctl) ou pulseaudio-utils (pactl)."
+    except (OSError, subprocess.SubprocessError) as e:
+        detail = getattr(e, "stderr", "") or ""
+        return f"Não foi possível acessar o controle de volume: {type(e).__name__}: {e} {detail}".strip()
+    return {"set": f"Volume ajustado para {nivel}%", "mute": "Volume mudo.",
+            "unmute": "Volume ativado (desmutado)."}[acao]
+
+
 # --- take_screenshot ---------------------------------------------------------
 # Usa PIL.ImageGrab, que já vem com o Pillow — sem binário externo necessário.
 # Só captura e salva; não há modelo de visão plugado ainda, então a Verna não
 # "vê" o conteúdo, apenas gera o arquivo.
 
 try:
-    from PIL import ImageGrab
+    from PIL import ImageGrab  # noqa: F401  (availability check; capture is in tools.desktop_os)
     _PILLOW_DISPONIVEL = True
 except ImportError:
     _PILLOW_DISPONIVEL = False
@@ -182,7 +266,8 @@ def run_take_screenshot(args: dict) -> str:
     caminho = os.path.join(PASTA_SCREENSHOTS, nome_arquivo)
 
     try:
-        imagem = ImageGrab.grab()
+        from tools import desktop_os
+        imagem = desktop_os.grab_screen()  # Pillow's grab under Wayland sees only XWayland windows
         imagem.save(caminho)
     except Exception as e:
         return f"Erro ao capturar a tela: {type(e).__name__}: {e}"

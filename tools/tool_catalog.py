@@ -7,7 +7,11 @@ DEFAULT_TOOLS = frozenset({'execute_code', 'file_ops', 'interactive_menu', 'skil
 # Preloaded while a project or terminal working folder is active: coding turns
 # need them at once, and loading one mid-conversation changes the tool header
 # that templates render before the history, so llama.cpp rereads everything.
-WORKSPACE_TOOLS = frozenset({'run_command', 'run_tests', 'update_plan'})
+# process_session (polling a backgrounded command) and the task tools were loaded mid-run
+# 17 times in real sessions, each a full re-read of ~70 s at 90K tokens; ~950 tokens of
+# schema per request is cheaper.
+WORKSPACE_TOOLS = frozenset({'run_command', 'run_tests', 'update_plan', 'process_session',
+                             'task_checkpoint', 'task_progress'})
 
 SCHEMA = {'type': 'function', 'function': {
     'name': 'load_tools',

@@ -275,7 +275,7 @@ def run(args: dict) -> str:
     shell = args.get('shell', 'auto')
     report = _launch(shell_argv(command, shell), timeout, args)
     report = retry_in_bash(command, shell, report, lambda argv: _launch(argv, timeout, args))
-    return process_session.encode_report(report)
+    return process_session.encode_report(process_session.pipe_warning(command, report))
 
 
 def retry_in_bash(command, shell, report, launch):

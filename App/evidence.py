@@ -53,6 +53,15 @@ def facts(core):
                 if path not in covered and path in current:
                     covered.add(path)
                     evidence.append({'kind': 'tests', 'path': path, 'sha256': current.get(path)})
+    for receipt in getattr(state, 'static_receipts', {}).values():
+        project = Path(str(receipt.get('project') or '')).resolve()
+        inside = [p for p in changed if Path(p).is_relative_to(project)]
+        fresh = all(receipt.get('snapshot', {}).get(p) == current.get(p) for p in inside)
+        ledger['checks'].append({'kind': 'static', 'project': str(project), 'mode': receipt.get('mode'),
+                                 'passed': bool(receipt.get('passed')), 'current': fresh,
+                                 'issues': receipt.get('issues', 0)})
+        if receipt.get('passed') and fresh:
+            evidence.append({'kind': 'static', 'project': str(project), 'mode': receipt.get('mode')})
     ledger['uncovered'] = [p for p in changed if p not in covered]
     if not changed:
         verification = 'not_applicable'

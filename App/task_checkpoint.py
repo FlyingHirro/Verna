@@ -35,7 +35,8 @@ def is_resume_request(text):
     if not isinstance(text, str):
         return False
     return bool(re.match(r'^\s*(?:(?:please|por favor|pode)\s+)?'
-                         r'(?:continue|continuar|resume|retome|retomar|prossiga|'
+                         r'(?:continue|continuar|resume|retome|retomar|prossiga|keep\s+(?:going|working)|'
+                         r'go\s+on|carry\s+on|'
                          r'pick\s+up\s+where\s+(?:we|you)\s+left\s+off)\b',
                          text, re.IGNORECASE))
 

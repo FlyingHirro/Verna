@@ -23,6 +23,10 @@ MAX_HISTORICO_TOKENS = 62816
 # room once lets the next several turns append to a cached prefix instead of
 # re-trimming, and re-prefilling, on every tool call.
 PRUNE_HEADROOM = 0.25
+# A large window freed only a quarter: at 200K tokens compaction then fired every ~7 minutes
+# and each one re-read ~70K tokens (a quarter of a long run's busy time). Free more at once.
+PRUNE_HEADROOM_LARGE = 0.5
+LARGE_HISTORY_BUDGET = 64000  # tokens of history budget from which PRUNE_HEADROOM_LARGE applies
 
 # Share of the model window at which live compaction fires: _model_payload trims
 # history once the projected prompt (history + handoff blocks + tool schemas +
@@ -189,7 +193,8 @@ class ContextBudgetMixin:
         retained, removed = [], []
         target = budget
         if total + blocks > budget:
-            target = budget - int(max(0, budget - system_size) * PRUNE_HEADROOM)
+            headroom = PRUNE_HEADROOM_LARGE if budget >= LARGE_HISTORY_BUDGET else PRUNE_HEADROOM
+            target = budget - int(max(0, budget - system_size) * headroom)
         for index, group in enumerate(groups):
             if (total + blocks > target and index < len(groups) - 1
                     and not any(m is self._mensagem_tarefa or m.get('_workspace_context')

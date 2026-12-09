@@ -17,7 +17,8 @@ def command(config,profile=None):
           '--no-webui','--offline','-c',str(p.get('runtime_context',config.get('default_context',32768))),'-np','1','--log-verbosity','2','--jinja',
           '--reasoning-format','deepseek','--flash-attn',runtime['flash_attention'],
           '-b',str(runtime['batch_size']),'-ub',str(runtime['ubatch_size']),
-          '-ngl',str(runtime['gpu_layers']),'--cache-type-k',runtime['cache_type_k'],'--cache-type-v',runtime['cache_type_v']]
+          '-ngl',str(runtime['gpu_layers']),'--cache-type-k',runtime['cache_type_k'],'--cache-type-v',runtime['cache_type_v'],
+          '--load-mode',runtime['load_mode']]
     if config.get('runtime_device'):
         args += ['--device', config['runtime_device']]
     if runtime['inkling2_cpu_non_loop_experts'] and p.get('architecture') == 'inkling2_loop':
@@ -339,7 +340,9 @@ class EmbeddingRuntimeDriver(RuntimeDriver):
         args=[c['executable'],'--model',e['model'],'--alias',e['alias'],
               '--host',c['host'],'--port',str(e['port']),'--no-webui','--offline',
               '--embedding','--pooling','mean','-ngl','0','-c',str(e.get('context',2048)),
-              '-b',str(e.get('context',2048)),'-ub',str(e.get('context',2048)),'-np','1']
+              '-b',str(e.get('context',2048)),'-ub',str(e.get('context',2048)),'-np','1',
+              # Same reason as the chat runner: with -ngl 0 big batches still run on the GPU.
+              '--load-mode',{**RUNTIME_DEFAULTS,**c.get('runtime',{})}['load_mode']]
         folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
         (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
         env=os.environ.copy();env.pop('GGML_BACKEND_PATH',None)

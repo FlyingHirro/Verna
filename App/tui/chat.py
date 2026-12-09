@@ -25,11 +25,16 @@ INCOMPLETE_TEXT = {
     'plan_pending': 'Finished with plan steps still pending.',
     '': 'Finished, but Verna marked the task incomplete.',
 }
-from App.tui.widgets import (NARROW_WIDTH, QUEUED_TEXT, PromptInput, Transcript,
-                             is_plan_tool, tool_key)
+from App.tui.widgets import (CONTINUE_KEY, NARROW_WIDTH, QUEUED_TEXT, ContinueOffer, PromptInput,
+                             Transcript, is_plan_tool, tool_key)
 
 PLACEHOLDER = 'Ask a follow-up…'
 SERVICES_TICK_SECONDS = 3  # How often the side panel's "running for" times refresh.
+# Past this, stopping a turn needs a second press: one Esc too many ended multi-hour runs.
+LONG_TURN_SECONDS = 120
+CONFIRM_PRESS_SECONDS = 3.0
+# A turn that ended with one of these offers Continue (App.tui.widgets.ContinueOffer).
+CONTINUE_STATUSES = frozenset({'cancelled', 'interrupted', 'incomplete', 'error'})
 
 
 class ChatScreen(Screen):
@@ -42,6 +47,7 @@ class ChatScreen(Screen):
         Binding('pagedown', "scroll_transcript('page_down')", 'scroll down', priority=True, show=False),
         Binding('ctrl+home', "scroll_transcript('scroll_home')", 'top', priority=True, show=False),
         Binding('ctrl+end', "scroll_transcript('scroll_end')", 'bottom', priority=True, show=False),
+        Binding(CONTINUE_KEY, 'continue_turn', 'continue', priority=True, show=False),
     ]
 
     def __init__(self, **kwargs):
@@ -53,6 +59,7 @@ class ChatScreen(Screen):
         self.busy = False
         self.interrupting = False
         self.task_status = None    # 'queued' (behind another request) / 'waiting' / None.
+        self._continue_offer = None  # The newest stopped turn's ContinueOffer, while it stands.
 
     def compose(self) -> ComposeResult:
         yield Ribbon(id='ribbon')
@@ -127,6 +134,8 @@ class ChatScreen(Screen):
     def _tick_services(self) -> None:
         if self.services.running:
             self._refresh_side()
+        if self.busy and self.activity_text():
+            self.show_hints()  # Keeps the elapsed time and last-output age current.
 
     def _refresh_side(self) -> None:
         refresh_side = getattr(self.app, 'refresh_info', None)
@@ -156,11 +165,25 @@ class ChatScreen(Screen):
     def show_hints(self) -> None:
         state = self.hint_state()
         keys = ()
-        if state == 'waiting':
+        if state == 'idle' and self.continue_offered:
+            keys = [(CONTINUE_KEY, 'continue')]
+        elif state == 'waiting':
             prompt = next(iter(self.query('#prompt')), None)
             typing = prompt is not None and prompt.text.strip() and not self.app.active_card().has_focus
             keys = [('tab', 'to answer')] if typing else self.app.active_card().hint_keys()
-        self.hints.show(getattr(self.app, 'mode', 'chat'), state, keys)
+        self.hints.show(getattr(self.app, 'mode', 'chat'), state, keys, self.activity_text())
+
+    def activity_text(self) -> str:
+        """'working 7h12m · last output 40s ago': in the morning, tells a long run from a stuck one."""
+        running = self.turn_seconds() if hasattr(self, 'app') else None
+        if running is None or running < 60:
+            return ''
+        from App.tui.cost import duration
+        text = f'working {duration(running)}'
+        last = getattr(self, '_last_event_at', None)
+        if last is not None and time.monotonic() - last >= 30:
+            text += f' · last output {duration(time.monotonic() - last)} ago'
+        return text
 
     def on_text_area_changed(self, event) -> None:
         if self.busy:
@@ -174,12 +197,34 @@ class ChatScreen(Screen):
 
     # --- turn lifecycle ---------------------------------------------------------
 
+    @property
+    def continue_offered(self) -> bool:
+        offer = self._continue_offer
+        return offer is not None and offer.is_attached
+
+    def offer_continue(self) -> None:
+        """Put the Continue control under the turn that just ended; an older one goes away."""
+        self.retire_continue()
+        self._continue_offer = self.transcript.continue_offer()
+        self.show_hints()
+
+    def retire_continue(self) -> None:
+        """Take the Continue control away (a new turn starts, or it was used)."""
+        offer, self._continue_offer = self._continue_offer, None
+        if offer is None:
+            return
+        if offer.is_attached:
+            offer.remove()
+        if self.is_mounted:
+            self.show_hints()
+
     def begin_turn(self, text: str) -> None:
+        self.retire_continue()  # Only the newest stopped turn offers Continue.
         card = getattr(self.app, '_local_card', None)
         if card is not None and not card.done:
             card.answer('keep')  # A new message instead of y: the plan card stands down.
         self._turn_steps = []
-        self._turn_started = time.monotonic()
+        self._turn_started = self._last_event_at = time.monotonic()
         self._started.clear()
         self._answered = False
         self._queued_shown = False
@@ -190,6 +235,7 @@ class ChatScreen(Screen):
     def turn_finished(self, result) -> None:
         transcript = self.transcript
         status = result.status
+        stopped_by_user = self.interrupting  # Esc was pressed; set_busy below clears it.
         if not self._answered and result.text and status in ('completed', 'incomplete'):
             transcript.answer_delta(result.text)  # A result with no streamed text (e.g. from a tool).
         transcript.end_turn()
@@ -201,8 +247,14 @@ class ChatScreen(Screen):
         if self.services.running:  # A turn's commands stop with it.
             self.services.clear()
             self._refresh_side()
-        if status in ('cancelled', 'interrupted'):
-            transcript.status('Interrupted.', 'warning')
+        if status == 'cancelled' or (status == 'interrupted' and stopped_by_user):
+            transcript.status('Stopped.', 'warning')
+        elif status == 'interrupted':
+            # Not the user: the engine went away (crash, restart, or the terminal that runs it quit).
+            transcript.status(f'The engine stopped mid-task. Continue ({CONTINUE_KEY}) resumes from the saved '
+                              'progress.', 'warning')
+        if status in ('cancelled', 'interrupted') and getattr(self.app, 'changes_count', 0):
+            transcript.status(f'{self.app.changes_count} files changed so far · /changes to review · /undo')
         elif status == 'incomplete':
             transcript.status(INCOMPLETE_TEXT.get(getattr(result, 'reason', ''), INCOMPLETE_TEXT['']), 'warning')
         elif status == 'error':
@@ -215,6 +267,17 @@ class ChatScreen(Screen):
                 transcript.status(line)
         if status == 'completed' and getattr(self.app, 'mode', None) == 'plan':
             self.app.show_plan_card(getattr(self, '_turn_steps', []))
+        if status in CONTINUE_STATUSES:
+            self.offer_continue()
+        else:
+            self.retire_continue()
+
+    def turn_seconds(self):
+        """How long the running turn has been going, or None when idle."""
+        started = getattr(self, '_turn_started', None)
+        if started is None or not self.app.runner.busy:
+            return None
+        return time.monotonic() - started
 
     def add_receipt(self) -> None:
         """The turn's receipt line: time, model rounds, tokens, cache (App.tui.cost)."""
@@ -227,6 +290,7 @@ class ChatScreen(Screen):
         self.transcript.receipt(receipt_text(rounds, seconds))
 
     def turn_event(self, event: dict) -> None:
+        self._last_event_at = time.monotonic()
         kind = event.get('kind')
         data = event.get('data') if isinstance(event.get('data'), dict) else {}
         transcript = self.transcript
@@ -242,6 +306,11 @@ class ChatScreen(Screen):
                 elif sub == 'reset':
                     self._answered = False  # A final result with no new deltas still shows.
                     transcript.answer_reset()
+                elif sub == 'keep':
+                    # Text shown before tool calls stays; it is not the answer, so a final
+                    # result with no new deltas still shows.
+                    self._answered = False
+                    transcript.answer_keep()
                 elif sub == 'context':
                     self.ribbon.set_context(data.get('used'), data.get('maximum'), data.get('rate'))
                 elif sub == 'round':
@@ -328,6 +397,15 @@ class ChatScreen(Screen):
         runner = self.app.runner
         if not runner.busy:
             return
+        running = self.turn_seconds()
+        if running is not None and running >= LONG_TURN_SECONDS and not self.interrupting:
+            now = time.monotonic()
+            if now - getattr(self, '_stop_armed', 0.0) > CONFIRM_PRESS_SECONDS:
+                self._stop_armed = now
+                from App.tui.cost import duration
+                self.app.notify(f'Press Esc again to stop the task (running {duration(running)}).',
+                                timeout=CONFIRM_PRESS_SECONDS)
+                return
         self.interrupting = True
         self.show_hints()
         start = getattr(self.app, 'in_thread', None)
@@ -335,6 +413,15 @@ class ChatScreen(Screen):
             start(runner.cancel, 'cancel')  # A daemon thread: quitting never waits for it.
         else:
             threading.Thread(target=runner.cancel, name='verna-tui-cancel', daemon=True).start()
+
+    def action_continue_turn(self) -> None:
+        """Ctrl+R: the same as clicking the Continue control."""
+        self.app.continue_answer()
+
+    def on_continue_offer_pressed(self, message: ContinueOffer.Pressed) -> None:
+        message.stop()
+        if message.control is self._continue_offer:  # An older, retired one does nothing.
+            self.app.continue_answer()
 
     def action_scroll_transcript(self, how: str) -> None:
         """PageUp / PageDown / Ctrl+Home / Ctrl+End: scroll the conversation (scrolling up stops

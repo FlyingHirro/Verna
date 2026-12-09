@@ -38,6 +38,10 @@ class TempData(unittest.TestCase):
                                                  'instance': 'terminal', 'started': time.time()}), encoding='utf-8')
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
 class DesktopHostTests(TempData):
     def make_api(self):
         with patch('App.workspace_features.VoiceService'):
@@ -54,6 +58,7 @@ class DesktopHostTests(TempData):
             api.start_services()
         self.addCleanup(api.stop_services)
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_start_services_starts_and_registers_host(self):
         api = self.make_api()
         self.start(api)
@@ -70,6 +75,7 @@ class DesktopHostTests(TempData):
         self.assertFalse(self.registration.exists())
         self.assertFalse(api._host_retry.is_alive())
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_desktop_does_not_load_when_cli_host_live(self):
         self.write_cli_registration()
         api = self.make_api()
@@ -94,6 +100,7 @@ class DesktopHostTests(TempData):
             self.assertTrue(api.salvar_configuracao_modelo({'model': 'C:/models/x.gguf', 'load': False})['ok'])
             update.assert_called_once()
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_backend_switch_and_strata_update_refused_while_cli_owner_live(self):
         from tools import backend_updates as updates
         self.write_cli_registration()
@@ -109,12 +116,14 @@ class DesktopHostTests(TempData):
             self.assertTrue(api.iniciar_atualizacao('llamacpp')['ok'])
             start.assert_called_once()
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_backend_switch_allowed_without_cli_owner(self):
         api = self.make_api()
         with patch('tools.inference_backend.switch', return_value={'backend': 'strata', 'preset': 'Qwen'}) as switch:
             self.assertEqual(api.definir_backend('strata', 'Qwen'), {'ok': True, 'backend': 'strata', 'preset': 'Qwen'})
         switch.assert_called_once_with('strata', 'Qwen')
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_terminal_tasks_hosted_by_desktop_are_not_blocked(self):
         self.write_cli_registration()
         api = self.make_api()
@@ -125,6 +134,7 @@ class DesktopHostTests(TempData):
             self.assertEqual(api._run_desktop_task(cid, 'hi'), NOTICE)
             run.assert_called_once()
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_no_notice_without_cli_owner(self):
         api = self.make_api()
         self.assertIsNone(api._cli_owner_notice())
@@ -133,6 +143,7 @@ class DesktopHostTests(TempData):
         self.registration.write_text(json.dumps({'pid': os.getppid(), 'owner': 'desktop', 'started': time.time()}), encoding='utf-8')
         self.assertIsNone(api._cli_owner_notice())
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_desktop_takes_over_registration_after_cli_exits(self):
         self.write_cli_registration()
         api = self.make_api()
@@ -150,6 +161,7 @@ class DesktopHostTests(TempData):
         self.assertEqual((saved['owner'], saved['instance']), ('desktop', api._local_host.instance))
         self.assertIsNone(api._cli_owner_notice())
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_resume_refused_while_cli_owner_live(self):
         self.write_cli_registration()
         api = self.make_api()
@@ -163,6 +175,7 @@ class DesktopHostTests(TempData):
         self.assertNotIn('resume_from_status', store.get('task', task['id']))
         run.assert_not_called()
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_routine_marked_missed_not_consumed_while_cli_owner_live(self):
         self.write_cli_registration()
         api = self.make_api()
@@ -181,6 +194,7 @@ class DesktopHostTests(TempData):
         self.assertNotIn('last_run', saved)
         self.assertEqual(chats.listar_conversas(), [])
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_retry_thread_starts_even_if_first_register_fails(self):
         api = self.make_api()
         with patch.object(api._local_host, 'register', side_effect=[PermissionError('busy')] + [True] * 1000) as register, \
@@ -192,6 +206,7 @@ class DesktopHostTests(TempData):
                 time.sleep(0.02)
             self.assertGreaterEqual(register.call_count, 2)
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_retry_failure_logged_once_per_distinct_failure(self):
         api = self.make_api()
         failures = [PermissionError('busy')] * 5 + [OSError('disk')] * 3

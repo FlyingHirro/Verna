@@ -302,6 +302,50 @@ class StatusNote(Block):
         return Text(self.text, style=colour if self.tone != 'muted' else f'italic {colour}')
 
 
+CONTINUE_TEXT = 'Continue'  # Sent by the Continue control; the host resumes the paused task
+CONTINUE_KEY = 'ctrl+r'     # (App.task_checkpoint.is_resume_request).
+
+
+class ContinueOffer(Block):
+    """A stopped, cut-short or failed turn's Continue control, under its status line. A click
+    (or ``CONTINUE_KEY``) posts ``Pressed``; the chat screen sends ``CONTINUE_TEXT`` as the
+    next message. Only the newest such turn has one (``ChatScreen.offer_continue``)."""
+
+    class Pressed(Message):
+        def __init__(self, offer: 'ContinueOffer'):
+            super().__init__()
+            self.offer = offer
+
+        @property
+        def control(self) -> 'ContinueOffer':
+            return self.offer
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.hovered = False
+
+    def content(self, colours):
+        from App.tui.glyphs import g
+        back = colours['primary'] if self.hovered else colours['verna-highlight']
+        fore = colours['background'] if self.hovered else colours['primary']
+        line = Text(no_wrap=True)
+        line.append(f" {g('closed')} Continue ", style=f'bold {fore} on {back}')
+        line.append(f'  {CONTINUE_KEY}', style=colours['verna-faint'])
+        return line
+
+    def on_enter(self, event) -> None:
+        self.hovered = True
+        self.refresh()
+
+    def on_leave(self, event) -> None:
+        self.hovered = False
+        self.refresh()
+
+    def on_click(self, event) -> None:
+        event.stop()
+        self.post_message(self.Pressed(self))
+
+
 class CommandOutput(Block):
     """What a slash command printed (``/status``, ``/model``…), as a quiet block."""
 
@@ -854,6 +898,10 @@ class Transcript(VerticalScroll):
         if self._answer is not None:
             self._answer.reset()
 
+    def answer_keep(self) -> None:
+        """The streamed text stays as it is; the next round's text starts a new block."""
+        self._close_answer()
+
     # --- thinking ------------------------------------------------------------
 
     def thinking(self, text: str) -> None:
@@ -978,6 +1026,10 @@ class Transcript(VerticalScroll):
     def status(self, text: str, tone: str = 'muted') -> StatusNote:
         self._close_answer()
         return self._add(StatusNote(text, tone))
+
+    def continue_offer(self) -> ContinueOffer:
+        self._close_answer()
+        return self._add(ContinueOffer())
 
     def command_output(self, text: str) -> CommandOutput:
         self._close_answer()

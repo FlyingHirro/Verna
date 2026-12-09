@@ -201,7 +201,7 @@ class RuntimeHarnessTests(unittest.TestCase):
              patch('App.verna_core.dispatch') as dispatch:
             answer = core.enviar_mensagem('Explain this')
         self.assertIn('Visible partial answer', answer)
-        self.assertIn('interrompida', answer)
+        self.assertIn('Answer stopped', answer)
         self.assertEqual(save.call_args.args, (123, 'assistant', answer))
         self.assertEqual(factory.call_count, 1)
         dispatch.assert_not_called()

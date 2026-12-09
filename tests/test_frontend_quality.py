@@ -18,6 +18,7 @@ window.__timeouts = {task:{seconds:3600,source:'default',variable:'VERNA_TASK_TI
 window.__attachmentMeta = {};
 window.__contextActivity = {task:null,plan:null,changes:[],browsers:[],next_before:null};
 window.__tasks = [];
+window.__lastTurn = {status:null,ran:false,running:false};
 window.__runtime = {model:'Qwen',model_path:'C:/models/qwen.gguf',model_layers:65,cpu_threads:16,context:32768,max_context:262144,draft_tokens:2,mtp_layers:1,loaded:false,
   runtime:{gpu_layers:'auto',threads:0,batch_size:1024,ubatch_size:1024,flash_attention:'auto',cache_type_k:'f16',cache_type_v:'f16',draft_mode:'auto'},
   generation:{num_predict:4096,thinking_budget:-1,temperature:.7,top_k:40,top_p:.9,min_p:0,repeat_penalty:1.12,repeat_last_n:128},
@@ -67,6 +68,7 @@ window.pywebview = {api:{
     }
     if(action==='state')data={...state,tasks:__tasks};
     if(action==='context_activity')data=structuredClone(__contextActivity);
+    if(action==='last_turn')data={conversation_id:args.conversation_id??1,...__lastTurn};
     if(action==='task_restore_files'){
       data={task_id:args.id,files:args.files.map(path=>({path,status:'restored'}))};
       const task=__contextActivity.undo_tasks.find(item=>item.id===args.id);
@@ -662,6 +664,27 @@ $$not rendered$$
         self.assertEqual(saved['embedding_model'], '')
         self.assertEqual(saved['executable'], 'C:/runtime/llama-server.exe')
         self.assertEqual(saved['backend'], 'C:/runtime/ggml-vulkan.dll')
+        self.assertEqual(self.errors, [])
+
+    def test_runtime_tab_stays_put_while_a_files_field_is_invalid(self):
+        # The background preview used checkValidity(), whose `invalid` events jumped to Arquivos e servidor.
+        self.page.evaluate("Object.assign(__runtime,{executable:''})")
+        self.page.locator('#openSettings').click()
+        self.page.wait_for_function('!document.getElementById("runtimeFields").disabled')
+        load = self.page.get_by_role('tab', name='Carregamento', exact=True)
+        self.assertEqual(load.get_attribute('aria-selected'), 'true')
+        self.page.locator('#runtimeContext').fill('16384')
+        self.page.wait_for_timeout(500)  # past the 200 ms preview debounce
+        self.assertEqual(load.get_attribute('aria-selected'), 'true')
+        self.assertFalse(self.page.locator('#runtimeLoadPanel').is_hidden())
+        # Reopening settings keeps the tab the user picked.
+        self.page.get_by_role('tab', name='Geração', exact=True).click()
+        self.page.evaluate("window.dispatchEvent(new Event('verna:settings'))")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self.page.get_by_role('tab', name='Geração', exact=True).get_attribute('aria-selected'), 'true')
+        # An explicit save still takes the user to the field that needs fixing.
+        self.page.locator('#saveRuntime').click()
+        self.page.wait_for_function('document.getElementById("runtimeFilesTab").getAttribute("aria-selected")==="true"')
         self.assertEqual(self.errors, [])
 
     def test_tool_popover_closes_pins_and_rail_footer_stays_reachable(self):
@@ -1277,6 +1300,112 @@ $$not rendered$$
         self.page.wait_for_function("!document.body.classList.contains('busy')")
         self.assertEqual(self.page.locator('#input').input_value(), 'Continue from there')
         self.assertTrue(self.page.locator('#sendBtn').is_enabled())
+        self.assertEqual(self.errors, [])
+
+    def stop_turn(self, status='cancelled'):
+        self.start_generation()
+        self.emit('Partial answer')
+        self.page.evaluate('(status)=>{__lastTurn={status,ran:true,running:false};}', status)
+        self.page.locator('#autonomoCancelBtn').click()
+        self.page.wait_for_function("!document.body.classList.contains('busy')")
+
+    def settle(self):
+        # check() asks the bridge once; the mock answers at once, so a short wait is enough.
+        self.page.wait_for_timeout(150)
+
+    def test_stopped_answer_offers_continue_that_sends_through_the_composer(self):
+        self.stop_turn()
+        button = self.page.locator('.message-continue-button')
+        button.wait_for()
+        self.assertEqual(button.count(), 1)
+        self.assertTrue(button.is_visible())
+        self.assertTrue(button.is_enabled())
+        # On the last answer itself, not inside the hover toolbar's "Mais" menu.
+        self.assertTrue(button.evaluate("""b => b.closest('.msg') === [...chatScroll.querySelectorAll('.msg-assistant')].at(-1)
+            && !b.closest('.message-menu') && !b.closest('.message-actions')"""))
+        self.assertEqual(button.locator('svg.ui-icon').count(), 1)
+        self.assertEqual(button.get_attribute('aria-label'), 'Continuar')
+        note = self.page.locator('#' + button.get_attribute('aria-describedby'))
+        self.assertEqual(note.inner_text(), 'Você interrompeu esta resposta.')
+        # A draft and a pending attachment survive: resuming sends only "Continuar".
+        self.page.evaluate("anexosSelecionados=[{path:'C:/fixture/a.txt',name:'a.txt',nome:'a.txt',kind:'text',supported:true}];renderizarAnexos()")
+        self.page.locator('#input').fill('Next draft')
+        before = self.page.evaluate('__messages.length')
+        button.click()
+        self.page.wait_for_function(f"document.body.classList.contains('busy') && __messages.length === {before + 1}")
+        self.assertEqual(self.page.evaluate('__messages.at(-1)'),
+                         {'id': before + 1, 'role': 'user', 'content': 'Continuar', 'attachments': []})
+        self.assertEqual(self.page.locator('.msg-user .message-content').last.inner_text(), 'Continuar')
+        self.assertEqual(self.page.locator('#input').input_value(), 'Next draft')
+        self.assertEqual(self.page.evaluate('anexosSelecionados.map(a=>a.path)'), ['C:/fixture/a.txt'])
+        self.assertEqual(self.page.locator('.message-continue').count(), 0)
+        # A normal completed turn leaves nothing to continue.
+        self.page.evaluate("__lastTurn={status:'completed',ran:true,running:false};__finish('Rest of the answer')")
+        self.page.wait_for_function("!document.body.classList.contains('busy')")
+        self.settle()
+        self.assertEqual(self.page.locator('.message-continue').count(), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_continue_follows_the_latest_turn_when_a_conversation_opens(self):
+        reopen = "(turn)=>{__lastTurn=turn;carregarMensagens(__messages.slice(130),null,{offset:130,total:__messages.length});}"
+        for status in ('cancelled', 'interrupted', 'incomplete', 'error'):
+            with self.subTest(status=status):
+                self.page.evaluate(reopen, {'status': status, 'ran': True, 'running': False})
+                self.page.locator('.message-continue-button').wait_for()
+                self.assertEqual(self.page.locator('.message-continue').count(), 1)
+                self.assertEqual(self.page.locator('.message-continue').get_attribute('data-status'), status)
+                self.assertEqual(self.page.locator('.message-continue').evaluate("s=>s.closest('.msg').dataset.messageIndex"), '249')
+        for turn in ({'status': 'completed', 'ran': True}, {'status': 'cancelled', 'ran': False},
+                     {'status': 'resumed', 'ran': True}, {'status': None, 'ran': False}):
+            with self.subTest(turn=turn):
+                self.page.evaluate(reopen, {**turn, 'running': False})
+                self.settle()
+                self.assertEqual(self.page.locator('.message-continue').count(), 0)
+        # A stopped turn whose last row is the user's own message has no answer to attach to.
+        self.page.evaluate("(turn)=>{__lastTurn=turn;carregarMensagens(__messages.slice(130,249),null,{offset:130,total:249});}",
+                           {'status': 'cancelled', 'ran': True, 'running': False})
+        self.settle()
+        self.assertEqual(self.page.locator('.message-continue').count(), 0)
+        # Another turn of this conversation still running (terminal, routine): shown but disabled.
+        self.page.evaluate(reopen, {'status': 'incomplete', 'ran': True, 'running': True})
+        self.page.locator('.message-continue-button').wait_for()
+        self.assertTrue(self.page.locator('.message-continue-button').is_disabled())
+        self.assertEqual(self.errors, [])
+
+    def test_continue_rechecks_the_conversation_before_sending(self):
+        self.stop_turn('incomplete')
+        button = self.page.locator('.message-continue-button')
+        button.wait_for()
+        before = self.page.evaluate('__messages.length')
+        self.page.evaluate("__lastTurn={status:'incomplete',ran:true,running:true}")
+        button.click()
+        self.page.locator('.toast-warning').wait_for()
+        self.assertEqual(self.page.evaluate('__messages.length'), before)
+        self.assertTrue(button.is_disabled())
+        self.assertFalse(self.page.evaluate("document.body.classList.contains('busy')"))
+        self.assertEqual(self.errors, [])
+
+    def test_continue_works_from_the_keyboard_in_light_and_dark_themes(self):
+        self.page.emulate_media(reduced_motion='reduce')  # Theme colors apply without a transition.
+        self.stop_turn()
+        button = self.page.locator('.message-continue-button')
+        button.wait_for()
+        for theme in ('dark', 'light'):
+            with self.subTest(theme=theme):
+                self.page.evaluate('(theme)=>vernaAppearance.set({theme})', theme)
+                styles = button.evaluate("""b => { b.focus({focusVisible: true}); const s = getComputedStyle(b);
+                    return {color: s.color, outline: s.outlineStyle, text: getComputedStyle(document.body).color}; }""")
+                self.assertEqual(styles['color'], styles['text'])
+                self.assertEqual(styles['outline'], 'solid')
+        before = self.page.evaluate('__messages.length')
+        button.focus()
+        # Another turn's end re-checks the conversation without taking focus from the button.
+        self.page.evaluate("window.dispatchEvent(new Event('verna:request-finished'))")
+        self.settle()
+        self.assertTrue(button.evaluate('b => b === document.activeElement'))
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function(f"__messages.length === {before + 1}")
+        self.assertEqual(self.page.evaluate('__messages.at(-1).content'), 'Continuar')
         self.assertEqual(self.errors, [])
 
     def test_context_uses_server_counts_and_configured_limit(self):

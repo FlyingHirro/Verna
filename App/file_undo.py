@@ -1,9 +1,12 @@
 """Local preimages of supported task mutations and conflict-aware restoration."""
+import ast
 import contextvars
 import json
 import os
+import re
 import sqlite3
 import stat
+import subprocess
 from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,6 +18,98 @@ from tools.file_editing import MAX_EDIT_BYTES, _commit, digest
 _action = contextvars.ContextVar('verna_file_undo_action', default=None)
 _ACTIVE = {'queued', 'running', 'waiting', 'resuming'}
 _MAX_TASK_BYTES = 100_000_000
+# Markers for paths a snapshot never produces; a stored snapshot is JSON metadata.
+_MISSING = 'missing'
+_DIR = 'directory'
+_GIT_MARKER = 'git'  # tracked content is restored from the git blob instead of stored bytes
+_COMMAND_TOOLS = {'run_command', 'execute_code'}
+_GIT_TIMEOUT = 5
+
+
+def _repo_root(start):
+    """The nearest git repository at or above ``start``, or None."""
+    candidate = Path(start)
+    for _ in range(8):
+        if (candidate / '.git').is_dir():
+            return candidate
+        if candidate.parent == candidate:
+            return None
+        candidate = candidate.parent
+    return None
+
+
+def _git_run(root, argv):
+    try:
+        proc = subprocess.run(['git', '-C', str(root), *argv], capture_output=True,
+                              text=True, timeout=_GIT_TIMEOUT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc
+
+
+def _git_tracked(path):
+    """(commit,) when ``path`` is committed in its repository; None when untracked or no git."""
+    root = _repo_root(path.parent)
+    if root is None:
+        return None
+    rel = os.path.relpath(path, root).replace('\\', '/')
+    if rel.startswith('..'):
+        return None
+    head = _git_run(root, ['rev-parse', 'HEAD'])
+    if head is None or head.returncode != 0:
+        return None
+    listed = _git_run(root, ['ls-tree', '-r', '--name-only', head.stdout.strip()])
+    if listed is None or listed.returncode != 0:
+        return None
+    return (head.stdout.strip(),) if rel in set(listed.stdout.splitlines()) else None
+
+
+def _git_blob(path, commit):
+    root = _repo_root(path.parent)
+    if root is None:
+        return None
+    rel = os.path.relpath(path, root).replace('\\', '/')
+    proc = subprocess.run(['git', '-C', str(root), 'show', f'{commit}:{rel}'],
+                          capture_output=True, timeout=_GIT_TIMEOUT, stdin=subprocess.DEVNULL)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _command_target(args):
+    """The one obvious existing file a command deletes, or None.
+
+    Only argv rm, a bare Path(...).unlink() and a bare ``rm`` shell command: anything with
+    redirection, chains or multiple targets stays outside the undo ledger.
+    """
+    if not isinstance(args, dict):
+        return None
+    base = os.path.abspath(str(args.get('cwd') or os.getcwd()))
+    names = None
+    argv = args.get('argv')
+    if isinstance(argv, list) and argv and str(argv[0]) == 'rm':
+        names = [str(item) for item in argv[1:] if not str(item).startswith('-')]
+    elif args.get('language') == 'python' and isinstance(args.get('code'), str):
+        try:
+            tree = ast.parse(args['code'])
+        except SyntaxError:
+            return None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == 'unlink' and isinstance(node.value, ast.Call):
+                call = node.value
+                if isinstance(call.func, ast.Name) and call.func.id == 'Path' and len(call.args) == 1:
+                    value = call.args[0]
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        names = [value.value]
+                        break
+    elif args.get('language') == 'shell' and isinstance(args.get('command'), str):
+        match = re.fullmatch(r'rm +(?:-[A-Za-z]+ +)*([^;|&<>]+)', args['command'].strip())
+        if match:
+            names = match.group(1).split()
+    if not names or len(names) != 1:
+        return None
+    target = Path(base, names[0])
+    if not target.is_absolute() or not target.is_file():
+        return None
+    return target
 
 
 class Unsupported(ValueError):
@@ -70,24 +165,58 @@ def _snapshot(path):
 @contextmanager
 def capture(name, args, verify):
     owner = _action.get()
-    if not owner or not (name == 'write_file' or name == 'file_ops' and args.get('action') in operation_guard.MUTATIONS):
+    if not owner or not (name == 'write_file' or name == 'file_ops' and args.get('action') in operation_guard.MUTATIONS
+                         or name in _COMMAND_TOOLS):
         yield
         return
-    if args.get('dry_run') or not args.get('path'):
+    if args.get('dry_run'):
         yield
         return
-    path = Path(args['path']).absolute()
-    if path.parent == Path(workspace_store.DB_PATH).absolute().parent and path.name.startswith(Path(workspace_store.DB_PATH).name):
+    if name not in _COMMAND_TOOLS and not args.get('path'):
         yield
         return
     action_id, task_id, cid = owner
-    before, original, reason = None, None, None
-    try:
-        if name == 'file_ops' and args['action'] in {'mkdir', 'move', 'rename'}:
-            raise Unsupported('Criação de pastas, movimentação e renomeação ficam fora da restauração.')
-        before, original = _snapshot(path)
-    except (Unsupported, OSError) as exc:
-        reason = str(exc)
+    op, before, original, reason = None, None, None, None
+    if name in _COMMAND_TOOLS:
+        target = _command_target(args)
+        if target is None:
+            yield
+            return
+        path = target
+        tracked = _git_tracked(path)
+        if tracked:
+            op, before = {'op': 'git', 'commit': tracked[0]}, _GIT_MARKER
+        else:
+            op = {'op': 'stored'}
+    else:
+        path = Path(args['path']).absolute()
+        if path.parent == Path(workspace_store.DB_PATH).absolute().parent and path.name.startswith(Path(workspace_store.DB_PATH).name):
+            yield
+            return
+        if name == 'write_file':
+            op = {'op': 'write'}
+        elif args['action'] == 'mkdir':
+            op = {'op': 'mkdir'}
+        elif args['action'] in {'move', 'rename'}:
+            destination = args.get('destination')
+            if not destination:
+                yield
+                return
+            op = {'op': 'move', 'destination': str(Path(destination).absolute())}
+            if op['destination'] == os.path.normcase(str(path)):
+                raise Unsupported('Origem e destino são o mesmo caminho.')
+        else:
+            op = {'op': 'write'}
+    if op is None:
+        yield
+        return
+    if reason is None:
+        try:
+            before, original = _snapshot(path)
+        except (Unsupported, operation_guard.FileConflict, OSError) as exc:
+            reason = str(exc)
+    before_value = before if before is not None else _MISSING
+    detail = json.dumps(op)
     with _connect() as conn:
         conn.execute('BEGIN IMMEDIATE')
         if original is not None:
@@ -100,7 +229,7 @@ def capture(name, args, verify):
             (action_id, task_id, conversation_id, path, state, original, before, detail)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
             (action_id, task_id, cid, os.path.normcase(str(path)),
-             'unavailable' if reason else 'pending', original, before, reason)).lastrowid
+             'unavailable' if reason else 'pending', original, before_value, detail)).lastrowid
     if reason:
         yield
         return
@@ -114,16 +243,28 @@ def capture(name, args, verify):
         yield
     finally:
         try:
-            after, _ = _snapshot(path)
-            state, reason = ('changed' if after != before else 'unchanged'), None
-        except (Unsupported, OSError, operation_guard.FileConflict) as exc:
-            after, state, reason = None, 'unavailable', str(exc)
+            if op['op'] == 'mkdir':
+                after = _DIR if path.is_dir() else _MISSING
+                state = 'changed' if path.is_dir() else 'unchanged'
+            elif op['op'] == 'move':
+                dest_meta, _ = _snapshot(Path(op['destination']))
+                after = _MISSING if dest_meta is None else dest_meta
+                # A moved file keeps its bytes, so compare existence, not the snapshot.
+                state = 'changed' if dest_meta is not None and not path.exists() else 'unchanged'
+            else:
+                after, _ = _snapshot(path)
+                after = _MISSING if after is None else after
+                state = 'changed' if after != before_value else 'unchanged'
+            reason = None
+            detail_after = detail
+        except (Unsupported, operation_guard.FileConflict, OSError) as exc:
+            after, state, reason, detail_after = None, 'unavailable', str(exc), None
         with _connect() as conn:
             if state == 'unchanged':
                 conn.execute('DELETE FROM file_undo WHERE id=?', (row_id,))
             else:
                 conn.execute('UPDATE file_undo SET state=?, after=?, detail=? WHERE id=?',
-                             (state, after, reason, row_id))
+                             (state, after, reason or detail_after, row_id))
 
 
 def listing(conversation_id, tasks):
@@ -172,36 +313,115 @@ def _restore_path(path, task_id, cid):
             if conn.execute('''SELECT 1 FROM file_undo WHERE path=? AND id>? AND state!='restored' LIMIT 1''',
                             (str(path), rows[-1]['id'])).fetchone():
                 raise operation_guard.FileConflict('O caminho tem alterações de uma tarefa posterior.')
-        if any(a['after'] != b['before'] for a, b in zip(rows, rows[1:])):
-            raise operation_guard.FileConflict('O arquivo mudou entre operações da tarefa.')
-        current, raw = _snapshot(path)
-        if current != rows[-1]['after']:
-            raise operation_guard.FileConflict('O arquivo mudou depois da tarefa.')
-        if not path.parent.is_dir():
-            raise operation_guard.FileConflict('A pasta do arquivo não existe mais.')
+        kind, op = _row_op(rows[0])
         ids = [(row['id'],) for row in rows]
-        with _connect() as conn:
-            conn.executemany("UPDATE file_undo SET state='restoring' WHERE id=?", ids)
-        try:
-            verify()
-            checked, _ = _snapshot(path)
-            if checked != current:
-                raise operation_guard.FileConflict('O arquivo mudou durante a restauração.')
-            original = rows[0]['original']
-            if original is None:
-                if current is not None:
-                    path.unlink()
-            else:
-                _commit(path, original, raw, create=current is None)
-        except Exception:
+        if kind in {'mkdir', 'move', 'git'}:
             with _connect() as conn:
-                conn.executemany("UPDATE file_undo SET state='changed' WHERE id=?", ids)
-            raise
+                conn.executemany("UPDATE file_undo SET state='restoring' WHERE id=?", ids)
+            try:
+                _restore_special(kind, op, path, rows, verify)
+            except Exception:
+                with _connect() as conn:
+                    conn.executemany("UPDATE file_undo SET state='changed' WHERE id=?", ids)
+                raise
+        else:
+            if any(a['after'] != b['before'] for a, b in zip(rows, rows[1:])):
+                raise operation_guard.FileConflict('O arquivo mudou entre operações da tarefa.')
+            gone = rows[-1]['after'] == _MISSING
+            current, raw = (None, None) if gone else _snapshot(path)
+            if current != (None if gone else rows[-1]['after']):
+                raise operation_guard.FileConflict('O arquivo mudou depois da tarefa.')
+            if not path.parent.is_dir():
+                raise operation_guard.FileConflict('A pasta do arquivo não existe mais.')
+            with _connect() as conn:
+                conn.executemany("UPDATE file_undo SET state='restoring' WHERE id=?", ids)
+            try:
+                verify()
+                checked, _ = _snapshot(path)
+                if checked != current:
+                    raise operation_guard.FileConflict('O arquivo mudou durante a restauração.')
+                original = rows[0]['original']
+                if original is None:
+                    if current is not None:
+                        path.unlink()
+                else:
+                    _commit(path, original, raw, create=current is None)
+            except Exception:
+                with _connect() as conn:
+                    conn.executemany("UPDATE file_undo SET state='changed' WHERE id=?", ids)
+                raise
         restored, restored_raw = _snapshot(path)
-        if (restored is None) != (original is None) or restored_raw != original:
+        if not _restore_confirmed(kind, op, path, rows, restored, restored_raw):
             raise operation_guard.FileConflict('O estado final da restauração não pôde ser confirmado.')
         with _connect() as conn:
             conn.executemany("UPDATE file_undo SET state='restored', original=NULL WHERE id=?", ids)
+
+
+def _row_op(row):
+    try:
+        op = json.loads(row['detail']) if row['detail'] else {}
+    except ValueError:
+        op = {}
+    return op.get('op'), op
+
+
+def _digest_of(meta):
+    if meta is None or meta in {_MISSING, _DIR, _GIT_MARKER}:
+        return None
+    try:
+        return json.loads(meta)[-1]
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _restore_special(kind, op, path, rows, verify):
+    if kind == 'mkdir':
+        if rows[-1]['after'] != _DIR:
+            raise operation_guard.FileConflict('A pasta mudou depois da tarefa.')
+        if path.exists():
+            verify()
+            try:
+                path.rmdir()
+            except OSError as exc:
+                raise operation_guard.FileConflict(f'A pasta ainda tem conteúdo: {exc}') from exc
+        return
+    if kind == 'move':
+        destination = Path(op['destination'])
+        dest_meta, _ = _snapshot(destination)
+        if dest_meta is None:
+            raise operation_guard.FileConflict('O destino da movimentação não existe mais.')
+        if rows[-1]['after'] != dest_meta:
+            raise operation_guard.FileConflict('O destino mudou depois da tarefa.')
+        if _digest_of(dest_meta) != _digest_of(rows[0]['before']):
+            raise operation_guard.FileConflict('O destino tem conteúdo diferente do original.')
+        if path.exists():
+            raise operation_guard.FileConflict('A origem já existe; a movimentação não pode ser desfeita.')
+        if not path.parent.is_dir():
+            raise operation_guard.FileConflict('A pasta da origem não existe mais.')
+        verify()
+        os.replace(destination, path)
+        return
+    if kind == 'git':
+        blob = _git_blob(path, op['commit'])
+        if blob is None:
+            raise operation_guard.FileConflict('O commit não tem este arquivo para restaurar.')
+        if not path.parent.is_dir():
+            raise operation_guard.FileConflict('A pasta do arquivo não não existe mais.')
+        verify()
+        _commit(path, blob, _snapshot(path)[1], create=True)
+        return
+
+
+def _restore_confirmed(kind, op, path, rows, restored, restored_raw):
+    if kind == 'mkdir':
+        return restored is None
+    if kind == 'move':
+        return restored is not None and _digest_of(restored) == _digest_of(rows[0]['before'])
+    if kind == 'git':
+        blob = _git_blob(path, op['commit'])
+        return restored is not None and blob is not None and restored_raw == blob
+    original = rows[0]['original']
+    return (restored is None) == (original is None) and restored_raw == original
 
 
 def restore(conversation_id, task_id, selected):

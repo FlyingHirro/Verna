@@ -120,13 +120,6 @@ class MultiReadRepairTests(unittest.TestCase):
         self.assertTrue(result.notes)
 
 
-from tests.inference_isolation import isolate_module
-isolate_module(globals())
-
-if __name__ == '__main__':
-    unittest.main()
-
-
 class SequentialReadHintTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -153,3 +146,11 @@ class SequentialReadHintTests(unittest.TestCase):
         self.assertNotIn('hint', self.read_one('f3.py'))
         self.core._reset_repeat_window()
         self.assertNotIn('hint', self.read_one('f0.py'))
+
+
+# Last, so every TestCase above (SequentialReadHintTests included) is isolated.
+from tests.inference_isolation import isolate_module  # noqa: E402
+isolate_module(globals())
+
+if __name__ == '__main__':
+    unittest.main()

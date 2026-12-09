@@ -55,6 +55,11 @@ class BrowserVisionFrontendTests(unittest.TestCase):
         self.assertEqual(self.errors,[])
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
+@unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
 class BrowserVisionBridgeTests(unittest.TestCase):
     def test_bridge_adds_thumbnail_separately_from_model_result(self):
         from App.verna_ui_bridge import Api

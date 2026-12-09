@@ -21,8 +21,15 @@ def run_tui(session, options, *, stdout=None, connect=None, session_factory=None
     install_shift_enter()  # Before the input thread starts: Shift+Enter = newline on Windows.
     engine_log = sys.stdout if stdout is not None and sys.stdout is not stdout else None
     app = VernaApp(session, options, connect=connect, session_factory=session_factory, engine_log=engine_log)
+    from App.tui.app import crash_log_path, prune_logs
+    prune_logs()
     try:
         app.run()
+    except Exception as exc:  # Outside Textual's own handler (driver, startup): log it too.
+        from App.tui.app import log_crash
+        log_crash(exc)
+        print(f'verna: the app crashed; the traceback is in {crash_log_path()}', file=sys.stderr)
+        raise
     finally:
         # Sessions made by reconnecting, and their connections (the caller closes its own).
         for made in getattr(app, 'created', ()):
@@ -31,5 +38,7 @@ def run_tui(session, options, *, stdout=None, connect=None, session_factory=None
                     close and close()
                 except Exception:
                     pass
+    if getattr(app, 'crashed', False):  # Textual's traceback scrolls away; say where the copy is.
+        print(f'verna: the app crashed; the traceback is in {crash_log_path()}', file=sys.stderr)
     code = app.return_code
     return code if isinstance(code, int) else 0

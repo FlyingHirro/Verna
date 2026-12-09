@@ -55,8 +55,9 @@ def download(voice):
 class PiperSpeaker:
     """One playback thread; a queue of sentences; stop() clears everything."""
 
-    def __init__(self, on_state=lambda state: None):
+    def __init__(self, on_state=lambda state: None, voice=None):
         self.on_state = on_state
+        self.voice = voice           # a fixed voice; None follows the saved hands-free choice
         self.lock = threading.RLock()
         self.loaded = {}
         self.sentences = queue.Queue()
@@ -132,7 +133,7 @@ class PiperSpeaker:
 
     def _voice(self):
         from tools import workspace_store as store
-        name = (store.get('setting', 'voice') or {}).get('piper') or DEFAULT_VOICE
+        name = self.voice or (store.get('setting', 'voice') or {}).get('piper') or DEFAULT_VOICE
         if name not in self.loaded:
             download(name)
             from piper import PiperVoice

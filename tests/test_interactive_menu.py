@@ -1,11 +1,17 @@
 """Question delivery and response contracts, without inference or user data."""
+import importlib.util
 import json
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
 from App.verna_core import VernaCore
-from App.verna_ui_bridge import Api
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+if _HAS_WEBVIEW:
+    from App.verna_ui_bridge import Api
+else:
+    Api = None
 from tools import tool_result
 from tools.registry import TOOLS
 
@@ -86,6 +92,7 @@ class InteractiveMenuTests(unittest.TestCase):
         api._mobile_event = Mock()
         return api
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_bridge_roundtrip_keeps_first_answer_and_rejects_stale_or_empty(self):
         api = self.make_api()
 
@@ -105,6 +112,7 @@ class InteractiveMenuTests(unittest.TestCase):
         self.assertIsNone(api._menu_pending)
         self.assertIn('onMenuExpired', api._window.evaluate_js.call_args.args[0])
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_fixed_options_reject_custom_answers_and_cancellation_is_not_selection(self):
         api = self.make_api()
 
@@ -122,6 +130,7 @@ class InteractiveMenuTests(unittest.TestCase):
             result = api._interact({'question': 'Qual?'})
         self.assertEqual(result, {'cancelled': True, 'answer': None, 'timed_out': True})
 
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_delivery_errors_and_cancelled_owning_tasks_do_not_leave_pending_menu(self):
         api = self.make_api()
         api._window.evaluate_js.side_effect = RuntimeError('UI closed')

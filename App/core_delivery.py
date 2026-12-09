@@ -35,8 +35,7 @@ class DeliveryChecksMixin:
             errors.append('Command exit results not yet inspected: ' + ', '.join(pending)
                           + '. Use process_session(action="poll") to inspect the actual exit result.')
         if self._failed_mutations:
-            errors.append('Unresolved failed/declined mutations: '
-                          + json.dumps(list(self._failed_mutations.values()), ensure_ascii=False))
+            errors.append(self._failed_mutations_report())
         if self._verification is not None:
             verification_error = self._verification.completion_error()
             if verification_error:
@@ -44,3 +43,20 @@ class DeliveryChecksMixin:
         from App.evidence import facts
         self._completion_evidence = facts(self)
         return '\n'.join(errors) or None
+
+    def _failed_mutations_report(self):
+        """Each unresolved failure by name, with how to clear it: the model may no longer see the call."""
+        lines = []
+        for key, entry in self._failed_mutations.items():
+            try:
+                tool, target = json.loads(key)
+            except (TypeError, ValueError):
+                tool, target = entry.get('tool', '?'), key
+            detail = entry.get('status', 'error') + (', effects unknown' if entry.get('uncertain') else '')
+            if entry.get('error'):
+                detail += ': ' + entry['error']
+            when = f" at {entry['at']}" if entry.get('at') else ''
+            lines.append(f"- {entry.get('tool', tool)} {entry.get('target') or target}{when} ({detail})")
+        return ('Unresolved failed calls (each could have changed something):\n' + '\n'.join(lines)
+                + '\nTo clear one: run that call again successfully. A passing run_tests on the current code also '
+                'clears failed commands (timeouts included) and the files it tested; verify_artifact clears a file.')

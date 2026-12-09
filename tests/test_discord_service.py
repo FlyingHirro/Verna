@@ -145,6 +145,10 @@ class ProcessorTests(unittest.TestCase):
             factory.return_value.enviar_mensagem.assert_not_called()
 
 
+import importlib.util
+
+_HAS_DISCORD = importlib.util.find_spec('discord') is not None
+
 class AsyncTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.service = DiscordService('.', Mock(), CONFIG, processor=lambda *_: 'answer')
@@ -199,6 +203,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(call.kwargs['mention_author'])
             self.assertEqual(call.kwargs['allowed_mentions'], 'no-mentions')
 
+    @unittest.skipUnless(_HAS_DISCORD, 'discord (py-cord) not installed')
     async def test_shutdown_sets_offline_before_close(self):
         import discord
         client = Obj(is_ready=lambda: True, is_closed=lambda: False,
@@ -210,6 +215,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         client.change_presence.assert_awaited_once_with(status=discord.Status.invisible)
         self.assertEqual([c[0] for c in order.mock_calls], ['presence', 'close'])
 
+    @unittest.skipUnless(_HAS_DISCORD, 'discord (py-cord) not installed')
     async def test_shutdown_still_closes_when_presence_fails_or_times_out(self):
         for failure in (RuntimeError('transport'), asyncio.TimeoutError()):
             client = Obj(is_ready=lambda: True, is_closed=lambda: False,
@@ -217,6 +223,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await self.service._disconnect(client)
             client.close.assert_awaited_once()
 
+    @unittest.skipUnless(_HAS_DISCORD, 'discord (py-cord) not installed')
     async def test_shutdown_before_ready_does_not_send_presence(self):
         client = Obj(is_ready=lambda: False, is_closed=lambda: False,
                      change_presence=AsyncMock(), close=AsyncMock())
@@ -224,6 +231,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         client.change_presence.assert_not_awaited()
         client.close.assert_awaited_once()
 
+    @unittest.skipUnless(_HAS_DISCORD, 'discord (py-cord) not installed')
     async def test_gateway_setup_uses_minimal_intents_and_closes(self):
         import discord
         callbacks = {}
@@ -286,6 +294,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PolicyTests(unittest.TestCase):
+    @unittest.skipUnless(_HAS_DISCORD, 'discord (py-cord) not installed')
     def test_window_disconnects_before_close_and_always_cleans_up(self):
         from App import verna_ui_bridge as ui
 
@@ -320,6 +329,7 @@ class PolicyTests(unittest.TestCase):
                     ui.main()
             api.stop_services.assert_called_once()
 
+    @unittest.skipUnless(_HAS_DISCORD, 'discord (py-cord) not installed')
     def test_discord_cleanup_runs_even_when_workspace_cleanup_fails(self):
         from App.verna_ui_bridge import Api
         api = Api.__new__(Api)
@@ -333,6 +343,7 @@ class PolicyTests(unittest.TestCase):
         api._runtime_services.stop.assert_called_once()
         close.assert_called_once()
 
+    @unittest.skipUnless(_HAS_DISCORD, 'discord (py-cord) not installed')
     def test_stop_waits_for_gateway_disconnect_and_is_repeatable(self):
         import discord
         ready = threading.Event()

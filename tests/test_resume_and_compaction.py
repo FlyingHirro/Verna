@@ -113,7 +113,8 @@ class CompactionReusesTheCache(Isolated):
         self.assertEqual(payload['messages'][-1]['role'], 'user')
         self.assertIn('Summarize', payload['messages'][-1]['content'])
         self.assertEqual(payload['tools'], core._last_wire['tools'])
-        self.assertEqual(payload['think'], 'medium')
+        # Thinking off: at the turn's level the model spent the budget thinking and wrote no summary.
+        self.assertIs(payload['think'], False)
         self.assertGreaterEqual(captured['timeout'], 90)
         self.assertIn('DECISIONS: y', json.loads(summary)['handoff'])
 

@@ -66,7 +66,10 @@ def hint_parts(mode: str, state: str, screen: str, keys=()) -> tuple:
         note = NOTES.get(state) or ('reads only' if mode == 'plan' else '')
         return mode, note, WORKING_KEYS
     note = 'reads only' if mode == 'plan' else 'tab to switch'
-    return mode, note, HOME_KEYS if screen == 'home' else CHAT_KEYS
+    idle_keys = HOME_KEYS if screen == 'home' else CHAT_KEYS
+    if keys:  # E.g. 'ctrl+r continue' after a stopped turn, before the usual keys.
+        idle_keys = '   '.join(f'{key} {label}' for key, label in keys) + '   ' + idle_keys
+    return mode, note, idle_keys
 
 
 class Ribbon(Widget):
@@ -160,13 +163,17 @@ class HintLine(Widget):
         self.mode = 'chat'
         self.state = 'idle'
         self.keys = ()
+        self.activity = ''
 
-    def show(self, mode: str, state: str, keys=()) -> None:
-        self.mode, self.state, self.keys = mode, state, tuple(keys)
+    def show(self, mode: str, state: str, keys=(), activity: str = '') -> None:
+        self.mode, self.state, self.keys, self.activity = mode, state, tuple(keys), activity
         self.refresh()
 
     def _parts(self) -> tuple:
-        return hint_parts(self.mode, self.state, self.screen_kind, self.keys)
+        word, note, keys = hint_parts(self.mode, self.state, self.screen_kind, self.keys)
+        if self.activity and self.state in ('working', 'queued', 'behind'):
+            note = f'{note} · {self.activity}' if note else self.activity
+        return word, note, keys
 
     @property
     def plain(self) -> str:

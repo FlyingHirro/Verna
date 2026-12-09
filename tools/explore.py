@@ -1,7 +1,7 @@
 """Read-only exploration subagent; execution is handled by VernaCore (App/explore_agent.py)."""
 
 MAX_TASK = 4000
-MAX_FINDINGS = 6000
+MAX_FINDINGS = 12000
 
 SCHEMA = {'type': 'function', 'function': {
     'name': 'explore',

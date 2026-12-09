@@ -9,7 +9,7 @@
       el('mobileStatus').textContent = data.enabled ? 'Acesso ativo enquanto a Verna estiver aberta.' : 'Acesso pelo celular desativado.';
       el('mobileTailscaleStatus').textContent = data.tailscale_address
         ? `Tailscale conectado · ${data.tailscale_address}`
-        : 'Para usar o Tailscale, conecte-o no Windows e atualize os endereços.';
+        : `Para usar o Tailscale, conecte-o ${window.vernaPlatform === 'windows' ? 'no Windows' : 'neste computador (tailscale up)'} e atualize os endereços.`;
       el('mobilePairing').hidden = el('mobileDisable').hidden = el('mobileRotate').hidden = !data.enabled;
       el('mobileEnableTailscale').hidden = el('mobileEnable').hidden = data.enabled;
       // Warn before the LAN choice, and while a non-loopback, non-Tailscale address is live.

@@ -238,10 +238,10 @@
     const gmailQuery = field(form, 'Busca do Gmail (ex.: from:chefe is:unread)', 'trigger_query', t.query || '');
     const gmailMinutes = field(form, 'Verificar a cada (minutos)', 'trigger_minutes', t.minutes || 5, 'number'); gmailMinutes.min = 1;
     const systemEvent = select(form, 'Evento', 'trigger_event', [['process_started', 'Programa abriu'], ['process_stopped', 'Programa fechou'], ['usb_inserted', 'Pendrive conectado'], ['battery_low', 'Bateria baixa'], ['unlocked', 'PC desbloqueado']], t.event || 'process_started');
-    const processName = field(form, 'Programa (ex.: notepad.exe)', 'trigger_process', t.process || '');
+    const processName = field(form, window.vernaPlatform === 'windows' ? 'Programa (ex.: notepad.exe)' : 'Programa (ex.: firefox)', 'trigger_process', t.process || '');
     const threshold = field(form, 'Bateria abaixo de (%)', 'trigger_threshold', t.threshold || 20, 'number');
     const cooldown = field(form, 'Intervalo mínimo entre execuções (segundos)', 'trigger_cooldown', t.cooldown_seconds ?? 60, 'number'); cooldown.min = 0;
-    const triggerNote = node('p', 'E-mails e webhooks vêm de outras pessoas: essas execuções sempre pedem confirmação para ações arriscadas, mesmo em Acesso total.', 'workspace-hint');
+    const triggerNote = node('p', 'E-mails e webhooks vêm de outras pessoas: essas execuções sempre pedem confirmação para ações arriscadas, mesmo em YOLO.', 'workspace-hint');
     form.append(triggerNote);
     function triggerPayload() {
       const type = triggerType.value, base = {type, cooldown_seconds: Number(cooldown.value)};
@@ -331,13 +331,15 @@
   window.addEventListener('verna:conversation', () => { if (previewConversation !== conversaAtivaId) previewVersion++; previewConversation = conversaAtivaId; });
   async function renderHandsFree() {
     const box = node('form', null, 'workspace-form');
-    box.append(node('h3', 'Mãos livres'), node('p', 'Diga "Verna" (ou "Verna, …" com o pedido) ou aperte Ctrl+Alt+V em qualquer lugar do Windows. A resposta é falada enquanto é gerada; depois, alguns segundos para continuar sem repetir "Verna". Tudo roda localmente. O microfone só fica ligado com a opção abaixo ativa.', 'workspace-hint'));
+    const everywhere = window.vernaPlatform === 'windows' ? 'em qualquer lugar do Windows' : 'em qualquer lugar da área de trabalho';
+    box.append(node('h3', 'Mãos livres'), node('p', 'Diga "Verna" (ou "Verna, …" com o pedido) ou aperte Ctrl+Alt+V ' + everywhere + '. A resposta é falada enquanto é gerada; depois, alguns segundos para continuar sem repetir "Verna". Tudo roda localmente. O microfone só fica ligado com a opção abaixo ativa.', 'workspace-hint'));
     let state;
     try { state = await window.pywebview.api.configurar_voz_maos_livres(); }
     catch (error) { box.append(node('p', 'Voz mãos livres indisponível: ' + (error.message || error))); content.append(box); return; }
     const toggle = (label, checked) => { const wrap = node('label'), input = node('input'); input.type = 'checkbox'; input.checked = checked; wrap.append(input, document.createTextNode(' ' + label)); box.append(wrap); return input; };
     const wake = toggle('Ouvir a palavra "Verna" (microfone sempre ligado)', state.wake_word);
     const hotkey = toggle('Atalho Ctrl+Alt+V para falar ou interromper', state.hotkey);
+    if (state.hotkey_note) box.append(node('p', state.hotkey_note, 'workspace-hint'));
     const voice = select(box, 'Voz neural (Piper)', 'piper_voice', state.voices.map(v => [v.value, v.label + (v.installed ? '' : ' · baixa ~60 MB')]), state.piper_voice);
     const apply = async (extra = {}) => {
       try { state = await window.pywebview.api.configurar_voz_maos_livres(wake.checked, hotkey.checked, ...(extra.voice ? [extra.voice] : [])); toast('Voz mãos livres atualizada'); }
@@ -354,9 +356,9 @@
     content.append(button('Preparar / baixar modelo de transcrição', async () => { toast('Preparando modelo local small; o primeiro download pode demorar.'); await call('voice_prepare'); toast('Modelo pronto'); }));
     const info = await call('voice_list');
     const form = node('form', null, 'workspace-form');
-    if (!info.voices.length) { content.append(node('p', 'Nenhuma voz instalada. No Windows, abra Configurações → Hora e idioma → Fala.')); return; }
+    if (!info.voices.length) { content.append(node('p', window.vernaPlatform === 'windows' ? 'Nenhuma voz instalada. No Windows, abra Configurações → Hora e idioma → Fala.' : 'Nenhuma voz disponível.')); return; }
     const voices = [...info.voices].sort((a, b) => (a.language === 'en-US' ? 0 : a.language.startsWith('en') ? 1 : 2) - (b.language === 'en-US' ? 0 : b.language.startsWith('en') ? 1 : 2));
-    const voice = select(form, 'Voz para leitura', 'voice', voices.map(v => [v.name, `${v.name} · ${v.language}`]), info.selected?.name || voices[0].name);
+    const voice = select(form, 'Voz para leitura', 'voice', voices.map(v => [v.name, v.label ? v.label + (v.installed === false ? ' · baixa ~60 MB' : '') : `${v.name} · ${v.language}`]), info.selected?.name || voices[0].name);
     formSubmit(form, 'Usar esta voz', async () => { await call('voice_select', {name: voice.value}); toast('Voz selecionada'); });
     form.append(button('Testar voz', async () => { await call('voice_select', {name: voice.value}); await speak('Hello! I am Verna. I am ready to help.'); }), button('Parar voz', stopSpeech)); content.append(form);
   }

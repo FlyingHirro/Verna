@@ -81,6 +81,7 @@ class VerificationState:
         self._receipt = None
         self._receipts = collections.OrderedDict()
         self.artifact_receipts = {}
+        self.static_receipts = collections.OrderedDict()
 
     @property
     def receipt(self):return self._receipt

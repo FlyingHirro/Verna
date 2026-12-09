@@ -3,6 +3,7 @@
 No model, public tunnel, arbitrary RPC dispatch or second inference service.
 """
 import hmac
+import os
 import hashlib
 import json
 import secrets
@@ -68,10 +69,17 @@ class MobileServer:
                 # Chunks, joined only when a phone asks: rebuilding a 240 KB string
                 # per token ran on the inference thread under this lock.
                 cid = str(data.get('conversation_id'))
-                live = self.live.setdefault(cid, {'text': _Tail(240000), 'thought': _Tail(120000)})
+                live = self.live.setdefault(cid, {'text': _Tail(240000), 'thought': _Tail(120000),
+                                                  'kept': _Tail(240000)})
                 if kind == 'thought':
                     live['thought'].add(str(data.get('text', '')))
                 elif data.get('kind') == 'reset':
+                    live['text'].clear()
+                elif data.get('kind') == 'keep':
+                    # Text shown before tool calls stays visible after the next round's reset.
+                    shown = live['text'].value()
+                    if shown.strip():
+                        live['kept'].add(shown + '\n\n')
                     live['text'].clear()
                 elif data.get('kind') == 'delta':
                     live['text'].add(str(data.get('text', '')))
@@ -111,7 +119,8 @@ class MobileServer:
             raise ValueError('Desative o acesso atual antes de mudar a rede.')
         address = tailscale_connection.local_ipv4()
         if not address:
-            raise ValueError('Conecte o Tailscale no Windows, atualize os endereços e tente novamente.')
+            where = 'no Windows' if os.name == 'nt' else 'neste computador (tailscale up)'
+            raise ValueError(f'Conecte o Tailscale {where}, atualize os endereços e tente novamente.')
         try:
             return self.start(host=address, port=port)
         except OSError as exc:
@@ -375,6 +384,9 @@ class MobileServer:
         def run():
             try:
                 overrides = {'thinking': thinking} if rich else {}
+                if autonomous:  # Hiro's own phone: same as starting the run on the desktop.
+                    from tools import permissions
+                    overrides['permission_level'] = permissions.autonomous_level(None)
                 result = self.api._run_desktop_task(cid, text if text.strip() else 'Dá uma olhada nesse anexo.',
                     attachments, deep, autonomous, ui_request_id=key, **overrides)
                 status = 'finished'

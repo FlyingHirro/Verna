@@ -206,7 +206,7 @@ class ContextContinuityTests(unittest.TestCase):
         with patch.object(core, '_opcoes_thinking', return_value=(False, 512)), \
              patch.object(core._runtime_harness, 'stream') as stream:
             payload = core._model_payload(4096)
-            with self.assertRaisesRegex(ValueError, '512 tokens'):
+            with self.assertRaisesRegex(ValueError, '512-token'):
                 core._consultar_modelo_streaming(payload, timeout=5)
             stream.assert_not_called()
         self.assertIs(core.historico[-1], core._mensagem_tarefa)

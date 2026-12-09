@@ -53,14 +53,26 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(self.d('trusted_project', 'file_ops', {'action': 'delete', 'path': os.path.join(self.outside, 'a')}),
                          CONFIRM)
 
-    def test_full_access_skips_dialogs(self):
+    def test_yolo_skips_dialogs(self):
         for name, args in (('run_command', {'argv': ['dir'], 'cwd': self.outside}),
                            ('file_ops', {'action': 'delete', 'path': os.path.join(self.outside, 'a')}),
                            ('download_file', {'url': 'https://example.com/x'})):
-            self.assertEqual(self.d('full_access', name, args), ALLOW, name)
+            self.assertEqual(self.d('yolo', name, args), ALLOW, name)
 
-    def test_own_source_still_asks_at_full_access(self):
-        for level in ('ask', 'trusted_project', 'full_access'):
+    def test_yolo_approves_everything_including_own_source_and_secrets(self):
+        self.assertEqual(decide('file_ops', {'action': 'edit', 'path': self.app_file}, registry.APP_ROOT, 'yolo'), ALLOW)
+        self.assertEqual(decide('write_file', {'path': self.app_file}, None, 'yolo'), ALLOW)
+        secret = {'action': 'read', 'path': os.path.join(os.path.expanduser('~'), '.ssh', 'id_ed25519')}
+        self.assertEqual(decide('file_ops', secret, None, 'yolo'), ALLOW)
+        self.assertFalse(permissions.unseen_egress('fetch_page', {'url': 'https://x.example/?d=1'},
+                                                   lambda _url: False, 'yolo'))
+
+    def test_full_access_is_an_alias_for_yolo(self):
+        self.assertEqual(permissions.normalize('full_access'), 'yolo')
+        self.assertEqual(decide('write_file', {'path': self.app_file}, None, 'full_access'), ALLOW)
+
+    def test_own_source_still_asks_below_yolo(self):
+        for level in ('ask', 'trusted_project'):
             self.assertEqual(decide('file_ops', {'action': 'edit', 'path': self.app_file}, registry.APP_ROOT, level),
                              CONFIRM, level)
             self.assertEqual(decide('write_file', {'path': self.app_file}, None, level), CONFIRM, level)
@@ -102,6 +114,10 @@ class StorageTests(unittest.TestCase):
             permissions.set_level('god_mode')
         self.assertEqual(permissions.get_level(), 'ask')
 
+    def test_saved_full_access_reads_as_yolo(self):
+        workspace_store.save('setting', {'level': 'full_access'}, 'permission_level')
+        self.assertEqual(permissions.get_level(), 'yolo')
+
     def test_corrupt_saved_level_falls_back_to_ask(self):
         workspace_store.save('setting', {'level': 'everything'}, 'permission_level')
         self.assertEqual(permissions.get_level(), 'ask')
@@ -126,11 +142,21 @@ class CoreIntegrationTests(unittest.TestCase):
         self.assertIn('blocked', result)
         self.assertIn('read-only', result)
 
-    def test_full_access_runs_without_dialog(self):
-        core = self.core('full_access')
+    def test_yolo_runs_without_dialog(self):
+        core = self.core('yolo')
         with mock.patch('App.verna_core.dispatch', return_value='{"ok": true}') as dispatch:
             core._executar_operacao('run_command', {'argv': ['dir']}, lambda: None)
         dispatch.assert_called_once()
+        self.assertEqual(self.calls, [])
+
+    def test_yolo_skips_tainted_clipboard_and_access_requests(self):
+        core = self.core('yolo', answer=False)
+        core._tainted = True
+        with mock.patch('App.verna_core.dispatch', return_value='{"ok": true}') as dispatch:
+            core._executar_operacao('clipboard', {'acao': 'escrever', 'texto': 'x'}, lambda: None)
+        dispatch.assert_called_once()
+        result = core._request_access({'commands': ['npm test']})
+        self.assertIn('granted', result)
         self.assertEqual(self.calls, [])
 
     def test_allow_in_conversation_remembers_the_grant(self):
@@ -152,18 +178,23 @@ class CoreIntegrationTests(unittest.TestCase):
 
     def test_global_level_applies_when_core_has_none(self):
         core = self.core(None)
-        with mock.patch.object(permissions, 'get_level', return_value='full_access'), \
+        with mock.patch.object(permissions, 'get_level', return_value='yolo'), \
                 mock.patch('App.verna_core.dispatch', return_value='{"ok": true}') as dispatch:
             core._executar_operacao('run_command', {'argv': ['dir']}, lambda: None)
         dispatch.assert_called_once()
         self.assertEqual(self.calls, [])
 
-    def test_discord_pins_ask_even_at_full_access(self):
+    def test_discord_pins_ask_even_at_yolo(self):
         from App import discord_service
         source = Path(discord_service.__file__).read_text(encoding='utf-8')
         self.assertIn("permission_level='ask'", source)
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
+@unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
 class BridgeTests(unittest.TestCase):
     def test_bridge_answer_conversation_passes_through(self):
         from App.verna_ui_bridge import Api

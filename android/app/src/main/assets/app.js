@@ -6,7 +6,7 @@
   let serial = 0, connected = false, paired = false, paused = false, polling = false, generation = 0;
   let state = null, cid = null, cursor = 0, instance = '', endpoint = '', autonomous = false;
   let activeRequest = null, pendingSend = null, approval = null, pageOffset = 0;
-  let stream = '', thought = '', historyVersion = 0, page = 'pair';
+  let stream = '', kept = 0, thought = '', historyVersion = 0, page = 'pair';
   const drafts = new Map();
   const attachments = new Map(), options = new Map(), pending = new Map();
   const workspace = window.mobileWorkspace;
@@ -210,8 +210,8 @@
     const previous = new Map();
     if (older !== true) for (const item of $('messageList').children) if (rendered.has(item)) previous.set(item.dataset.id, item);
     const nodes = data.items.map(m => {
-      const key = messageKey(m, target), kept = previous.get(String(m.id));
-      if (kept && rendered.get(kept) === key) return kept;
+      const key = messageKey(m, target), reuse = previous.get(String(m.id));
+      if (reuse && rendered.get(reuse) === key) return reuse;
       const node = bubble(m.role, m.content);
       rendered.set(node, key);
       if (rich) addMessageTools(node, m, target);
@@ -235,7 +235,7 @@
     const runningRequest = (state?.requests || []).find(r => r.conversation_id === cid && r.status === 'running');
     activeRequest = runningRequest?.request_id || null;
     const live = state?.live?.[String(cid)];
-    stream = live?.text || ''; thought = live?.thought || '';
+    const keptText = live?.kept || ''; stream = keptText + (live?.text || ''); kept = keptText.length; thought = live?.thought || '';
     renderText($('streamText'), stream); $('thoughtText').textContent = thought; $('thoughtBlock').hidden = !thought;
     if (running()) setActivity(stream ? 'Verna está respondendo…' : 'Trabalhando no computador…');
     syncComposer();
@@ -244,7 +244,7 @@
     if (id !== cid) stopPlayback();
     if (cid !== null) captureDraft();
     cid = id; restoreDraft(); scheduleSave();
-    stream = thought = ''; $('messageList').replaceChildren();
+    stream = thought = ''; kept = 0; $('messageList').replaceChildren();
     restoreLive(); showPage('chat');
     await loadHistory();
     if (rich) await recoverRequest().catch(error => notice(error.message));
@@ -304,7 +304,9 @@
       if (event.seq <= cursor) continue;
       const value = event.data;
       if (event.kind === 'text' && value.conversation_id === cid) {
-        if (value.kind === 'reset') stream = '';
+        // keep: text shown before tool calls stays; reset clears only what came after it.
+        if (value.kind === 'reset') stream = stream.slice(0, kept);
+        if (value.kind === 'keep' && stream.length > kept) { stream += '\n\n'; kept = stream.length; }
         if (value.kind === 'delta') stream += value.text;
         drawStream(value.kind === 'reset');
         setActivity('Verna está respondendo…');
@@ -318,7 +320,7 @@
       } else if (event.kind === 'finished') {
         needsState = true;
         if (rich && pending.get(value.conversation_id)?.request_id === value.request_id) clearSent(value.conversation_id);
-        if (value.conversation_id === cid) { activeRequest = null; stream = thought = ''; clearTimeout(streamTimer); streamTimer = 0; needsHistory = true; }
+        if (value.conversation_id === cid) { activeRequest = null; stream = thought = ''; kept = 0; clearTimeout(streamTimer); streamTimer = 0; needsHistory = true; }
       } else if (event.kind === 'task') {
         changedTasks.add(value.task_id);
         needsState = true;
@@ -502,7 +504,7 @@
       if (cid === sending.conversation_id) {
         $('messageList').append(bubble('user', text));
         if ($('prompt').value.trim() === text) { $('prompt').value = ''; drafts.delete(cid); resizePrompt(); }
-        stream = thought = ''; $('thoughtText').textContent = ''; $('thoughtBlock').hidden = true;
+        stream = thought = ''; kept = 0; $('thoughtText').textContent = ''; $('thoughtBlock').hidden = true;
         activeRequest = result.status === 'running' ? sending.request_id : null;
         syncComposer(); scrollEnd();
         if (activeRequest) setActivity('Trabalhando no computador…'); else $('activity').hidden = true;
@@ -595,7 +597,7 @@
     generation++; paired = false; clearTimeout(saveTimer); await saving.catch(() => {});
     await native('forget');
     $('connectionSheet').close(); $('approvalSheet').close(); approval = null;
-    state = null; cid = null; activeRequest = pendingSend = null; stream = thought = ''; drafts.clear(); attachments.clear(); pending.clear(); options.clear(); rich = false; catalog = null; sharing = {};
+    state = null; cid = null; activeRequest = pendingSend = null; stream = thought = ''; kept = 0; drafts.clear(); attachments.clear(); pending.clear(); options.clear(); rich = false; catalog = null; sharing = {};
     $('messageList').replaceChildren(); $('prompt').value = ''; endpoint = ''; connection(false, 'Seu computador, por perto'); showPage('pair');
   };
   $('approvalYes').onclick = () => answerApproval(true); $('approvalNo').onclick = () => answerApproval(approval?.kind === 'confirm' ? false : null);

@@ -267,6 +267,8 @@ def keep_case(conversation_id, folder, note='', root=None):
         'repo': str(repo), 'folder': str(folder), 'subfolder': subfolder,
         'commit': commit, 'head': commit, 'start_commit_reliable': reliable,
         'files_changed': changed,
+        'baseline': {'commands': ledger.get('commands'), 'failed_commands': ledger.get('failed_commands'),
+                     'files_changed': len(changed)},
         'grader': {'command': command, 'hashes': {path: file_hash(repo / path) for path in changed}},
     }
     target = replays_dir(root) / 'cases' / case_id
@@ -372,7 +374,7 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
     """Replay one case; the result row of the report."""
     result = {'case': case.get('id'), 'request': _excerpt(case.get('request'), 120), 'passed': False,
               'seconds': 0.0, 'rounds': None, 'output_tokens': None, 'tool_failures': None,
-              'status': None, 'grader_exit': None, 'same_files': None, 'error': None}
+              'status': None, 'grader_exit': None, 'same_files': None, 'baseline': None, 'error': None}
     started = time.monotonic()
     if not case.get('repo') or not case.get('commit'):
         result['error'] = 'The case names no repository or commit; keep the task again.'
@@ -399,6 +401,8 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
         for key in ('rounds', 'output_tokens', 'tool_failures', 'status'):
             if key in stats:
                 result[key] = stats[key]
+        if isinstance(case.get('baseline'), dict):
+            result['baseline'] = case['baseline']
         grader = case.get('grader') or {}
         hashes = grader.get('hashes') or {}
         result['same_files'] = bool(hashes) and all(file_hash(tree / path) == digest for path, digest in hashes.items())
@@ -478,9 +482,13 @@ def run_replay(limit=None, case_id=None, runner=None, root=None, out=None, timeo
     rows = report['cases']
     tokens = [row['output_tokens'] for row in rows if isinstance(row.get('output_tokens'), int)]
     report['finished'] = datetime.now().isoformat(timespec='seconds')
+    rounds = [row['rounds'] for row in rows if isinstance(row.get('rounds'), int)]
+    failures = [row['tool_failures'] for row in rows if isinstance(row.get('tool_failures'), int)]
     report['summary'] = {'passed': sum(bool(row['passed']) for row in rows), 'total': len(rows),
                          'seconds': round(sum(row['seconds'] for row in rows), 3),
-                         'output_tokens': sum(tokens) if tokens else None}
+                         'output_tokens': sum(tokens) if tokens else None,
+                         'rounds': sum(rounds) if rounds else None,
+                         'tool_failures': sum(failures) if failures else None}
     path = _write_report(report, root)
     out(_screen(report, _load(previous_path) if previous_path else None, path))
     return report
@@ -546,6 +554,9 @@ def _screen(report, previous, path):
             parts.append(f"{compact(row['output_tokens'])} out")
         if row.get('tool_failures'):
             parts.append(f"{row['tool_failures']} tool failures")
+        baseline = row.get('baseline')
+        if isinstance(baseline, dict) and isinstance(baseline.get('commands'), int):
+            parts.append(f"kept task: {baseline['commands']} commands")
         if not row['passed']:
             parts.append(row.get('error') or f"tests exit {row.get('grader_exit')}")
         lines.append(f"  {'PASS' if row['passed'] else 'FAIL'}  {row['case']}  {' · '.join(parts)}  "

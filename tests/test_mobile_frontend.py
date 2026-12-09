@@ -60,6 +60,7 @@ window.fixtureEmit = (kind,data) => {
   if(kind==='text'){
     const live=fixture.state.live[String(data.conversation_id)] ||= {text:'',thought:''};
     if(data.kind==='reset')live.text='';
+    if(data.kind==='keep'){if(live.text.trim())live.kept=(live.kept||'')+live.text+'\n\n';live.text='';}
     if(data.kind==='delta')live.text+=data.text;
   }
   if(kind==='finished'){
@@ -194,6 +195,23 @@ class MobileFrontendTests(unittest.TestCase):
         self.assertIn('Resposta final', self.page.locator('#messageList').inner_text())
         self.assertNotIn('Parcial rejeitada', self.page.locator('#messageList').inner_text())
         self.assertTrue(self.page.locator('#stopButton').is_hidden())
+        self.assertEqual(self.errors, [])
+
+    def test_text_kept_before_tool_calls_survives_the_next_reset(self):
+        self.pair()
+        self.send()
+        self.emit('text', {'conversation_id': 1, 'kind': 'delta', 'text': 'Resposta completa'})
+        self.emit('text', {'conversation_id': 1, 'kind': 'keep'})
+        self.emit('text', {'conversation_id': 1, 'kind': 'reset'})
+        self.emit('text', {'conversation_id': 1, 'kind': 'delta', 'text': 'Rascunho'})
+        self.emit('text', {'conversation_id': 1, 'kind': 'reset'})
+        self.emit('text', {'conversation_id': 1, 'kind': 'delta', 'text': 'Continuação'})
+        # Streamed text is redrawn at most every 90 ms, so wait for the last draw.
+        self.page.wait_for_function("document.querySelector('#streamText').textContent.includes('Continuação')")
+        shown = self.page.locator('#streamText').inner_text()
+        self.assertIn('Resposta completa', shown)
+        self.assertIn('Continuação', shown)
+        self.assertNotIn('Rascunho', shown)
         self.assertEqual(self.errors, [])
 
     def test_approval_can_be_denied_or_resolved_on_pc(self):

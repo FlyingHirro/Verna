@@ -11,8 +11,10 @@ Verna is built for one person (Hiro) on his own machine. The desktop UI and the
 model's replies are in Brazilian Portuguese. The terminal app is in English.
 
 - **Desktop app**: pywebview window (`App/ui/`, HTML/CSS/JS) bridged to Python.
+  It runs on Windows (WebView2) and on Linux (GTK + WebKitGTK, see
+  [Linux desktop app](#linux-desktop-app)).
 - **Terminal app**: `verna`, a full-screen Textual TUI, plus `verna -p` for scripts.
-  It also runs on Linux (see [Linux](#linux-terminal-app)), where it is the only way in.
+  It also runs on Linux (see [Linux](#linux-terminal-app)).
 - **Phone**: *Verna Remote*, an Android app that drives the running PC.
 - **Discord**: an optional bot that answers mentions in servers.
 
@@ -21,6 +23,7 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 1. [What Verna does](#what-verna-does)
 2. [Install and run](#install-and-run)
    - [Linux (terminal app)](#linux-terminal-app)
+   - [Linux desktop app](#linux-desktop-app)
 3. [The terminal app (`verna`)](#the-terminal-app-verna)
 4. [Inference backends](#inference-backends)
 5. [Architecture](#architecture)
@@ -39,11 +42,11 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 | Projects | A folder, instructions and up to 30 reference files per project. Chats belong to projects and new chats inherit the selected one. Relative paths resolve inside the project folder |
 | Tasks | Every desktop message is a task with status, plan, events and real tool calls. Main requests and routines share one serial queue (one GPU). Unfinished tasks are marked interrupted after a restart and can be resumed without replaying actions |
 | Autonomous mode | Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
-| Approvals | Four permission levels (read-only, ask, trusted project, full access), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
+| Approvals | Four permission levels (read-only, ask, trusted project, yolo), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
 | Undo | The desktop **Changes** panel and the terminal `/undo` restore files Verna wrote or deleted, per task and per file, keeping conflicts with later edits |
 | Learning | Lessons suggested after corrections and in periodic reviews (facts, preferences or new skills). Nothing applies until approved in the **Aprendizado** panel |
 | Skills | Markdown procedures in `skills/`, activated with `@name`, `/skill name`, by suggestion, or by the model |
-| Scheduling | Reminders (Windows notifications), routines (once / interval / weekly) and event routines (folder, Gmail, local webhook, system events). These run while the app is open or minimized |
+| Scheduling | Reminders (Windows or Linux desktop notifications), routines (once / interval / weekly) and event routines (folder, Gmail, local webhook, system events). These run while the app is open or minimized |
 | Voice | Dictation with local faster-whisper. Opt-in hands-free mode ("Verna" wake word or Ctrl+Alt+V) with Piper neural speech |
 | Remote | Verna Remote on Android, and the Discord bot |
 
@@ -57,9 +60,10 @@ reads that guide on every turn (see [Documentation map](#documentation-map)).
 
 ### Requirements
 
-- Windows 10/11 for everything. On Linux, the harness and the terminal app
-  run too (see [Linux](#linux-terminal-app)); the desktop window, voice
-  hotkeys, desktop control and other Windows integrations do not.
+- Windows 10/11 for everything. On Linux, the harness, the terminal app and
+  the desktop window run too (see [Linux](#linux-terminal-app) and
+  [Linux desktop app](#linux-desktop-app)); desktop control of other apps and
+  the command sandbox stay Windows-only.
 - Python 3.14, the tested version on Windows (3.13 was tested on Linux).
 - A llama.cpp build with `llama-server.exe` and a GPU backend DLL, or an
   installed Strata. Verna can download and update official llama.cpp ROCm
@@ -87,10 +91,10 @@ Optional extras:
 
 ### Linux (terminal app)
 
-On Linux, Verna is the `verna` terminal app and `verna -p`: the same harness,
-tools, memory, approvals and undo, with commands in bash. The desktop window,
-the phone app's PC side, desktop control of other apps, Windows notifications,
-volume control and the command sandbox are Windows-only.
+On Linux, Verna is the `verna` terminal app and `verna -p`, plus the desktop
+window (see [Linux desktop app](#linux-desktop-app)): the same harness, tools,
+memory, approvals and undo, with commands in bash. Desktop control of other
+apps (`desktop`) and the command sandbox are Windows-only.
 
 ```bash
 python3 -m venv .venv
@@ -146,6 +150,54 @@ What differs from Windows:
 
 In the prompt, Ctrl+J or Alt+Enter inserts a newline; Shift+Enter does too in
 terminals that report it (most Linux terminals send it as a plain Enter).
+
+### Linux desktop app
+
+The same window as on Windows, drawn by WebKitGTK through pywebview's GTK
+backend. PyGObject builds against the system's GObject introspection and
+cairo, so install those and WebKitGTK first, then the requirements:
+
+```bash
+sudo pacman -S webkit2gtk-4.1 gobject-introspection cairo pkgconf   # Arch
+sudo apt install gir1.2-webkit2-4.1 libgirepository-2.0-dev libcairo2-dev pkg-config python3-dev   # Debian/Ubuntu
+.venv/bin/python -m pip install -r requirements.txt
+bin/verna --install-desktop        # application-menu entry (verna.desktop) and ~/.local/bin/verna-desktop
+verna-desktop                      # or bin/verna-desktop
+```
+
+`--install-desktop` writes `~/.local/share/applications/verna.desktop`. It
+never replaces a `verna.desktop` it did not write. The window's app id is
+`verna`, which matches that entry (icon and taskbar grouping) and names the
+global shortcut.
+
+Choose the llama.cpp server and models in **Configurações** as on Windows
+(`verna --setup` still works). The file pickers show every file for
+`llama-server` (Linux builds have no extension) and `*.so` for the backend,
+which is optional on Linux.
+
+What the window uses on Linux:
+
+| | Windows | Linux |
+|---|---|---|
+| Web engine | WebView2 | WebKitGTK 4.1 (GTK 3) |
+| Reminder and routine notifications | toast (PowerShell) | `org.freedesktop.Notifications` on D-Bus (any notification daemon), else `notify-send` |
+| Open a result / show in folder | `os.startfile` / Explorer | `xdg-open` / `org.freedesktop.FileManager1` (selects the file), else the folder |
+| Screen capture (composer button, `take_screenshot`) | Pillow | Pillow on X11; under Wayland `grim` (Hyprland, Sway), `spectacle` (KDE) or `gnome-screenshot` |
+| Ctrl+Alt+V (hands-free) | `RegisterHotKey` | the XDG GlobalShortcuts portal (see below) |
+| Read-aloud voices (**Voz** panel) | installed Windows voices | the Piper voices, downloaded on first use |
+| VRAM in **Inferência** | GPU performance counters | amdgpu sysfs counters, else `nvidia-smi` |
+| `volume_control` / `open_app` | Core Audio (pycaw) / `os.startfile` | `wpctl` (PipeWire), else `pactl` / a path, a command on `PATH` or an installed `.desktop` app |
+| llama.cpp updates | `win-rocm` zip | `ubuntu-rocm` tar.gz (needs ROCm installed), in `~/.local/share/verna/runtime` |
+| Removable-drive and screen-lock routines | drive flags / `LogonUI.exe` | udisks mounts (`/run/media`) and sysfs `removable` / a locker process (`hyprlock`, `swaylock`...) or logind's `LockedHint` |
+
+**Ctrl+Alt+V under Wayland.** Wayland does not let an app grab keys, so Verna
+asks the desktop through the GlobalShortcuts portal when the shortcut is turned
+on in **Voz**. KDE and GNOME 48+ show a dialog to accept the keys. Hyprland
+lists the shortcut (`hyprctl globalshortcuts`) and you bind it yourself:
+`bind = CTRL ALT, V, global, verna:voice` in `hyprland.conf`, or
+`hl.dsp.global("verna:voice")` in a Lua config. Without `verna.desktop` the
+portal picks another app name (the one shown by `hyprctl globalshortcuts`).
+The **Voz** panel shows what is still missing.
 
 `verna -p` appends piped stdin to the prompt. Where stdin is a pipe that never
 closes (some job runners), run it with `< /dev/null`.
@@ -250,7 +302,7 @@ working folder. In any folder, `verna` opens a session there.
 | `--output-format text\|json\|stream-json` | Print-mode output format |
 | `--model NAME` | Switch model before starting (a GGUF, or a Strata preset when Strata is the backend) |
 | `--effort LEVEL` | Thinking level for this session |
-| `--permission read_only\|ask\|trusted_project\|full_access` | Permission level for this session only |
+| `--permission read_only\|ask\|trusted_project\|yolo` | Permission level for this session only |
 | `--auto` | Run the prompt as an autonomous task |
 | `--setup [--use llamacpp\|strata] [--server PATH] [--model PATH] [--strata-preset NAME] ...` | Show or choose the chat backend: llama.cpp server and models, or a Strata preset (see [Linux](#linux-terminal-app)) |
 | `--install-path`, `--version`, `--help` | Setup and info |
@@ -494,7 +546,7 @@ while generating, and only one runs at a time (`tools/backend_updates.py`):
 
 - **llama.cpp**:
   - Verna checks official `ggml-org/llama.cpp` `b<N>` releases for the Windows
-    ROCm zip.
+    ROCm zip (the Ubuntu ROCm tar.gz on Linux, which needs ROCm installed).
   - The update downloads into a new `llamacpp-rocm-b<N>` folder beside the
     current build and test-starts it. Only after that test does Verna switch
     `config/llamacpp.json`.
@@ -681,12 +733,12 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
 | Read-only | Anything that writes or executes is refused without a dialog |
 | Ask (default) | `write_file`, deletes, commands, code, `run_tests` and downloads ask. `file_ops` edits inside the active project run freely |
 | Trusted project | File changes and commands inside the active project (or the terminal's session folder) run without a dialog |
-| Full access | No dialogs |
+| YOLO | Everything is approved automatically, with no exceptions (`full_access`, its old name, still works) |
 
-At every level except read-only, changes to Verna's own source, `VERNA.md`,
+At ask and trusted project, changes to Verna's own source, `VERNA.md`,
 skills and config still ask: file tools by target path, and commands or code
-that run in the Verna folder or name it, even at full access and with a grant.
-Below full access, reading secrets asks at every level: Verna's data folder,
+that run in the Verna folder or name it, even with a grant.
+Below yolo, reading secrets asks at every level: Verna's data folder,
 `~/.ssh`, `~/.aws` and similar stores, browser profiles, `.env` files and
 key/credential files (and list/glob/grep rooted at the home folder).
 
@@ -694,7 +746,7 @@ Once untrusted content or secrets are in the conversation (a web page, search
 results, MCP output, a file outside the project, a secret read), it is *tainted*:
 fetching or opening a URL nobody showed it (not in the user's message, a search
 result or a page already read) asks, since a composed URL can carry data out, and
-clipboard writes ask. Before that, nothing could have instructed the model.
+clipboard writes ask (except at yolo). Before that, nothing could have instructed the model.
 
 `request_access` (in project and terminal sessions): the model lists, once, the
 commands (program + subcommand), extra write folders and sites a task needs; the
@@ -1085,6 +1137,8 @@ needs a key or a local server. `image_search` uses DuckDuckGo, then Bing.
   **Piper** neural voices (Brazilian Portuguese and US English), downloaded to
   `DATA_DIR\piper-voices` on first use. Playback can be interrupted
   (barge-in), and a short follow-up window accepts a reply without the wake word.
+  On Linux the shortcut goes through the GlobalShortcuts portal (see
+  [Linux desktop app](#linux-desktop-app)).
 
 ---
 

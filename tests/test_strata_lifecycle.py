@@ -313,11 +313,11 @@ class FactoryTests(unittest.TestCase):
         from tools.llamacpp_backend import factory as llama
         life = lifecycle.Lifecycle(config_reader=config('Office'))
         with patch.object(factory, '_lifecycle', life), \
-                patch.object(llama, 'configuration', return_value={'generation': {'num_predict': 32768}}):
-            self.assertEqual(factory.metadata()['generation']['num_predict'], 32768)
+                patch.object(llama, 'configuration', return_value={'generation': {'num_predict': 8192}}):
+            self.assertEqual(factory.metadata()['generation']['num_predict'], 8192)
         with patch.object(factory, '_lifecycle', life), \
                 patch.object(llama, 'configuration', side_effect=OSError('broken')):
-            self.assertEqual(factory.metadata()['generation']['num_predict'], 4096)
+            self.assertEqual(factory.metadata()['generation']['num_predict'], 32768)
 
 
 class CliErrorShapeTests(unittest.TestCase):

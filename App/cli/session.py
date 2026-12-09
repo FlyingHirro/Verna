@@ -6,6 +6,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from App.cli import commands
 from App.cli.client import HostError, HostLost
 from App.cli.session_types import TurnResult
 from tools import permissions
@@ -13,6 +14,10 @@ from tools import permissions
 POLL = 0.2  # Seconds; short waits keep Ctrl+C responsive on Windows.
 CANCEL_GRACE = 15.0  # Seconds to wait for the host to finish a cancelled turn before giving up on it.
 IDLE_LIMIT = 200  # Events kept between turns for take_idle_events().
+# A dropped stream is reopened from the last event seen for this long, inside the host's
+# 10 s DISCONNECT_GRACE: past that the host counts this client as gone and cancels its turn.
+RESUME_WINDOW = 7.0
+RESUME_PAUSE = 0.5
 _END = object()  # The event stream ended quietly (close_events).
 
 
@@ -55,7 +60,8 @@ def resolve_model(spec: str, models: list) -> str:
         path = model.get('path') if isinstance(model, dict) else None
         if not isinstance(path, str) or path in matches:
             continue
-        names = {Path(path).stem.casefold(), Path(path).name.casefold(), str(model.get('name') or '').casefold()}
+        names = {commands.model_stem(path).casefold(), commands.model_basename(path).casefold(),
+                 str(model.get('name') or '').casefold()}
         if key in names:
             matches.append(path)
     if len(matches) == 1:
@@ -130,6 +136,7 @@ class Session:
 
     def set_permission(self, level):
         """Permission level for this session only; the global setting is never written."""
+        level = permissions.normalize(level)
         if level not in permissions.LEVELS:
             raise ValueError(f"Unknown permission level '{level}'. Choose one of: {', '.join(permissions.LEVELS)}.")
         self.permission = level
@@ -165,19 +172,35 @@ class Session:
     # --- events ------------------------------------------------------------
 
     def _read(self):
-        try:
-            if not self._closing:  # A close() before the stream opened must still stop it.
-                for event in self.client.events():
-                    if self._closing:
-                        break
-                    self._events.put(event)
-                    self._watch_event(event)
-        except Exception as exc:  # Any end of the stream other than close() means the host is unreachable.
-            if not self._closing:
+        after, failed_at = 0, None
+        while True:
+            try:
+                if not self._closing:  # A close() before the stream opened must still stop it.
+                    for event in self.client.events(after=after):
+                        failed_at = None
+                        if self._closing:
+                            break
+                        if isinstance(event, dict) and isinstance(event.get('seq'), int):
+                            after = event['seq']
+                        self._events.put(event)
+                        self._watch_event(event)
+                        if self.lost:  # host_closing: the engine is going away for good.
+                            return
+            except Exception as exc:  # Any end of the stream other than close() means the host is unreachable...
+                if self._closing:
+                    break
+                # ...unless it comes back at once: a read timeout or a stall of a few seconds
+                # (swap, a busy host) used to end a healthy overnight turn. The host keeps the
+                # events since `after`, so nothing is missed or delivered twice.
+                failed_at = failed_at or time.monotonic()
+                if not self.lost and time.monotonic() - failed_at < RESUME_WINDOW:
+                    time.sleep(RESUME_PAUSE)
+                    continue
                 self._events.put(exc if isinstance(exc, HostLost)
                                  else HostLost(str(exc) or 'The connection to the Verna engine failed.'))
                 self._mark_lost()
                 return
+            break
         self._events.put(_END)
 
     def _watch_event(self, event):
@@ -348,6 +371,7 @@ class Session:
         ``permission`` (a level from ``tools.permissions.LEVELS``) applies to this turn only
         (the TUI's Plan mode sends 'read_only'); ``self.permission`` is left unchanged.
         """
+        permission = permissions.normalize(permission)
         if permission is not None and permission not in permissions.LEVELS:
             raise ValueError(f"Unknown permission level '{permission}'.")
         parts = []
@@ -432,8 +456,8 @@ class Session:
                 if kind == 'text':
                     if data.get('kind') == 'delta':
                         parts.append(str(data.get('text') or ''))
-                    elif data.get('kind') == 'reset':
-                        parts.clear()
+                    elif data.get('kind') in ('reset', 'keep'):
+                        parts.clear()  # Kept text stays on screen but is not the answer.
                 on_event(item)
                 if kind == 'confirm' and isinstance(data.get('id'), str):
                     answer = 'no' if turn.requests else self._ask(on_confirm, data, 'no')

@@ -148,6 +148,8 @@ class ClientChannel:
 
     def _wait(self, pending, payload):
         if self.client.gone():
+            if self.host.closing:  # Verna is exiting: end the task, don't ask the model again.
+                raise execution.OperationStopped('cancelled')
             return True  # Nobody to ask: declined/cancelled.
         with self.host.condition:
             self.pending[pending['id']] = pending
@@ -162,6 +164,10 @@ class ClientChannel:
                 self.host.deliver(self.client, pending['kind'] + '_closed', {'id': pending['id']})
         if not answered:  # Nobody answered in time: stop the task, like the desktop dialog.
             raise execution.OperationStopped('timeout')
+        if pending.get('stopped'):
+            # Declined because the host is closing: a declined result would let the task call
+            # the model once more while the engine shuts down under it.
+            raise execution.OperationStopped('cancelled')
         return True
 
     def _watch(self, pending):
@@ -181,9 +187,12 @@ class ClientChannel:
             pending['event'].set()
             return True
 
-    def decline_all(self):
+    def decline_all(self, stop=False):
+        """Answer every open request with its default; ``stop`` (the host is closing) ends the
+        waiting tasks instead of handing them a declined result."""
         with self.host.condition:
             for pending in list(self.pending.values()):
+                pending['stopped'] = stop
                 pending['event'].set()  # Values keep their declined/cancelled defaults.
 
 
@@ -263,10 +272,20 @@ class LocalHost:
                 self.unregister()
             return
         self._mark_registration_closing()
+        # Cancel running turns before declining their approvals: a declined approval wakes the
+        # task, and an uncancelled task would call the model again while the engine stops.
+        with self.condition:
+            running = [(c.conversation_id, c.running) for c in self.clients.values()
+                       if c.running is not None and c.conversation_id is not None]
+        for conversation_id, request_id in running:  # Outside the lock, as in cancel_client.
+            try:
+                self.engine.cancelar_modo_autonomo(conversation_id, request_id=request_id)
+            except Exception:
+                pass
         with self.condition:
             self.closing = True
             for client in self.clients.values():
-                client.channel.decline_all()
+                client.channel.decline_all(stop=True)
                 self.deliver(client, 'host_closing', {'instance': self.instance})
             end = time.monotonic() + 1.0
             while any(c.streams for c in self.clients.values()) and time.monotonic() < end:
@@ -755,9 +774,11 @@ class LocalHost:
         if not isinstance(text, str) or not (text.strip() or attachments) or len(text) > TEXT_LIMIT:
             raise ValueError(f'Write a message of up to {TEXT_LIMIT} characters.')
         autonomous, deep = _bool(data, 'autonomous'), _bool(data, 'deep')
-        permission = data.get('permission')
+        permission = permissions.normalize(data.get('permission'))
         if permission not in permissions.LEVELS:
             raise ValueError('permission must be one of: ' + ', '.join(permissions.LEVELS) + '.')
+        if autonomous:  # Unattended: an approval nobody answers would only stall the run.
+            permission = permissions.autonomous_level(permission)
         thinking = data.get('thinking')
         if thinking is not None and thinking not in {o.get('value') for o in self.engine.obter_opcoes_nivel_thinking()}:
             raise ValueError('That thinking level is not available for the current model.')
@@ -785,8 +806,10 @@ class LocalHost:
                 if status is None:
                     outcome = getattr(getattr(self.engine, '_cores', {}).get(cid), '_turn_outcome', None)
                     status = outcome.get('status') if isinstance(outcome, dict) and outcome.get('status') else 'completed'
-            except Exception:
-                status, reason, ledger, result = 'error', '', None, 'The request failed. Check the Verna app for details.'
+            except Exception as exc:
+                print(f'[local host] request failed: {type(exc).__name__}: {exc}')
+                # The detail stays in the engine log: exception text can carry private data.
+                status, reason, ledger, result = 'error', '', None, 'The request failed; the engine log has the details.'
             with self.condition:
                 client.running = None
                 self.deliver(client, 'finished', {'request_id': request_id, 'conversation_id': cid,
@@ -943,6 +966,16 @@ _ENGINE_REFUSALS = (
     ('Aguarde a geração terminar', 'Wait for the current answer to finish.'),
     ('Aguarde a resposta terminar', 'Wait for the answer to finish before changing skills.'),
     ('não está ativa', 'That skill is not active.'),
+    # Strata lifecycle (tools/strata_backend/lifecycle.py), which the desktop shows in Portuguese.
+    ('Strata não está rodando', 'Strata is not running. Start a model in the Strata app, or pick a preset: '
+                                'verna --setup --strata-preset NAME.'),
+    ('Strata já está rodando', 'Strata is already running another model. Stop it in Strata, or pick its preset: '
+                               'verna --setup --strata-preset NAME.'),
+    ('recusou a chave de API', 'Strata refused the API key. Check it with verna --setup --strata-key -, or restart '
+                               'the model in Strata.'),
+    ('não ficou pronto a tempo', 'Strata did not become ready in time.'),
+    ('foi parado antes de ficar pronto', 'Strata was stopped before it was ready.'),
+    ('não conseguiu iniciar o preset', 'Strata could not start the preset.'),
 )
 
 
@@ -1005,12 +1038,13 @@ def _working_folder(conversation_id, home):
 
 
 def _english_error(text, fallback):
-    """Known engine refusals in English; anything else (Portuguese engine text) becomes a generic message."""
-    text = str(text or '')
+    """Known engine refusals in English; anything else keeps the engine's own reason (it may be
+    Portuguese) instead of pointing a terminal user at an app they are not using."""
+    text = str(text or '').strip()
     for marker, message in _ENGINE_REFUSALS:
         if marker in text:
             return message
-    return fallback + ' Check the Verna app for details.'
+    return f'{fallback} {text[:300]}' if text else f'{fallback} The engine log has details.'
 
 
 def _peer_closed(sock):

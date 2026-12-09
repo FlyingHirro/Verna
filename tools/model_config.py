@@ -14,6 +14,8 @@ TIMEOUTS = {
     'chat': ('VERNA_CHAT_TIMEOUT', 3600),             # one model call in normal chat
     'autonomous': ('VERNA_AUTONOMOUS_TIMEOUT', 12000), # one model call in autonomous mode
     'tool_creation': ('VERNA_TOOL_CREATION_TIMEOUT', 1800),
+    # Whole autonomous turn, in place of 'task': an unattended run is meant to go all night.
+    'autonomous_task': ('VERNA_AUTONOMOUS_TASK_TIMEOUT', 7 * 86400),
 }
 _SETTING_ID = 'timeouts'
 _lock = threading.Lock()

@@ -21,12 +21,21 @@ def configuration(root):
         'thinking_values':[False,'low','medium'],'thinking_default':'medium'}}})
 
 
+def mode_folder(mode):
+    return 'runs-' + (mode or 'default')
+
+
 def factory_profile(config,path):
     from tools.llamacpp_backend.model_library import profile
     return profile({**config,'profiles':{}},path)
 
 
+import importlib.util
+
+_HAS_WEBVIEW = importlib.util.find_spec('webview') is not None
+
 class SettingsTests(unittest.TestCase):
+    @unittest.skipUnless(_HAS_WEBVIEW, 'pywebview not installed')
     def test_first_configuration_can_select_directory_runtime_and_model_through_bridge(self):
         from App.verna_ui_bridge import Api
         from tests.test_model_library import gguf
@@ -93,6 +102,37 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(key=key),self.assertRaises(ValueError):settings.validate(invalid)
         c['generation']['temperature']=float('nan')
         with self.assertRaises(ValueError):settings.validate(c)
+
+    def test_weights_load_into_runtime_buffers_by_default(self):
+        # mmap'd weights hung ROCm decode forever in hipStreamSynchronize; 'none' did not.
+        c = configuration(Path('.'))
+        args = command(c)
+        self.assertEqual(args[args.index('--load-mode') + 1], 'none')
+        c['runtime']['load_mode'] = 'mmap'
+        args = command(settings.validate(c))
+        self.assertEqual(args[args.index('--load-mode') + 1], 'mmap')
+        c['runtime']['load_mode'] = 'no-mmap'
+        with self.assertRaisesRegex(ValueError, 'carregamento'):
+            settings.validate(c)
+
+    def test_embedding_runner_uses_the_same_load_mode(self):
+        from tools.llamacpp_backend import runtime_supervisor
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            c = configuration(root)
+            c.update(executable_sha256='x', embedding={'model': str(root / 'e.gguf'), 'model_sha256': 'y',
+                                                       'alias': 'embed', 'port': 18548})
+            for mode, expected in ((None, 'none'), ('mlock', 'mlock')):
+                if mode:
+                    c['runtime']['load_mode'] = mode
+                driver = runtime_supervisor.EmbeddingRuntimeDriver(c, root / mode_folder(mode))
+                with patch.object(driver, 'verify'), patch.object(runtime_supervisor, 'port_free'), \
+                        patch.object(runtime_supervisor.subprocess, 'Popen', side_effect=RuntimeError('stop')):
+                    with self.assertRaisesRegex(RuntimeError, 'stop'):
+                        driver.start((2048, 0), lambda: None)
+                args = json.loads(next((root / mode_folder(mode)).glob('*/command.json')).read_text())
+                with self.subTest(mode=mode):
+                    self.assertEqual(args[args.index('--load-mode') + 1], expected)
 
     def test_inkling_expert_offload_keeps_repeated_blocks_on_gpu(self):
         c = configuration(Path('.'))
@@ -301,7 +341,7 @@ class SettingsTests(unittest.TestCase):
         client.chat(model='default',messages=[])
         self.assertEqual(supervisor.lease.call_args.args[:2],(8192,2))
         self.assertEqual(inner.chat.call_args.kwargs['options']['temperature'],.7)
-        self.assertEqual(inner.chat.call_args.kwargs['options']['num_predict'],4096)
+        self.assertEqual(inner.chat.call_args.kwargs['options']['num_predict'],32768)
         client.chat(model='default',messages=[],options={'num_ctx':4096})
         self.assertEqual(supervisor.lease.call_args.args[:2],(8192,2))
         client._client.close()

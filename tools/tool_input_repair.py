@@ -17,7 +17,8 @@ exactly one reading:
   action that do the same thing, only when no available tool has that name
 
 Name and property renames come back as notes so the model learns the right
-call; type conversions are silent. Nothing else is guessed.
+call; type conversions are silent, as is a mechanical default inferred from the
+call itself (execute_code language). Nothing else is guessed.
 """
 import ast
 import copy
@@ -50,10 +51,10 @@ _SHELL_ALIASES = {'bash', 'shell', 'sh', 'powershell', 'pwsh', 'cmd', 'terminal'
 
 
 class Repair:
-    __slots__ = ('name', 'args', 'notes')
+    __slots__ = ('name', 'args', 'notes', 'trivial')
 
-    def __init__(self, name, args, notes):
-        self.name, self.args, self.notes = name, args, notes
+    def __init__(self, name, args, notes, trivial=False):
+        self.name, self.args, self.notes, self.trivial = name, args, notes, trivial
 
 
 def _key(name):
@@ -227,6 +228,11 @@ def _repair(name, args, schemas):
         else:
             return Repair(name, args, notes)
     schema = available[name]
+    args = _unwrap_arguments(args, schema, notes)
+    if name == 'run_command':
+        args = _spilled_argv(args, schema, notes)
+    if name == 'file_ops' and 'action' not in args:
+        args = _infer_read(args, notes)
     if name == 'file_ops' and str(args.get('action', '')).lower() == 'read':
         # Several files: paths=[...] relative to path. Models also send the list as path.
         if isinstance(args.get('path'), list) and 'paths' not in args:
@@ -234,12 +240,153 @@ def _repair(name, args, schemas):
             notes.append('Several files go in paths=[...] with path="." (the project); this ran that way.')
         elif 'paths' in args and not args.get('path'):
             args['path'] = '.'
+    if name == 'file_ops' and str(args.get('action', '')).lower() == 'edit':
+        args = _edit_paths(args, notes)
+        args = _hoist_revision(args, notes)
     if schema.get('type', 'object') == 'object':
         args = _repair_object(args, schema, 0, notes)
+    if name == 'file_ops' and isinstance(args.get('context_lines'), int) and not isinstance(args['context_lines'], bool):
+        top = ((schema.get('properties') or {}).get('context_lines') or {}).get('maximum')
+        if isinstance(top, int) and args['context_lines'] > top:
+            args['context_lines'] = top
+            notes.append(f'context_lines is at most {top}; this ran with {top}.')
     if name == 'execute_code' and 'language' not in args and isinstance(args.get('code'), str) and args['code'].strip():
-        args['language'] = _infer_language(args['code'])
-        notes.append(f'language was missing; inferred "{args["language"]}" from the code. Pass language next time.')
-    return Repair(name, args, notes)
+        # Worth a note: the choice decides which interpreter runs the text.
+        language = _infer_language(args['code'])
+        args['language'] = language
+        notes.append(f'language was missing; this ran as "{language}". Pass language="{language}" next time.')
+    return Repair(name, args, notes, trivial=not notes)
+
+
+def _property_names(schema):
+    names = set((schema.get('properties') or {}))
+    for branch in schema.get('anyOf', []) + schema.get('oneOf', []):
+        names |= set(branch.get('properties') or {})
+    return names
+
+
+def _unwrap_arguments(args, schema, notes):
+    """{"arguments": {...real args...}} (sometimes beside a few real ones): unwrap it."""
+    properties = _property_names(schema)
+    wrappers = [key for key in ('arguments', 'args', 'input', 'parameters')
+                if key in args and key not in properties and isinstance(args[key], dict)]
+    if len(wrappers) != 1:
+        return args
+    inner = args[wrappers[0]]
+    rest = {key: value for key, value in args.items() if key != wrappers[0]}
+    if any(key in inner and inner[key] != value for key, value in rest.items()):
+        return args
+    notes.append(f'Arguments go at the top level, not inside "{wrappers[0]}"; this ran that way.')
+    return {**inner, **rest}
+
+
+def _spilled_argv(args, schema, notes):
+    """argv sent as one JSON string that also swallowed the other arguments, e.g.
+    argv=['["./wren", "run"], "cwd": "/p", "timeout": 40}']. All 4 real cases failed with
+    FileNotFoundError: '["./wren"...'. Recover the array and the arguments it swallowed."""
+    argv = args.get('argv')
+    text = argv[0] if isinstance(argv, list) and len(argv) == 1 and isinstance(argv[0], str) else argv
+    if not isinstance(text, str) or not text.strip().startswith('['):
+        return args
+    text = text.strip()
+    recovered = None
+    for candidate in (text, text.rstrip(' ,'), text.rstrip(' ,}') ):
+        value = _decode(candidate)
+        if isinstance(value, list):
+            recovered = {'argv': value}
+            break
+    if recovered is None:
+        value = _decode('{"argv": ' + text + ('' if text.rstrip().endswith('}') else '}'))
+        if isinstance(value, dict):
+            recovered = value
+    if not recovered or not isinstance(recovered.get('argv'), list) or not recovered['argv'] or not all(
+            isinstance(item, str) and item for item in recovered['argv']):
+        return args
+    properties = _property_names(schema)
+    extra = {key: value for key, value in recovered.items() if key != 'argv'}
+    if any(key not in properties or (key in args and args[key] != value) for key, value in extra.items()):
+        return args
+    fixed = {**args, **extra, 'argv': recovered['argv']}
+    if extra:
+        notes.append('argv must be an array of strings, with cwd/timeout/expect as separate arguments; '
+                     'this ran that way.')
+    elif argv != recovered['argv']:
+        notes.append('argv must be an array of strings, not one JSON text; this ran that way.')
+    return fixed
+
+
+_READ_ONLY_KEYS = {'paths', 'start_line', 'end_line', 'numbered', 'max_chars', 'offset', 'symbol'}
+_CHANGE_KEYS = {'text', 'find', 'replacement', 'edits', 'files', 'lines', 'destination', 'overwrite', 'regex', 'pattern'}
+
+
+def _infer_read(args, notes):
+    """file_ops without action but with read-only arguments (paths, start_line...) is a read."""
+    if args.keys() & _READ_ONLY_KEYS and not args.keys() & _CHANGE_KEYS:
+        notes.append('action was missing; this ran as action="read". Pass action next time.')
+        return {**args, 'action': 'read'}
+    return args
+
+
+def _hoist_revision(args, notes):
+    """expected_revision inside edit entries that name no file belongs at the top level."""
+    edits = args.get('edits')
+    if not isinstance(edits, list) or not edits or not all(isinstance(entry, dict) for entry in edits):
+        return args
+    revisions = {entry['expected_revision'] for entry in edits if 'expected_revision' in entry}
+    if not revisions or any('path' in entry for entry in edits):
+        return args
+    top = args.get('expected_revision')
+    if len(revisions) > 1 or (top is not None and {top} != revisions):
+        return args
+    notes.append('expected_revision goes at the top level, not inside each edit; this ran that way.')
+    return {**args, 'expected_revision': next(iter(revisions)),
+            'edits': [{key: value for key, value in entry.items() if key != 'expected_revision'} for entry in edits]}
+
+
+def _edit_paths(args, notes):
+    """Edits that name their own file: file_ops edits=[{path, find, replacement}, ...].
+
+    Models reach for this shape to change several files at once, and the schema refused it
+    every time ("Missing required arguments: path", "'path' was unexpected"). path and
+    expected_revision move out of each entry: one file becomes a plain edit of that file,
+    several become the files=[{path, edits}] batch, each file still checked on its own.
+    """
+    edits = args.get('edits')
+    if (not isinstance(edits, list) or not edits or 'files' in args
+            or not any(isinstance(entry, dict) and 'path' in entry for entry in edits)):
+        return args
+    base = args.get('path')
+    groups = {}
+    for entry in edits:
+        if not isinstance(entry, dict):
+            return args
+        target = entry.get('path', base)
+        if not isinstance(target, str) or not target.strip():
+            return args
+        group = groups.setdefault(target, {'edits': [], 'revisions': set()})
+        group['edits'].append({key: value for key, value in entry.items() if key not in {'path', 'expected_revision'}})
+        if isinstance(entry.get('expected_revision'), str):
+            group['revisions'].add(entry['expected_revision'])
+    if any(len(group['revisions']) > 1 for group in groups.values()):
+        return args  # Two revisions for one file: nothing safe to choose.
+    rest = {key: value for key, value in args.items() if key not in {'edits', 'path', 'expected_revision'}}
+    if len(groups) == 1 and not (isinstance(base, str) and base.strip()):
+        (target, group), = groups.items()
+        fixed = {**rest, 'path': target, 'edits': group['edits']}
+        revision = next(iter(group['revisions']), args.get('expected_revision'))
+        if revision:
+            fixed['expected_revision'] = revision
+        notes.append('Edits for one file go in path=<file> with edits=[{find, replacement}]; this ran that way.')
+        return fixed
+    files = []
+    for target, group in groups.items():
+        item = {'path': target, 'edits': group['edits']}
+        if group['revisions']:
+            item['expected_revision'] = next(iter(group['revisions']))
+        files.append(item)
+    notes.append('Edits that name their own file go in files=[{path, edits: [...]}] (path is the folder they '
+                 'are relative to); this ran that way.')
+    return {**rest, 'path': base if isinstance(base, str) and base.strip() else '.', 'files': files}
 
 
 def _infer_language(code):

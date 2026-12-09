@@ -1,0 +1,7 @@
+#!/bin/sh
+# The Verna desktop window on Linux (pywebview on GTK/WebKitGTK), with the project's .venv Python
+# (VERNA_PYTHON overrides it). `verna --install-desktop` adds it to the application menu.
+here=$(dirname "$(readlink -f "$0")")
+py=${VERNA_PYTHON:-$here/../.venv/bin/python}
+[ -x "$py" ] || py=python3
+PYTHONUTF8=1 PYTHONIOENCODING=utf-8 exec "$py" "$here/../App/verna_ui_bridge.py" "$@"

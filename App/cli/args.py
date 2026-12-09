@@ -18,6 +18,7 @@ class Options:
     permission: Optional[str] = None
     autonomous: bool = False
     install_path: bool = False
+    install_desktop: bool = False
     version: bool = False
     replay: bool = False
     limit: Optional[int] = None
@@ -39,11 +40,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="resume a conversation (pick one when no id is given; a following word is read as the id, so put the prompt first)")
     p.add_argument("--model", default=None)
     p.add_argument("--effort", default=None)
-    p.add_argument("--permission", default=None, choices=permissions.LEVELS)
+    p.add_argument("--permission", default=None, type=permissions.normalize,
+                   choices=permissions.LEVELS)
     p.add_argument("--auto", dest="autonomous", action="store_true",
                    help="run the given task autonomously")
     p.add_argument("--install-path", dest="install_path", action="store_true",
                    help="add the verna bin folder to the user PATH")
+    p.add_argument("--install-desktop", dest="install_desktop", action="store_true",
+                   help="Linux: add the desktop window (verna-desktop) to the application menu and PATH")
     p.add_argument("--version", action="store_true")
     p.add_argument("--ascii", action="store_true", help="draw with ASCII only")
     p.add_argument("--replay", action="store_true",

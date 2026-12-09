@@ -12,6 +12,24 @@ import collections
 from tools.verification import VerificationState
 
 
+def _legacy_never_ran(key, entry):
+    """A file failure saved before entries carried details, from a call that never ran.
+
+    Such checkpoints recorded refused arguments too: a file call with no path (keyed by
+    its action name, e.g. "edit") or a batch call keyed by its folder. Neither changed
+    anything, and no later call could clear them, so they blocked completion forever.
+    """
+    if 'target' in entry or entry.get('uncertain') or entry.get('status') != 'error':
+        return False
+    try:
+        tool, target = json.loads(key)
+    except (TypeError, ValueError):
+        return False
+    if tool not in {'file_ops', 'write_file'}:
+        return False
+    return not (isinstance(target, str) and os.path.isabs(target)) or os.path.isdir(target)
+
+
 class TaskStateMixin:
     def _begin_task_turn(self, text, resume_id=None, *, desktop_resume=False):
         from App.task_checkpoint import TaskCheckpoint, CheckpointError, project_key, is_resume_request, new_state, bound_request
@@ -29,7 +47,16 @@ class TaskStateMixin:
             self.historico.append({'role': 'user', 'content': '[Task checkpoint unavailable] ' + str(exc)})
         self._checkpoint_revision = 0
         if resume_id is not None and (not saved or saved['task_id'] != resume_id or saved['status'] not in {'active', 'paused'}):
-            raise ValueError('Saved task changed or is no longer resumable. Read the current scoped checkpoint again.')
+            if saved and saved['task_id'] == resume_id:
+                raise ValueError(f"Task {resume_id} is {saved['status']}, not resumable.")
+            try:
+                resumable = store.load(None, resumable=True)
+            except CheckpointError:
+                resumable = None
+            # A one-digit typo in the id read as "changed"; name the id that can be resumed.
+            raise ValueError(f'No resumable task {resume_id}.' + (
+                f" The resumable task_id is {resumable['task_id']}; copy it exactly." if resumable
+                else ' There is no resumable task in this conversation.'))
         self._checkpoint_dirty = False
         self._checkpoint_source = None
         self._task_started_explicitly = False
@@ -55,7 +82,8 @@ class TaskStateMixin:
             saved['user_updates'] = (saved['user_updates'] + [bound_request(text, 800)])[-12:]
             self._plan = copy.deepcopy(saved['plan'])
             self._context_summary = saved.get('summary', '')
-            self._failed_mutations = copy.deepcopy(saved['failed_mutations'])
+            self._failed_mutations = {key: entry for key, entry in copy.deepcopy(saved['failed_mutations']).items()
+                                      if not _legacy_never_ran(key, entry)}
             self._restart_pending_mutations = set(self._failed_mutations)
             self._failed_attempts = copy.deepcopy(saved['failed_attempts'])
             self._task_actions = collections.deque(saved['actions'], maxlen=40)
@@ -192,9 +220,8 @@ class TaskStateMixin:
                 self._checkpoint_revision = saved['revision']
                 self._checkpoint_source = None
                 return True
-        except ValueError as exc:
-            if self._execution:
-                self._execution.info['checkpoint_error'] = str(exc)
         except Exception as exc:
+            # Nothing reads checkpoint_error, so a night of failed saves was invisible.
+            print(f'[task checkpoint] Cannot save: {type(exc).__name__}: {str(exc)[:300]}')
             if self._execution:
                 self._execution.info['checkpoint_error'] = str(exc)

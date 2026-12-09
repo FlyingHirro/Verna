@@ -10,6 +10,7 @@ accepts a reply without the wake word.
 States pushed to the UI: off, waiting (wake word), listening (command),
 transcribing, thinking, speaking.
 """
+import os
 import re
 import threading
 import time
@@ -85,6 +86,7 @@ class HandsFree:
         self.worker = None
         self.hotkey_thread = None
         self.hotkey_thread_id = None
+        self.portal_shortcut = None  # Linux: the XDG GlobalShortcuts portal instead of RegisterHotKey
 
     # --- configuration --------------------------------------------------------
     def configure(self, wake_word, hotkey):
@@ -104,7 +106,33 @@ class HandsFree:
         return self.status()
 
     def status(self):
-        return {'wake_word': self.wake_enabled, 'hotkey': self.hotkey_enabled, 'state': self.mode}
+        status = {'wake_word': self.wake_enabled, 'hotkey': self.hotkey_enabled, 'state': self.mode}
+        note = self.hotkey_note()
+        if note:
+            status['hotkey_note'] = note
+        return status
+
+    def hotkey_note(self):
+        """Outside Windows: what the user still has to do for the shortcut to work, if anything."""
+        shortcut = self.portal_shortcut
+        if os.name == 'nt' or not self.hotkey_enabled or shortcut is None:
+            return None
+        info = shortcut.status()
+        if info['state'] == 'error':
+            return 'Atalho indisponível: ' + str(info['error'])
+        if info['trigger']:
+            return f"Atalho ativo: {info['trigger']}."
+        if info['state'] == 'waiting':
+            return 'Confirme o atalho na janela que o sistema abriu.'
+        if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+            # Without verna.desktop (verna --install-desktop) the portal names the app itself.
+            if not info['app_id']:
+                return ('No Hyprland, associe Ctrl+Alt+V ao atalho "…:voice" que aparece em hyprctl globalshortcuts '
+                        '(ou rode verna --install-desktop para ele se chamar verna:voice).')
+            name = f"{info['app_id']}:voice"
+            return (f'No Hyprland, associe Ctrl+Alt+V a {name}: bind = CTRL ALT, V, global, {name} '
+                    f'(hyprland.conf) ou hl.dsp.global("{name}") (configuração em Lua).')
+        return 'Escolha a tecla do atalho "Verna: falar ou interromper" nas configurações de atalhos do sistema.'
 
     def close(self):
         self.configure(False, False)
@@ -210,6 +238,13 @@ class HandsFree:
 
     # --- global hotkey -------------------------------------------------------------
     def _start_hotkey(self):
+        if os.name != 'nt':
+            if self.portal_shortcut is None:
+                from App.global_shortcut import PortalShortcut
+                self.portal_shortcut = PortalShortcut('voice', 'Verna: falar ou interromper', 'CTRL+ALT+v',
+                                                      self.hotkey)
+            self.portal_shortcut.start()
+            return
         if self.hotkey_thread and self.hotkey_thread.is_alive():
             return
         import ctypes
@@ -238,6 +273,9 @@ class HandsFree:
         ready.wait(2)
 
     def _stop_hotkey(self):
+        if self.portal_shortcut is not None:
+            self.portal_shortcut.stop()
+            self.portal_shortcut = None
         if self.hotkey_thread and self.hotkey_thread.is_alive() and self.hotkey_thread_id:
             import ctypes
             ctypes.WinDLL('user32').PostThreadMessageW(self.hotkey_thread_id, 0x0012, 0, 0)  # WM_QUIT

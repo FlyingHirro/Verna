@@ -106,7 +106,8 @@ class FileUndoTests(unittest.TestCase):
         self.assertEqual(snapshot(81)['undo_tasks'], [])
         self.tool(self.root / 'folder', action='mkdir')
         self.tool(target, action='edit', find='old', replacement='new')
-        self.assertEqual(len(snapshot(81)['undo_tasks'][0]['unavailable']), 1)
+        # A created empty folder is undoable now (it is removed), so nothing is unselectable.
+        self.assertEqual(snapshot(81)['undo_tasks'][0]['unavailable'], [])
         workspace_store.delete('task', self.task)
         with workspace_store.connect() as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM file_undo').fetchone()[0], 0)
