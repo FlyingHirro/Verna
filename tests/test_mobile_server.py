@@ -183,6 +183,37 @@ class MobileServerTests(unittest.TestCase):
             result = future.result(2)
         self.assertEqual(result.json()['events'][0]['kind'], 'tool')
 
+    def test_alerts_long_poll_holds_until_an_approval_arrives(self):
+        rows = {'approvals': [], 'tasks': [], 'reminders': []}
+        with patch.object(self.server.features, 'alert_rows', side_effect=lambda: json.loads(json.dumps(rows))):
+            first = self.http('/v2/alerts').json()
+            self.assertRegex(first['digest'], r'^[a-f0-9]{32}$')
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                started = time.monotonic()
+                future = pool.submit(self.http, '/v2/alerts?wait=' + first['digest'])
+                time.sleep(.2)
+                self.assertFalse(future.done())
+                rows['approvals'] = [{'kind': 'confirm', 'id': '7'}]
+                with self.server.condition:
+                    self.server.condition.notify_all()
+                changed = future.result(2).json()
+            self.assertLess(time.monotonic() - started, 2)
+            self.assertEqual(changed['approvals'][0]['id'], '7')
+            self.assertNotEqual(changed['digest'], first['digest'])
+            # A stale digest answers at once; a malformed one is refused.
+            self.assertEqual(self.http('/v2/alerts?wait=' + first['digest']).json()['digest'], changed['digest'])
+            self.assertEqual(self.http('/v2/alerts?wait=nope').status_code, 400)
+
+    def test_alerts_long_poll_ends_when_the_key_rotates(self):
+        rows = {'approvals': [], 'tasks': [], 'reminders': []}
+        with patch.object(self.server.features, 'alert_rows', return_value=rows):
+            digest = self.http('/v2/alerts').json()['digest']
+            with concurrent.futures.ThreadPoolExecutor() as pool:
+                future = pool.submit(self.http, '/v2/alerts?wait=' + digest)
+                time.sleep(.2)
+                self.server.rotate()
+                self.assertEqual(future.result(2).status_code, 401)
+
     def test_rotating_token_revokes_existing_and_waiting_requests(self):
         old = {'Authorization': 'Bearer ' + self.server.token}
         with concurrent.futures.ThreadPoolExecutor() as pool:

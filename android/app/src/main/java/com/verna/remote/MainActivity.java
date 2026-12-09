@@ -43,9 +43,27 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        int surface = Color.rgb(20, 23, 19);
+        // Match the page background (style.css: Grafite dark, Papel light) so the
+        // bars and the first frame never flash a different color.
+        boolean night = (getResources().getConfiguration().uiMode
+            & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_NO;
+        int surface = night ? Color.rgb(0x18, 0x1b, 0x20) : Color.rgb(0xfa, 0xf9, 0xf6);
         getWindow().setStatusBarColor(surface);
         getWindow().setNavigationBarColor(surface);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(surface));
+        if (!night) {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                getWindow().getDecorView().post(() -> {
+                    android.view.WindowInsetsController controller = getWindow().getInsetsController();
+                    if (controller != null) controller.setSystemBarsAppearance(light, light);
+                });
+            } else {
+                getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            }
+        }
         web = new WebView(this);
         web.setBackgroundColor(surface);
         FrameLayout host = new FrameLayout(this);
@@ -91,7 +109,11 @@ public class MainActivity extends Activity {
                 }
                 return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
             }
+            @Override public void onPageFinished(WebView view, String url) { sendPowerSave(); }
         });
+        android.content.IntentFilter power = new android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(powerReceiver, power, RECEIVER_NOT_EXPORTED);
+        else registerReceiver(powerReceiver, power);
         try {
             String encrypted = getPreferences(MODE_PRIVATE).getString("credentials", "");
             if (!encrypted.isEmpty()) {
@@ -576,14 +598,36 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void background() { runOnUiThread(() -> moveTaskToBack(true)); }
     }
-    @Override protected void onResume() { super.onResume(); if (web != null) { web.onResume(); web.evaluateJavascript("window.mobileResume && window.mobileResume()", null); } }
+    // Battery saver: the page drops animations and redraws streamed text less often.
+    private void sendPowerSave() {
+        if (web == null) return;
+        boolean saving = getSystemService(android.os.PowerManager.class).isPowerSaveMode();
+        web.evaluateJavascript("window.mobilePowerSave && window.mobilePowerSave(" + saving + ")", null);
+    }
+    private final android.content.BroadcastReceiver powerReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) { sendPowerSave(); }
+    };
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) {
+            web.resumeTimers();
+            web.onResume();
+            sendPowerSave();
+            web.evaluateJavascript("window.mobileResume && window.mobileResume()", null);
+        }
+    }
     @Override protected void onPause() {
         if (recorder != null) recorder.stop();
-        if (web != null) { web.evaluateJavascript("window.mobilePause && window.mobilePause()", null); web.onPause(); }
+        if (web != null) {
+            web.evaluateJavascript("window.mobilePause && window.mobilePause()", null);
+            web.onPause();
+            // onPause alone keeps JavaScript timers running in the background.
+            web.pauseTimers();
+        }
         super.onPause();
     }
     // API 33+ uses the native dispatcher above. Legacy devices call this method.
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { web.evaluateJavascript("window.mobileBack()", null); }
-    @Override protected void onDestroy() { if (recorder != null) recorder.stop(); if (speech != null) speech.shutdown(); network.shutdownNow(); web.removeJavascriptInterface("VernaNative"); web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { try { unregisterReceiver(powerReceiver); } catch (IllegalArgumentException ignored) { } if (recorder != null) recorder.stop(); if (speech != null) speech.shutdown(); network.shutdownNow(); web.removeJavascriptInterface("VernaNative"); web.destroy(); super.onDestroy(); }
 }
