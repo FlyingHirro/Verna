@@ -9,7 +9,6 @@ from unittest import mock
 
 import requests
 
-from App import event_triggers
 from App.event_triggers import (FolderWatcher, GmailWatcher, SystemWatcher, TriggerManager, event_prompt,
                                 permission_cap)
 from tools import routines, workspace_store as store
@@ -149,6 +148,17 @@ class SystemWatcherTests(unittest.TestCase):
 
 
 class ValidationTests(unittest.TestCase):
+    def test_process_name_from_ui_matches_start_and_stop(self):
+        name = 'firefox.exe' if os.name == 'nt' else 'firefox'
+        for event in ('process_started', 'process_stopped'):
+            config = routines.validate_trigger({'type': 'system', 'event': event, 'process': 'firefox'})
+            probe = FakeProbe()
+            watcher = SystemWatcher(config, probe)
+            probe.names = set() if event == 'process_started' else {name}
+            self.assertFalse(watcher.poll())
+            probe.names = {name} if event == 'process_started' else set()
+            self.assertTrue(watcher.poll())
+
     def test_trigger_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = routines.validate_trigger({'type': 'folder', 'path': tmp, 'pattern': '*.pdf'})
@@ -162,7 +172,7 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             routines.validate_trigger({'type': 'system', 'event': 'reboot'})
         self.assertEqual(routines.validate_trigger({'type': 'system', 'event': 'process_started', 'process': 'Notepad'})
-                         ['process'], 'notepad.exe')
+                         ['process'], 'notepad.exe' if os.name == 'nt' else 'notepad')
         hook = routines.validate_trigger({'type': 'webhook'})
         self.assertGreaterEqual(len(hook['secret']), 24)
         self.assertEqual(routines.validate_trigger({'type': 'webhook'}, hook)['secret'], hook['secret'])

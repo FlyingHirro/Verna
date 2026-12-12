@@ -2,6 +2,7 @@
 import base64
 import json
 import mimetypes
+import logging
 import os
 import re
 import threading
@@ -285,6 +286,17 @@ class WorkspaceFeatures:
         store.event(task_id, kind, text, conversation_id=conversation_id, **extra)
         self._workspace_push(task_id)
 
+    @contextmanager
+    def _after_answer(self, task_id, conversation_id, kind):
+        """An optional follow-up must never replace an already persisted answer."""
+        try:
+            yield
+        except Exception as exc:
+            try:
+                self._task_event(task_id, conversation_id, kind, str(exc))
+            except Exception:
+                logging.exception('Could not record %s for task %s', kind, task_id)
+
     def _run_desktop_task(self, conversation_id, text, attachments=None, deep=False, autonomous=False, routine_id=None, resume_id=None, ui_request_id=None, thinking=None, checkpoint_id=None, permission_level=None, channel=None, working_folder=None, origin='desktop'):
         """Run one turn. A client `channel` (confirm/interact) answers this task's approvals instead of the desktop dialog."""
         from App import cli_sessions
@@ -349,31 +361,32 @@ class WorkspaceFeatures:
                 answer = method(text, anexos=attachments or [], pesquisa_profunda=deep, **options)
                 outcome = core._turn_outcome
                 store.update('task', task_id, {**outcome, 'result': answer, 'finished': time.time()})
-                voice_hook = getattr(self, '_voice_turn_finished', None)
-                if voice_hook:
-                    voice_hook(conversation_id, answer)
+                with self._after_answer(task_id, conversation_id, 'voice_error'):
+                    voice_hook = getattr(self, '_voice_turn_finished', None)
+                    if voice_hook:
+                        voice_hook(conversation_id, answer)
                 if not routine_id and not autonomous:
-                    self._learn_from_turn(conversation_id, text)
-                # Keep a useful extract without pretending it is a model-authored decision list.
-                summary = store.get('summary', conversation_id) or {}
-                summary.update(last_response=str(answer)[:6000], task_id=task_id,
-                               last_request=task['objective'][:4000],
-                               message_count=conversation_store.contar_mensagens(conversation_id))
-                store.save('summary', summary, conversation_id)
+                    with self._after_answer(task_id, conversation_id, 'learning_error'):
+                        self._learn_from_turn(conversation_id, text)
+                with self._after_answer(task_id, conversation_id, 'summary_error'):
+                    summary = store.get('summary', conversation_id) or {}
+                    summary.update(last_response=str(answer)[:6000], task_id=task_id,
+                                   last_request=task['objective'][:4000],
+                                   message_count=conversation_store.contar_mensagens(conversation_id))
+                    store.save('summary', summary, conversation_id)
                 if routine_id:
-                    from tools import desktop_os
-                    title = 'Rotina da Verna · ' + store.get('task', task_id)['status']
-                    notification = {'id': task_id, 'title': title, 'texto': text[:160], 'hint': 'Abra Tarefas na Verna para conferir o resultado.'}
-                    try:
-                        desktop_os.notify(notification)
-                    except Exception as exc:
-                        self._task_event(task_id, conversation_id, 'notification_error', str(exc))
+                    with self._after_answer(task_id, conversation_id, 'notification_error'):
+                        from tools import desktop_os
+                        title = 'Rotina da Verna · ' + outcome['status']
+                        desktop_os.notify({'id': task_id, 'title': title, 'texto': text[:160],
+                                           'hint': 'Abra Tarefas na Verna para conferir o resultado.'})
                     if self._window:
-                        payload = json.dumps({'task_id': task_id, 'conversation_id': conversation_id, 'title': 'Rotina finalizada: ' + text[:160]})
-                        self._window.evaluate_js(f'window.vernaWorkspace && window.vernaWorkspace.routineFinished({payload})')
+                        with self._after_answer(task_id, conversation_id, 'notification_error'):
+                            payload = json.dumps({'task_id': task_id, 'conversation_id': conversation_id,
+                                                  'title': 'Rotina finalizada: ' + text[:160]})
+                            self._window.evaluate_js(f'window.vernaWorkspace && window.vernaWorkspace.routineFinished({payload})')
                 return answer
             except Exception as exc:
-                current = store.get('task', task_id)
                 answer = (f'Internal error: {type(exc).__name__}: {exc}' if channel is not None
                           else f'(erro interno: {type(exc).__name__}: {exc})')
                 store.update('task', task_id, {'status': 'error', 'result': answer, 'finished': time.time()})
@@ -392,6 +405,14 @@ class WorkspaceFeatures:
                         except OSError:
                             pass
                     core._desktop_task_id = None
+                    # Scheduled runs each create a new conversation. Keep their saved
+                    # histories, but release completed, unopened routine cores.
+                    if (routine_id and getattr(self, '_cores', None)
+                            and getattr(core, '_turn_outcome', {}).get('status') == 'completed'):
+                        with self._state_lock:
+                            if (conversation_id != self.conversation_id_ativa
+                                    and self._cores.get(conversation_id) is core):
+                                self._cores.pop(conversation_id)
                 if resumed:
                     original = store.get('task', resume_id)
                     if original and original['status'] == 'resuming':

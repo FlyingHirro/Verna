@@ -62,6 +62,27 @@ class EngineTests(unittest.TestCase):
         self.engine = VernaEngine(headless=True)
         self.cid = chats.criar_conversa('Engine')
 
+    def test_completed_unopened_routine_releases_only_its_own_core(self):
+        other = chats.criar_conversa('Open')
+        self.engine.conversation_id_ativa = other
+        opened = self.engine._obter_core(other)
+        with patch.object(self.engine, '_confirm_task', return_value=True), \
+             patch('tools.desktop_os.notify'):
+            self.engine._run_desktop_task(self.cid, 'Scheduled', autonomous=True, routine_id='routine')
+        self.assertNotIn(self.cid, self.engine._cores)
+        self.assertIs(self.engine._cores[other], opened)
+        self.assertEqual(store.listing('task', conversation_id=self.cid)[0]['status'], 'completed')
+
+    def test_conversations_use_one_bulk_project_lookup(self):
+        project = store.save('project', {'name': 'Project'})
+        store.assign(self.cid, project['id'])
+        other = chats.criar_conversa('Other')
+        with patch.object(store, 'project_members', wraps=store.project_members) as lookup, \
+             patch.object(store, 'project_for', side_effect=AssertionError('unexpected lookup')):
+            rows = self.engine.listar_conversas()
+        lookup.assert_called_once_with(None)
+        self.assertEqual({row['id']: row['project_id'] for row in rows}, {self.cid: project['id'], other: None})
+
     def test_headless_engine_has_no_window_or_scheduler(self):
         self.engine._start_headless()
         self.assertIsNone(self.engine._window)
