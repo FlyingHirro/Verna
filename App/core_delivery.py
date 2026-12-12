@@ -2,14 +2,36 @@
 # (mixin: attributes come from VernaCore.__init__, which pyright cannot see here)
 """The autonomous completion gate: outstanding work and evidence, from facts only.
 
-The regular-expression intent parsing that used to live here (which files a request
-"asked for", whether an answer "claimed" a delivery, whether "Node.js" is a file) was
-removed: it flagged most clean turns as unverified. Outcomes now come from
-``App.evidence`` (files changed, receipts, recorded failures).
+An explicit creation directive can bind a named output before execution.
+The final answer is never used to decide which files were requested.
 
 Mixed into App.verna_core.VernaCore; methods use state set in its __init__.
 """
 import json
+import os
+import re
+from pathlib import Path
+
+# Deliberately narrow. Match a direct instruction, never an arbitrary filename
+# in an explanation, an input or a statement about what to preserve.
+_CREATE = re.compile(
+    r'^\s*(?:(?:please|por favor)[, ]+)?(?:create|write|crie|escreva)\s+'
+    r'(?:(?:the file|a file|o arquivo|um arquivo)\s+)?'
+    r'(?:(?P<quote>["\x27\x60])(?P<quoted>[^\r\n]+?)(?P=quote)|(?P<bare>[\w./\\-]+))'
+    r'(?=$|[\s.,!])', re.IGNORECASE)
+
+
+def requested_outputs(request, root):
+    """Bind only literal file paths inside this workspace. Never open a path from prose."""
+    match = _CREATE.match(request)
+    if not match:
+        return set()
+    name = match['quoted'] or match['bare'].rstrip('.')
+    path = Path(name)
+    if not path.suffix or '..' in path.parts or any(c in name for c in '*?\x00'):
+        return set()
+    target = Path(os.path.abspath(root / path))
+    return {str(target)} if target.is_relative_to(root) else set()
 
 
 class DeliveryChecksMixin:
@@ -36,12 +58,11 @@ class DeliveryChecksMixin:
                           + '. Use process_session(action="poll") to inspect the actual exit result.')
         if self._failed_mutations:
             errors.append(self._failed_mutations_report())
-        if self._verification is not None:
-            verification_error = self._verification.completion_error()
-            if verification_error:
-                errors.append(verification_error)
+        assessment = self._verification.assess() if self._verification is not None else None
+        if assessment and assessment['error']:
+            errors.append(assessment['error'])
         from App.evidence import facts
-        self._completion_evidence = facts(self)
+        self._completion_evidence = facts(self, assessment)
         return '\n'.join(errors) or None
 
     def _failed_mutations_report(self):

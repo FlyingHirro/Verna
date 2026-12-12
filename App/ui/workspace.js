@@ -169,11 +169,11 @@
     for (const task of state?.tasks || []) {
       const details = node('details', null, 'workspace-card'); details.dataset.id = task.id;
       const delivery = [task.response_delivered ? 'Resposta entregue' : '',
-        {verified:'Ação verificada', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
+        {verified:'Alterações verificadas', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
       const status = task.status === 'completed' && delivery.length ? delivery.join(' · ') : (labels[task.status] || task.status);
       details.append(node('summary', `${status} · ${task.objective.slice(0, 120)}`));
       if (task.status !== 'completed' && delivery.length) details.append(node('p', delivery.join(' · '), 'workspace-hint'));
-      if (task.verification === 'unverified' && task.verification_detail) {
+      if (task.verification_detail) {
         details.append(node('p', task.verification_detail, 'workspace-hint'));
       }
       details.append(node('p', `Conversa #${task.conversation_id} · ${task.id.slice(0, 8)}`), node('p', task.step || ''));

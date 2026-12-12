@@ -7,7 +7,6 @@ chunks through a bounded queue, so cancellation does not depend on another token
 import contextvars
 import copy
 import functools
-import os
 import queue
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -144,6 +143,7 @@ class RuntimeHarness:
             owner._turn_outcome = {}
             owner._completion_evidence = {}
             owner._turn_actions = []
+            owner._pending_checks = {}
             owner.historico[:] = [m for m in owner.historico if not m.get('_plan_context')]
             if not owner._desktop_task_id:
                 owner._cancelar_autonomo.clear()
@@ -180,6 +180,7 @@ class RuntimeHarness:
                     control.closed.set()
                     from tools.process_session import close_sessions
                     close_sessions(control)
+                    owner._pending_checks.clear()
                     if not turn_returned and not owner._turn_outcome:
                         owner._save_task_checkpoint('paused', snapshot=True)
             finally:

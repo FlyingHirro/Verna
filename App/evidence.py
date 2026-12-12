@@ -13,13 +13,7 @@ from pathlib import Path
 _COMMAND_TOOLS = {'run_command', 'execute_code'}
 
 
-def _test_check(receipt, current, snapshots_match):
-    return {'kind': 'tests', 'project': receipt.get('project'), 'runner': receipt.get('runner', 'python'),
-            'passed': bool(receipt.get('passed')), 'tests_run': receipt.get('tests_run', 0),
-            'current': snapshots_match}
-
-
-def facts(core):
+def facts(core, assessment=None):
     """{'verification', 'evidence', 'ledger'} for the turn that is ending."""
     actions = list(getattr(core, '_turn_actions', ()))
     commands = [a for a in actions if a.get('tool') in _COMMAND_TOOLS]
@@ -30,44 +24,25 @@ def facts(core):
     state = getattr(core, '_verification', None)
     if state is None:
         return {'verification': 'not_applicable', 'evidence': evidence, 'ledger': ledger}
-    snapshots = {}
-    current = state.current(snapshots)
-    changed = sorted(state.changed(current))
-    ledger['files_changed'] = changed
-    covered = set()
-    for path, receipt in state.artifact_receipts.items():
-        fresh = bool(receipt.get('passed')) and receipt.get('sha256') == current.get(path)
-        ledger['checks'].append({'kind': 'artifact', 'path': path, 'passed': bool(receipt.get('passed')),
-                                 'current': fresh})
-        if fresh and path in changed:
-            covered.add(path)
-            evidence.append({'kind': 'artifact', 'path': path, 'sha256': current.get(path)})
-    for receipt in getattr(state, '_receipts', {}).values():
-        snapshot = receipt.get('snapshot') or {}
-        project = Path(str(receipt.get('project') or '')).resolve()
-        in_project = [p for p in changed if Path(p).is_relative_to(project)]
-        fresh = all(snapshot.get(p) == current.get(p) for p in in_project)
-        ledger['checks'].append(_test_check(receipt, current, fresh))
-        if receipt.get('passed') and fresh:
-            for path in in_project:
-                if path not in covered and path in current:
-                    covered.add(path)
-                    evidence.append({'kind': 'tests', 'path': path, 'sha256': current.get(path)})
-    for receipt in getattr(state, 'static_receipts', {}).values():
-        project = Path(str(receipt.get('project') or '')).resolve()
-        inside = [p for p in changed if Path(p).is_relative_to(project)]
-        fresh = all(receipt.get('snapshot', {}).get(p) == current.get(p) for p in inside)
-        ledger['checks'].append({'kind': 'static', 'project': str(project), 'mode': receipt.get('mode'),
-                                 'passed': bool(receipt.get('passed')), 'current': fresh,
-                                 'issues': receipt.get('issues', 0)})
-        if receipt.get('passed') and fresh:
-            evidence.append({'kind': 'static', 'project': str(project), 'mode': receipt.get('mode')})
-    ledger['uncovered'] = [p for p in changed if p not in covered]
-    if not changed:
-        verification = 'not_applicable'
-    else:
-        verification = 'verified' if not ledger['uncovered'] else 'unverified'
-    return {'verification': verification, 'evidence': evidence[:120], 'ledger': ledger}
+    result = state.assess() if assessment is None else assessment
+    ledger.update({key: result[key] for key in ('checks', 'files_changed', 'uncovered', 'missing_outputs')})
+    verification = 'not_applicable'
+    if ledger['files_changed'] or state.required_outputs:
+        verification = 'unverified' if result['error'] else 'verified'
+    outcome = {'verification': verification, 'evidence': result['evidence'], 'ledger': ledger}
+    if ledger['missing_outputs']:
+        outcome['verification_detail'] = 'Saída solicitada ausente: ' + ', '.join(ledger['missing_outputs'])
+    elif ledger['uncovered']:
+        outcome['verification_detail'] = 'Sem verificação: ' + ', '.join(ledger['uncovered'][:5])
+    elif verification == 'verified':
+        paths = [entry['path'] for entry in result['evidence'] if 'path' in entry]
+        detail = 'Arquivos conferidos: ' + ', '.join(paths[:5])
+        if len(paths) > 5:
+            detail += ' …'
+        if any(entry.get('scope') == 'project' for entry in result['evidence']):
+            detail += ' Testes do projeto passaram. A cobertura por arquivo não foi medida.'
+        outcome['verification_detail'] = detail
+    return outcome
 
 
 def _plural(count, word):
@@ -88,7 +63,9 @@ def ledger_line(ledger):
         last = tests[-1]
         if last.get('passed'):
             where = 'on the current files' if last.get('current') else 'before the last change'
-            parts.append(f"tests passed ({last.get('tests_run', 0)}) {where}")
+            count = last.get('tests_run')
+            label = f'tests passed ({count})' if count is not None else 'tests passed (count unknown)'
+            parts.append(f'{label} {where}')
         else:
             parts.append('tests failed')
     artifacts = [c for c in checks if c.get('kind') == 'artifact' and c.get('passed') and c.get('current')]
@@ -96,6 +73,10 @@ def ledger_line(ledger):
         parts.append(_plural(len(artifacts), 'file') + ' verified')
     if changed and not tests and not artifacts:
         parts.append('no check ran')
+    if ledger.get('missing_outputs'):
+        parts.append('missing output: ' + ', '.join(ledger['missing_outputs']))
+    elif ledger.get('uncovered') and (tests or artifacts):
+        parts.append(_plural(len(ledger['uncovered']), 'file') + ' unchecked')
     if ledger.get('failed_commands'):
         parts.append(_plural(ledger['failed_commands'], 'command') + ' failed')
     if ledger.get('failed_changes'):
@@ -114,5 +95,5 @@ def short_paths(ledger, root):
         except (ValueError, TypeError):
             return path
 
-    return {**ledger, 'files_changed': [short(p) for p in ledger.get('files_changed') or []],
-            'uncovered': [short(p) for p in ledger.get('uncovered') or []]}
+    return {**ledger, **{key: [short(p) for p in ledger[key] or []]
+                         for key in ('files_changed', 'uncovered', 'missing_outputs') if key in ledger}}

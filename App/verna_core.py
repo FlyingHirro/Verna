@@ -422,6 +422,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._restart_pending_mutations = set()
         self._action_continuity = collections.deque(maxlen=40)
         self._task_actions = collections.deque(maxlen=40)
+        self._pending_checks = {}
         self._turn_actions = []  # {'tool', 'status'} of every call this turn, for the evidence ledger
         self._pending_writes = {}  # refused unread overwrites, applied by overwrite=true without resending
         self._context_compacted = False
@@ -1646,10 +1647,19 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 entry['target'] = str(action_log.redact(target))[:160]
         self._action_continuity.append(entry)
         self._task_actions.append(entry)
-        self._turn_actions.append({'tool': nome, 'status': outcome['status']})
+        action = {'tool': nome, 'status': outcome['status']}
+        data = outcome['data']
+        if isinstance(data, dict) and data.get('session_id'):
+            if nome in {'run_command', 'execute_code'}:
+                action['session_id'] = data['session_id']
+            elif nome == 'process_session' and data.get('running') is False:
+                for previous in reversed(self._turn_actions):
+                    if previous.get('session_id') == data['session_id']:
+                        previous['status'] = outcome['status']
+                        break
+        self._turn_actions.append(action)
         if nome not in {'load_tools', 'skills', 'calculate', 'time_flow', 'task_checkpoint'}:
             self._checkpoint_dirty = True
-        data = outcome['data']
         terminal_poll = nome == 'process_session' and isinstance(data, dict) and data.get('running') is False
         self._save_task_checkpoint(snapshot=(mutating or terminal_poll))
 
@@ -2080,10 +2090,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             tested_before = (self._snapshot_folder(cwd) if runner else None)
             result = tool_result.normalize(self._executar_operacao(nome, args, verify))
             data = result['data']
-            if nome in {'run_command', 'execute_code'} and isinstance(data, dict) and not data.get('running'):
-                result = self._apply_expect(args.get('expect'), result)
-                if runner and tested_before is not None:
-                    self._record_test_receipt(runner, cwd, data, tested_before)
+            if nome in {'run_command', 'execute_code', 'process_session'} and isinstance(data, dict):
+                self._check_command_result(nome, args, result, runner, tested_before)
             effects = []
             for path, old in before.items():
                 now = operation_guard.stamp(path)
@@ -2153,20 +2161,43 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         except OSError:
             return None
 
-    def _record_test_receipt(self, runner, folder, report, before):
-        """A finished test command becomes a receipt the ledger and the autonomous gate trust."""
+    def _check_command_result(self, name, args, result, runner, before):
+        """Finalize both inline and polled commands against the original call."""
+        from tools.process_session import origin, retained_output
         from tools.test_receipts import receipt
+        report = result['data']
+        session_id = report.get('session_id')
+        if report.get('running'):
+            if session_id and runner and before is not None:
+                self._pending_checks[session_id] = (runner, before)
+            return
+        if name == 'process_session':
+            if report.get('running') is not False:
+                return
+            source = origin(session_id)
+            if not source:
+                return
+            args = source['args']
+            # A later page read must never refresh an older test receipt.
+            runner, before = self._pending_checks.pop(session_id, (None, None))
+        if not runner and not args.get('expect'):
+            return
+        checked = report
+        full = retained_output(session_id, with_loss=True) if session_id else None
+        if full is not None:
+            checked = {**report, 'stdout': full[0], 'stderr': full[1], 'output_lost': full[2]}
+        elif report.get('truncated'):
+            checked = {**report, 'output_lost': True}
+        self._apply_expect(args.get('expect'), result, checked)
+        if not runner or before is None:
+            return
+        folder = report.get('cwd') or args.get('cwd')
         after = self._snapshot_folder(folder)
         if after is None:
             return
-        counted = report
-        if report.get('truncated'):
-            # The model's max_output_chars cut the summary off; count from everything retained.
-            from tools.process_session import retained_output
-            full = retained_output(report.get('session_id'))
-            if full is not None:
-                counted = {**report, 'stdout': full[0], 'stderr': full[1]}
-        evidence = receipt(runner, str(Path(folder).resolve()), counted, before, after)
+        evidence = receipt(runner, str(Path(folder).resolve()), checked, before, after)
+        if not result['ok']:
+            evidence['passed'] = False
         report['receipt'] = {key: evidence[key] for key in ('runner', 'passed', 'tests_run', 'failures')}
         with self._tool_state_lock:
             if self._verification is None:
@@ -2174,19 +2205,20 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             self._verification.receipt = evidence
 
     @staticmethod
-    def _apply_expect(expect, result):
+    def _apply_expect(expect, result, checked=None):
         """Check a call's `expect` clause; an unmet expectation makes the result a failure."""
         if not isinstance(expect, dict) or not expect:
             return result
         from tools.test_receipts import check_expect
-        met, unmet = check_expect(expect, result['data'])
+        met, unmet = check_expect(expect, checked or result['data'])
         result['data']['expect'] = {'met': met, **({'unmet': unmet} if unmet else {})}
         if not met:
             launch = result['data'].get('error')  # e.g. the program could not be started at all
             detail = '; '.join(unmet) + (f' ({str(launch)[:300]})' if launch else '')
             result.update(ok=False, status='error',
                           error={'code': 'error', 'message': 'expectation not met: ' + detail, 'retryable': None})
-        elif not result['ok'] and 'exit_code' in expect:
+        elif (not result['ok'] and 'exit_code' in expect and result['data'].get('exit_code') is not None
+              and not result['data'].get('timed_out') and not result['data'].get('cancelled')):
             # The declared exit code was met (e.g. a check expected to exit 1): that is success.
             result.update(ok=True, status='ok', error=None)
         return result
@@ -2748,6 +2780,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._begin_task_turn(texto, resume_id, desktop_resume=resume_id is not None)
         if self._verification is None:
             self._verification = VerificationState(self._working_folder())
+        from App.core_delivery import requested_outputs
+        request = (self._task_state or {}).get('original_request', texto)
+        self._verification.required_outputs = requested_outputs(request, self._verification.root)
         texto_autonomo = PREFIXO_AUTONOMO + texto + hook_context
         if pesquisa_profunda:
             texto_autonomo += "\n\n" + DEEP_RESEARCH_NOTE

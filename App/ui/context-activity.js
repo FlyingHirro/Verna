@@ -55,9 +55,9 @@
       const card = node('article', null, 'inspector-objective');
       card.append(node('span', statuses[task.status] || task.status || 'Tarefa', 'inspector-kicker'), node('p', task.objective));
       const delivery = [task.response_delivered ? 'Resposta entregue' : '',
-        {verified:'Ação verificada', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
+        {verified:'Alterações verificadas', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
       if (delivery.length) card.append(node('small', delivery.join(' · ')));
-      if (task.verification === 'unverified' && task.verification_detail) {
+      if (task.verification_detail) {
         card.append(node('p', task.verification_detail, 'inspector-hint'));
       }
       if (task.step) card.append(node('small', task.step));
