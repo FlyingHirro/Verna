@@ -256,8 +256,14 @@ NO_PRESETS = 'No Strata presets are saved yet. Create one in Strata, or pick one
 
 
 def shown_permission(level, mode):
-    """Auto and chat share the session permission."""
-    return level or 'ask'
+    """The level a turn in ``mode`` actually runs at. The host raises autonomous runs to yolo
+    (``permissions.autonomous_level``) unless the session is read-only, so the session line says
+    so instead of showing the session's own setting."""
+    from tools import permissions
+    level = level or 'ask'
+    if mode == 'auto' and permissions.normalize(level) != permissions.READ_ONLY:
+        return 'yolo (auto mode)'
+    return level
 
 
 MUTATING = frozenset({'new', 'clear', 'resume', 'sessions', 'model', 'effort', 'permissions', 'rename',

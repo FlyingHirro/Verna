@@ -38,8 +38,8 @@ class GlanceColumnTests(unittest.TestCase):
 
     def test_auto_mode_shows_the_level_the_host_actually_runs_at(self):
         from App.tui.app import shown_permission
-        self.assertEqual(shown_permission('ask', 'auto'), 'ask')
-        self.assertEqual(shown_permission(None, 'auto'), 'ask')
+        self.assertEqual(shown_permission('ask', 'auto'), 'yolo (auto mode)')
+        self.assertEqual(shown_permission(None, 'auto'), 'yolo (auto mode)')
         self.assertEqual(shown_permission('read_only', 'auto'), 'read_only')  # Read-only stays read-only.
         self.assertEqual(shown_permission('ask', 'chat'), 'ask')
         self.assertEqual(shown_permission(None, 'chat'), 'ask')

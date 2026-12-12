@@ -33,7 +33,7 @@ window.__updates = {ok:true, llamacpp:{installed:{build:12623, commit:'e6d624b9a
   strata:{engine:{installed:'0.1.66', offered:'0.1.66', status:'current'}, control:{installed:'0.1.66', offered:'0.1.66', status:'current'}}};
 window.__updateJob = {kind:null, state:'idle', lines:[], result:null, error:null};
 window.pywebview = {api:{
-  obter_nivel_permissao:async()=>({level:'ask',levels:[{value:'ask',label:'Perguntar'},{value:'yolo',label:'YOLO'}]}),
+  obter_nivel_permissao:async()=>({level:'ask',levels:[{value:'ask',label:'Perguntar'},{value:'read_only',label:'Somente leitura'},{value:'yolo',label:'YOLO'}]}),
   obter_backend:async()=>structuredClone(__backend),
   listar_presets_strata:async()=>({ok:true, presets:structuredClone(__presets)}),
   definir_backend:async(backend, preset)=>{__calls.push({action:'backend', backend, preset});__backend.backend=backend;if(preset!==undefined&&preset!==null)__backend.strata.preset=preset;return {ok:true, backend, preset:__backend.strata.preset};},
@@ -171,7 +171,7 @@ class FrontendTests(unittest.TestCase):
         tasks.get_by_text(detail, exact=True).wait_for()
         self.assertEqual(self.errors, [])
 
-    def test_auto_keeps_the_displayed_ask_permission(self):
+    def test_auto_displays_yolo_without_overwriting_chat_permission(self):
         from tools import permissions
         from unittest.mock import patch
         self.page.locator('#toolsMenuBtn').click()
@@ -183,8 +183,21 @@ class FrontendTests(unittest.TestCase):
         with patch.object(permissions, 'get_level', return_value='ask'):
             Api.enviar_mensagem_autonoma(bridge, 'Teste')
         level = bridge._run_desktop_task.call_args.kwargs['permission_level']
-        self.assertEqual(level, 'ask')
-        self.assertEqual(self.page.locator('#permissionSelect').input_value(), level)
+        self.assertEqual(level, 'yolo')
+        bar = self.page.locator('#permissionSelect')
+        self.assertEqual(bar.input_value(), level)
+        self.assertTrue(bar.is_disabled())
+        self.assertEqual(self.page.locator('#permissionLevelSetting').input_value(), 'ask')
+        self.page.locator('#autonomoSwitchWrap').click()
+        self.assertEqual(bar.input_value(), 'ask')
+        self.assertTrue(bar.is_enabled())
+        self.page.evaluate("() => { window.pywebview.api.definir_nivel_permissao = async level => ({level}); }")
+        bar.select_option('read_only')
+        if not self.page.locator('#toolsMenu').is_visible():
+            self.page.locator('#toolsMenuBtn').click()
+        self.page.locator('#autonomoSwitchWrap').click()
+        self.assertTrue(self.page.locator('#autonomoSwitch').is_checked())
+        self.assertEqual(bar.input_value(), 'read_only')
         self.assertEqual(self.errors, [])
 
     def test_delete_chat_names_lost_backups_and_requires_confirmation(self):
