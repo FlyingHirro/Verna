@@ -109,6 +109,36 @@ class InTheLoop(unittest.TestCase):
             ('run_command', command)]))
         self.assertIsNone(self.core._verification.completion_error())
 
+    def test_a_summary_beyond_max_output_chars_is_still_counted(self):
+        # `node --test` and `cargo test` print their totals last; a small max_output_chars cut
+        # them off, the receipt had tests_run=None and the autonomous gate crashed on it.
+        cases = ''.join(f'    def test_check_number_{i}(self):\n        pass\n' for i in range(40))
+        (self.project / 'tests' / 'test_many.py').write_text(
+            'import unittest\nclass Many(unittest.TestCase):\n' + cases, encoding='utf-8')
+        command = {**self.unittest_cmd(), 'cwd': str(self.project), 'max_output_chars': 300}
+        command['argv'] = command['argv'] + ['-v']
+        self.core._runtime_harness.run_turn(self.core, lambda core: core._executar_chamadas([
+            ('file_ops', {'action': 'edit', 'path': 'calc.py', 'find': 'a - b', 'replacement': 'a + b'}),
+            ('run_command', command)]))
+        report = tool_result.normalize(self.core.historico[-1]['content'])
+        self.assertTrue(report['data']['truncated'])
+        receipt = self.core._verification.receipt
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt['tests_run'], 41)
+        self.assertTrue(receipt['passed'])
+
+    def test_a_passing_receipt_with_an_unknown_count_does_not_crash_the_gate(self):
+        from tools.test_receipts import receipt
+        from tools.verification import VerificationState, project_snapshot
+        state = VerificationState(self.project)
+        (self.project / 'calc.py').write_text('def add(a, b):\n    return a + b\n', encoding='utf-8')
+        snapshot = project_snapshot(self.project)
+        state.receipt = receipt('node --test', str(self.project.resolve()),
+                                {'stdout': 'ok 1 - two nodes loaded', 'stderr': '', 'exit_code': 0},
+                                snapshot, snapshot)
+        self.assertEqual((state.receipt['passed'], state.receipt['tests_run']), (True, None))
+        self.assertIsNone(state.completion_error())
+
 
 from tests.inference_isolation import isolate_module  # noqa: E402
 isolate_module(globals())

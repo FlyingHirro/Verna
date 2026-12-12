@@ -288,6 +288,19 @@ def origin(identity):
         return copy.deepcopy(session.origin)
 
 
+def retained_output(identity):
+    """(stdout, stderr) as retained, without moving the read cursors; None for an unknown session.
+
+    A report holds only max_output_chars; test receipts need the runner's summary, which comes last.
+    """
+    with _lock:
+        session = _sessions.get(identity)
+    if session is None:
+        return None
+    with session.lock:
+        return session.stdout.text_from(0), session.stderr.text_from(0)
+
+
 def terminate_sessions(control=None):
     owner = execution.current() if control is None else control
     with _lock:

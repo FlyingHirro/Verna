@@ -2159,7 +2159,14 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         after = self._snapshot_folder(folder)
         if after is None:
             return
-        evidence = receipt(runner, str(Path(folder).resolve()), report, before, after)
+        counted = report
+        if report.get('truncated'):
+            # The model's max_output_chars cut the summary off; count from everything retained.
+            from tools.process_session import retained_output
+            full = retained_output(report.get('session_id'))
+            if full is not None:
+                counted = {**report, 'stdout': full[0], 'stderr': full[1]}
+        evidence = receipt(runner, str(Path(folder).resolve()), counted, before, after)
         report['receipt'] = {key: evidence[key] for key in ('runner', 'passed', 'tests_run', 'failures')}
         with self._tool_state_lock:
             if self._verification is None:

@@ -161,7 +161,9 @@ class VerificationState:
             return 'Run real tests with run_tests; require at least one test and no failures/errors/skips.'
         covered=set();projects=[]
         for receipt in receipts:
-            if not receipt.get('passed') or receipt.get('tests_run', 0) < 1:
+            # tests_run is None when the runner's summary was not recognised: the receipt then
+            # rests on the exit code (tools.test_receipts.receipt), so only a known 0 fails here.
+            if not receipt.get('passed') or receipt.get('tests_run') == 0:
                 return 'Verification did not pass. Inspect failures/errors/skips and rerun run_tests, or finish with status incomplete.'
             project=Path(receipt['project']);projects.append(project)
             snapshot=receipt.get('snapshot',{})
