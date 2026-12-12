@@ -143,7 +143,7 @@
                 </select>
               </label>
               <div class="tools-menu-divider"></div>
-              <label class="loop-mode-option" id="autonomoSwitchWrap" title="Continua trabalhando até concluir ou você cancelar">
+              <label class="loop-mode-option" id="autonomoSwitchWrap" title="Continua até concluir ou você cancelar e mantém a permissão escolhida.">
                 <span class="loop-mode-copy">
                   <span class="research-option-title">Modo autônomo</span>
                   <span class="research-option-description">Continua trabalhando até terminar</span>
@@ -398,6 +398,17 @@
         <button class="btn-solid" id="confirmYes" type="button">Confirmar</button>
       </div>
     </div>
+  </dialog>
+
+  <dialog class="confirm-dialog" id="deleteChatDialog" aria-labelledby="deleteChatTitle" aria-describedby="deleteChatInfo">
+    <form class="modal" method="dialog">
+      <p class="modal-title" id="deleteChatTitle">Excluir esta conversa?</p>
+      <p class="modal-context" id="deleteChatInfo">As mensagens e as cópias usadas para desfazer alterações serão apagadas. Os arquivos do projeto, as tarefas e o resumo ficarão salvos.</p>
+      <div class="modal-actions">
+        <button class="btn-ghost" value="cancel" autofocus>Cancelar</button>
+        <button class="btn-solid" value="delete">Excluir conversa</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="activityPanel" class="activity-panel">

@@ -255,13 +255,13 @@ class UnansweredApprovals(unittest.TestCase):
 
 
 class AutonomousPermission(unittest.TestCase):
-    def test_autonomous_runs_are_yolo_except_explicit_read_only(self):
+    def test_autonomous_runs_keep_the_selected_permission(self):
         from tools import permissions
         for level in ('ask', 'trusted_project', 'yolo', 'full_access'):
-            self.assertEqual(permissions.autonomous_level(level), permissions.YOLO)
+            self.assertEqual(permissions.autonomous_level(level), permissions.normalize(level))
         self.assertEqual(permissions.autonomous_level('read_only'), permissions.READ_ONLY)
         with patch.object(permissions, 'get_level', return_value=permissions.ASK):
-            self.assertEqual(permissions.autonomous_level(None), permissions.YOLO)
+            self.assertEqual(permissions.autonomous_level(None), permissions.ASK)
         with patch.object(permissions, 'get_level', return_value=permissions.READ_ONLY):
             self.assertEqual(permissions.autonomous_level(None), permissions.READ_ONLY)
 
