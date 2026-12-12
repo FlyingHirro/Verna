@@ -1,0 +1,3 @@
+-r requirements.txt
+# Native prerequisites are listed under Linux desktop app in README.md.
+PyGObject>=3.50,<4; sys_platform == "linux"
