@@ -13,7 +13,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
-from tools import execution_control as execution
+from tools import execution_control as execution, sleep_inhibit
 from tools.model_config import timeout as model_timeout
 
 # Turn methods that run unattended: their whole-turn deadline is 'autonomous_task', not 'task'.
@@ -161,7 +161,7 @@ class RuntimeHarness:
             owner._interrupted_text = ''
             control.info = {'conversation_id': owner._action_conversation_id,
                             'task_id': owner._desktop_task_id, 'agent_id': owner._agent_id}
-            with execution.scope(control):
+            with execution.scope(control), sleep_inhibit.keep_awake():
                 result = method(owner, *args, **kwargs)
                 turn_returned = True
                 return result

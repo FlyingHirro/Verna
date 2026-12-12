@@ -133,6 +133,9 @@ class SettingsTests(unittest.TestCase):
                 args = json.loads(next((root / mode_folder(mode)).glob('*/command.json')).read_text())
                 with self.subTest(mode=mode):
                     self.assertEqual(args[args.index('--load-mode') + 1], expected)
+                    # -ngl 0 alone still left 6 GPU queues open for the server's life; on
+                    # 2026-12-11 the GPU firmware hung removing one of them (MES REMOVE_QUEUE).
+                    self.assertEqual(args[args.index('--device') + 1], 'none')
 
     def test_inkling_expert_offload_keeps_repeated_blocks_on_gpu(self):
         c = configuration(Path('.'))
