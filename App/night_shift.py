@@ -6,7 +6,7 @@ the files the task changed (the evidence ledger on the task record) and a grader
 test command plus the final content hashes of those files).
 
 ``verna --replay [--limit N] [--case ID]`` runs every case in a temporary git worktree at its
-commit through a runner (by default a fresh ``VernaCore`` that may only change the worktree),
+commit through a runner (by default a write-restricted worker with its own data directory),
 runs the grader there, removes the worktree and writes DATA_DIR/replays/reports/<time>.json.
 The home screen shows the newest report's summary once.
 """
@@ -94,9 +94,11 @@ def _dirty_paths(repo):
         if len(entry) < 4:
             continue
         if entry[0] in 'RC':
-            index += 1  # A rename's original path follows.
+            if entry[0] == 'R':
+                paths.append(entries[index])
+            index += 1
         path = entry[3:]
-        if not CACHE_PARTS & set(Path(path).parts) and not path.endswith('.pyc'):
+        if not entry.startswith('??') or not (CACHE_PARTS & set(Path(path).parts) or path.endswith('.pyc')):
             paths.append(path)
     return paths
 
@@ -351,7 +353,8 @@ def core_runner(case, folder, timeout):
     send = core.enviar_mensagem_autonoma if case.get('autonomous') else core.enviar_mensagem
     with execution.scope(execution.ExecutionControl(timeout=timeout)):
         send(case['request'])
-    stats['status'] = (getattr(core, '_turn_outcome', None) or {}).get('status')
+    outcome = getattr(core, '_turn_outcome', None) or {}
+    stats.update(status=outcome.get('status'), verification=outcome.get('verification'))
     return stats
 
 
@@ -368,6 +371,19 @@ def _remove_tree(path):
 def _tail(text, limit=2000):
     text = str(text or '')
     return text[-limit:]
+
+
+def _delta(tree, commit):
+    paths = _dirty_paths(tree)
+    if paths is None or _git_out(tree, 'rev-parse', 'HEAD') != commit:
+        raise ValueError('Replay HEAD changed or worktree status is unavailable.')
+    delta = {}
+    for name in paths:
+        path = tree / name
+        if path.is_symlink() or not _inside(tree.resolve(), path):
+            raise ValueError('Unverifiable replay path: ' + name)
+        delta[name] = (file_hash(path), path.stat().st_mode if path.exists() else None)
+    return delta
 
 
 def replay_case(case, runner, timeout=CASE_TIMEOUT):
@@ -396,29 +412,44 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
         folder = tree / case['subfolder'] if case.get('subfolder') else tree
         grader = case.get('grader') or {}
         hashes = grader.get('hashes') or {}
+        if not _inside(tree.resolve(), folder) or any(not _inside(tree.resolve(), tree / name) for name in hashes):
+            raise ValueError('Case paths must be inside the worktree.')
         initial = {path: file_hash(tree / path) for path in hashes}
         try:
             stats = runner(case, folder, timeout) or {}
         except Exception as exc:  # The harness crashed: still grade what it left.
             stats = {}
             result['error'] = f'{type(exc).__name__}: {exc}'
-        for key in ('rounds', 'output_tokens', 'tool_failures', 'status'):
+        for key in ('rounds', 'output_tokens', 'tool_failures', 'status', 'verification'):
             if key in stats:
                 result[key] = stats[key]
         if isinstance(case.get('baseline'), dict):
             result['baseline'] = case['baseline']
+        before_grader = _delta(tree, case['commit'])
+        result['unexpected_paths'] = sorted(before_grader.keys() - hashes.keys())
         final = {path: file_hash(tree / path) for path in hashes}
-        result['same_files'] = bool(hashes) and final == hashes
+        result['same_files'] = bool(hashes) and final == hashes and not result['unexpected_paths']
         result['changed_targets'] = initial != final
         argv = grader_argv(grader.get('command') or '', case.get('folder') or folder)
         if not argv:
             result['error'] = result['error'] or 'The case has no test command.'
             return result
         try:
-            proc = subprocess.run(argv,
-                                  cwd=folder, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                                  timeout=GRADER_TIMEOUT, stdin=subprocess.DEVNULL,
-                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            from App.replay_worker import isolated_process, run as isolated_runner
+            if runner is isolated_runner:
+                if result['error']:
+                    return result
+                proc = isolated_process(argv, folder, GRADER_TIMEOUT)
+            else:  # Explicit injected runners in deterministic tests use their own controlled fixture.
+                proc = subprocess.run(argv, cwd=folder, capture_output=True, text=True, encoding='utf-8',
+                                      errors='replace', timeout=GRADER_TIMEOUT, stdin=subprocess.DEVNULL,
+                                      env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
+                                      creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            after_grader = _delta(tree, case['commit'])
+            result['grader_changes'] = sorted(p for p in before_grader.keys() | after_grader.keys()
+                                              if before_grader.get(p) != after_grader.get(p))
+            result['same_files'] = (result['same_files'] and not result['grader_changes']
+                                    and final == {p: file_hash(tree / p) for p in hashes})
             result['grader_exit'] = proc.returncode
             from tools.test_receipts import parse_counts, execution_evidence
             output = proc.stdout + '\n' + proc.stderr
@@ -432,6 +463,8 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
             elif result['status'] != 'completed' or proc.returncode or failures:
                 result['verdict'] = 'failed'
             elif (not result['tests_passed'] or not result['same_files'] or not result['changed_targets']
+                  or result.get('verification') == 'unverified'
+                  or not case.get('start_commit_reliable', False)
                   or case.get('task_status', 'completed') != 'completed'):
                 result['verdict'] = 'inconclusive'
             else:
@@ -441,7 +474,7 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
                 result['grader_output'] = _tail(proc.stdout + proc.stderr)
         except subprocess.TimeoutExpired:
             result['error'] = result['error'] or f'The test command ran over {GRADER_TIMEOUT} s.'
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             result['error'] = result['error'] or f'Could not run the test command: {exc}'
         return result
     except (OSError, ValueError) as exc:
@@ -488,7 +521,8 @@ def run_replay(limit=None, case_id=None, runner=None, root=None, out=None, timeo
     """Replay the kept cases (newest ``limit`` of them, or the one ``case_id``); writes and returns
     the report. KeyError when ``case_id`` is not a kept case."""
     out = out or (lambda text: print(text, end=''))
-    runner = runner or core_runner
+    from App.replay_worker import run as isolated_runner
+    runner = runner or isolated_runner
     cases = load_cases(root)
     if case_id is not None:
         cases = [case for case in cases if case['id'] == case_id]

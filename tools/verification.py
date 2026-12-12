@@ -25,7 +25,7 @@ _large_digests = {}
 def _sha256(path):
     stat = os.stat(path)
     key = None
-    if stat.st_size >= _LARGE_FILE:
+    if stat.st_size >= _LARGE_FILE and Path(path).suffix.lower() in ARTIFACT_EXTENSIONS:
         key = (os.path.normcase(str(path)), stat.st_size, stat.st_mtime_ns, stat.st_ino)
         if key in _large_digests:
             return _large_digests[key]
@@ -84,6 +84,7 @@ class VerificationState:
         self._receipt = None
         self._receipts = collections.OrderedDict()
         self.artifact_receipts = {}
+        self.failed_assertions = {}
         self.static_receipts = collections.OrderedDict()
 
     @property
@@ -92,9 +93,12 @@ class VerificationState:
     @receipt.setter
     def receipt(self, value):
         self._receipt = value
-        if value is None:self._receipts.clear()
+        if value is None:
+            return
         else:
-            self._receipts[(value.get('project'),value.get('runner','python'))] = value
+            key = (value.get('project'), value.get('runner', 'python'), value.get('scope', 'measured'))
+            self._receipts[key] = value
+            self._receipts.move_to_end(key)
             while len(self._receipts)>16:self._receipts.popitem(last=False)
 
     def watch(self, path):
@@ -161,8 +165,13 @@ class VerificationState:
                 covered.add(path)
                 evidence.append({'kind': 'artifact', 'path': path, 'sha256': current.get(path)})
 
+        for failure in self.failed_assertions.values():
+            checks.append({'kind': 'artifact', 'passed': False, 'current': False, **failure})
+            covered.discard(failure['path'])
+
         projects = []
         test_error = None
+        stale = False
         for item in self._receipts.values():
             project = Path(item['project']).resolve()
             projects.append(project)
@@ -170,22 +179,25 @@ class VerificationState:
             fresh = _sources(snapshot) == _sources(_snapshot(project, snapshots))
             count = item.get('tests_run')
             passed = bool(item.get('passed')) and (count > 0 if count is not None else bool(item.get('execution_confirmed')))
-            universal = bool(item.get('universal'))
+            scope = item.get('scope', 'measured')
             checks.append({'kind': 'tests', 'project': str(project), 'runner': item.get('runner', 'python'),
                            'passed': passed, 'tests_run': item.get('tests_run'), 'current': fresh,
-                           'scope': 'project' if universal else 'measured'})
+                           'scope': scope})
             if not passed:
                 test_error = 'Verification did not pass. Inspect failures or missing execution evidence and rerun run_tests.'
                 continue
             if not fresh:
-                test_error = 'Source or tests changed after verification. Run run_tests again.'
+                stale = True
                 continue
-            candidates = source if universal else source.intersection(item.get('tested_files', []))
+            if scope == 'suite':
+                candidates = {p for p in source if Path(p).suffix.lower() in suite_extensions(item['runner'])}
+            else:
+                candidates = source.intersection(item.get('tested_files', []))
             for path in sorted(candidates - covered):
                 if Path(path).is_relative_to(project) and snapshot.get(path) == current[path]:
                     covered.add(path)
                     evidence.append({'kind': 'tests', 'path': path, 'sha256': current[path],
-                                     'scope': 'project' if universal else 'measured'})
+                                     'scope': scope})
 
         for item in self.static_receipts.values():
             project = Path(item['project']).resolve()
@@ -196,8 +208,16 @@ class VerificationState:
             if item.get('passed') and fresh:
                 evidence.append({'kind': 'static', 'project': str(project), 'mode': item.get('mode')})
 
+        if stale and source - covered and not test_error:
+            test_error = 'Source or tests changed after verification. Run run_tests again.'
         error = test_error
-        if missing:
+        if self.failed_assertions:
+            failed_paths = {failure['path'] for failure in self.failed_assertions.values()}
+            covered.difference_update(failed_paths)
+            evidence = [item for item in evidence if item.get('path') not in failed_paths]
+            failed = next(reversed(self.failed_assertions.values()))
+            error = f"Failed artifact assertion on {failed['path']} ({failed['assertion']}). Repair and rerun that check."
+        elif missing:
             error = 'Requested output is missing: ' + ', '.join(sorted(missing))
         elif artifacts - covered:
             path = min(artifacts - covered)
@@ -211,7 +231,20 @@ class VerificationState:
             error = ('Tests did not exercise or inspect changed files: ' + ', '.join(sorted(source - covered))
                      + '. Add tests of the actual implementation and rerun run_tests.')
         return {'error': error, 'checks': checks, 'evidence': evidence[:120], 'files_changed': sorted(changed),
-                'uncovered': sorted(required - covered), 'missing_outputs': sorted(missing)}
+                'uncovered': sorted(required - covered), 'missing_outputs': sorted(missing),
+                'expected_outputs': sorted(self.required_outputs),
+                'verified_outputs': sorted(self.required_outputs & covered)}
+
+
+def suite_extensions(runner):
+    # Suite success is evidence for that project's language, never measured coverage.
+    program = runner.split()[0]
+    if program in {'pytest', 'python'}:
+        return {'.py'}
+    if program in {'npm', 'pnpm', 'yarn', 'node', 'deno', 'bun', 'jest', 'vitest', 'mocha'}:
+        return {'.js', '.jsx', '.ts', '.tsx', '.cjs', '.mjs', '.svelte', '.vue'}
+    return {'go': {'.go'}, 'cargo': {'.rs'}, 'dotnet': {'.cs', '.fs', '.vb'},
+            'mvn': {'.java'}, 'gradle': {'.java', '.kt'}, 'gradlew': {'.java', '.kt'}}.get(program, set())
 
 
 def _sources(snapshot):

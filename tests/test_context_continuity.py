@@ -42,6 +42,46 @@ class ContextContinuityTests(unittest.TestCase):
         core._checkpoint_dirty = True
         core._save_task_checkpoint('paused', snapshot=True)
 
+    def test_failed_assertion_and_explicit_outputs_survive_restart(self):
+        from tools.verification import VerificationState
+        first = self.core()
+        first._begin_task_turn('Create reports')
+        first._verification = VerificationState(self.root)
+        path = self.root / 'data.txt'
+        path.write_text('hello!')
+        first._executar_chamadas([
+            ('update_plan', {'plan': [{'step': 'Report', 'status': 'completed'}],
+                             'outputs': ['data.txt', 'more.csv']}),
+            ('verify_artifact', {'path': str(path), 'text_equals': 'hello'}),
+            ('verify_artifact', {'path': str(path), 'contains': 'hello'})])
+        first._save_task_checkpoint('paused', snapshot=True)
+        second = self.core()
+        second._begin_task_turn('Continue', first._task_state['task_id'])
+        self.assertIn('text_equals', second._completion_error())
+        self.assertEqual(second._verification.assess()['missing_outputs'], [str(self.root / 'more.csv')])
+        path.write_text('hello')
+        second._executar_chamadas([('verify_artifact', {'path': str(path), 'text_equals': 'hello'})])
+        self.assertFalse(second._verification.failed_assertions)
+        self.assertIn('more.csv', second._completion_error())
+
+    def test_resume_never_inherits_broader_grants_or_global_permission(self):
+        from tools import permissions
+        for origin, original, current, expected in [
+                ('gmail', 'ask', 'yolo', 'ask'), ('webhook', 'ask', 'trusted_project', 'ask'),
+                ('routine', 'read_only', 'yolo', 'read_only'), ('desktop', 'yolo', 'read_only', 'read_only'),
+                ('desktop', 'trusted_project', 'ask', 'ask')]:
+            with self.subTest(origin=origin), permissions.pinned(current):
+                first = self.core()
+                first._permission_level = original
+                first._task_origin = origin
+                self.seed_paused(first)
+                second = self.core()
+                second._permission_grants.add('old')
+                second._begin_task_turn('Continue', first._task_state['task_id'])
+                self.assertEqual(second._permission_level, expected)
+                self.assertEqual(second._task_origin, origin)
+                self.assertFalse(second._permission_grants)
+
     def test_reconstructed_core_resumes_original_plan_and_constraints_without_replay(self):
         first = self.core(); self.seed_paused(first)
         resumed = self.core()
@@ -164,7 +204,7 @@ class ContextContinuityTests(unittest.TestCase):
                     payload = core._model_payload(4096)
                 self.assertIs(payload['messages'][-1], core._mensagem_tarefa)
                 self.assertTrue(payload['tools'])
-                budget = context - core._template_margin(context) - min(context // 4, 4096)
+                budget = int(context * 0.8) - core._template_margin(context)
                 self.assertLessEqual(core._prompt_tokens(payload['messages'], payload['tools']), budget)
                 if context == 98304:
                     self.assertGreater(core._tamanho_historico(), 62816)

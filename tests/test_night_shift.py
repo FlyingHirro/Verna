@@ -332,6 +332,19 @@ class ReplayTests(StoreMixin, unittest.TestCase):
         self.assertFalse(report['cases'][0]['passed'])
         self.assertIn('worktree', report['cases'][0]['error'])
 
+    def test_isolation_failure_never_falls_back_to_unrestricted_grading(self):
+        from App import night_shift, replay_worker
+        make_repo(self.repo)
+        self.finished_task(self.repo)
+        (self.repo / 'calc.py').write_bytes(FIXED.encode())
+        case = night_shift.keep_case(7, self.repo, root=self.root)
+        with patch.object(replay_worker, 'isolated_process', side_effect=RuntimeError('no containment')) as launch:
+            result = night_shift.replay_case(case, replay_worker.run)
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(result['verdict'], 'error')
+        self.assertIn('no containment', result['error'])
+        self.assertIsNone(result['grader_exit'])
+
     def test_worktree_confirm_approves_only_actions_inside(self):
         from App import night_shift
         folder = self.temp / 'tree'

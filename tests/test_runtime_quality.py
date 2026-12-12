@@ -259,7 +259,7 @@ class ResultTests(Isolated):
         core = VernaCore(None, persistir=False)
         core._verification = Mock()
         receipt = {'passed':True, 'tests_run':2}
-        with patch('App.verna_core.take_receipt', return_value=receipt) as take:
+        with patch('App.core_outcomes.take_receipt', return_value=receipt) as take:
             core._run_recorded_tool('run_tests', {}, lambda: tool_result.dumps({'receipt_id':'r', 'passed':True}))
         take.assert_called_once_with('r')
         self.assertEqual(core._verification.receipt, receipt)

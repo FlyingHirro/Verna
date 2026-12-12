@@ -388,7 +388,7 @@ class MobileServer:
                     from tools import permissions
                     overrides['permission_level'] = permissions.autonomous_level(None)
                 result = self.api._run_desktop_task(cid, text if text.strip() else 'Dá uma olhada nesse anexo.',
-                    attachments, deep, autonomous, ui_request_id=key, **overrides)
+                    attachments, deep, autonomous, ui_request_id=key, origin='mobile', **overrides)
                 status = 'finished'
             except Exception:
                 status = 'error'

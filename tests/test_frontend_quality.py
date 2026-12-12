@@ -171,7 +171,7 @@ class FrontendTests(unittest.TestCase):
         tasks.get_by_text(detail, exact=True).wait_for()
         self.assertEqual(self.errors, [])
 
-    def test_auto_displays_yolo_without_overwriting_chat_permission(self):
+    def test_auto_permission_is_explicit_and_expires_after_one_run(self):
         from tools import permissions
         from unittest.mock import patch
         self.page.locator('#toolsMenuBtn').click()
@@ -183,11 +183,16 @@ class FrontendTests(unittest.TestCase):
         with patch.object(permissions, 'get_level', return_value='ask'):
             Api.enviar_mensagem_autonoma(bridge, 'Teste')
         level = bridge._run_desktop_task.call_args.kwargs['permission_level']
-        self.assertEqual(level, 'yolo')
+        self.assertEqual(level, 'ask')
         bar = self.page.locator('#permissionSelect')
         self.assertEqual(bar.input_value(), level)
-        self.assertTrue(bar.is_disabled())
+        self.assertTrue(bar.is_enabled())
+        bar.select_option('yolo')
+        self.assertEqual(self.page.evaluate('window.takeAutoPermission()'), 'yolo')
+        self.assertEqual(bar.input_value(), 'ask')
         self.assertEqual(self.page.locator('#permissionLevelSetting').input_value(), 'ask')
+        if not self.page.locator('#toolsMenu').is_visible():
+            self.page.locator('#toolsMenuBtn').click()
         self.page.locator('#autonomoSwitchWrap').click()
         self.assertEqual(bar.input_value(), 'ask')
         self.assertTrue(bar.is_enabled())
@@ -207,7 +212,7 @@ class FrontendTests(unittest.TestCase):
         }; }""")
         dialog = self.page.locator('#deleteChatDialog')
         for confirm in (False, True):
-            self.page.evaluate("void excluirConversa(1)")
+            self.page.evaluate("window.deleting = excluirConversa(1); void 0")
             dialog.wait_for()
             self.assertIn('desfazer', dialog.inner_text())
             self.assertFalse(self.page.evaluate("__calls.some(c => c.action === 'delete')"))
@@ -216,8 +221,24 @@ class FrontendTests(unittest.TestCase):
             else:
                 self.page.keyboard.press('Escape')
             dialog.wait_for(state='hidden')
+            self.page.evaluate('window.deleting')
         self.page.wait_for_function("__calls.some(c => c.action === 'delete' && c.id === 1)")
         self.assertEqual(self.errors, [])
+
+    def test_delete_decisions_have_one_owner(self):
+        self.page.evaluate("""async () => {
+            const box = document.getElementById('deleteChatDialog');
+            window.pywebview.api.excluir_conversa = async id => {
+                __calls.push({action:'delete', id});
+                return window.pywebview.api.iniciar();
+            };
+            const first = excluirConversa(1);
+            box.close('cancel');
+            const second = excluirConversa(2);
+            if (box.open) box.querySelector('[value="delete"]').click();
+            await Promise.all([first, second]);
+        }""")
+        self.assertEqual(self.page.evaluate("__calls.filter(c => c.action === 'delete')"), [])
 
     def test_file_restore_requires_selection_and_explicit_confirmation(self):
         self.page.evaluate(r'''__contextActivity.undo_tasks = [
@@ -761,7 +782,9 @@ $$not rendered$$
         self.assertFalse(is_open())
         self.page.keyboard.press('Escape')
         self.page.evaluate('vernaContext.resize(420);vernaContext.open("activity")')
-        self.assertFalse(self.page.locator('#contextTabs').evaluate('e=>e.scrollWidth > e.clientWidth'))
+        metrics = self.page.locator('#contextTabs').evaluate('''e=>({width:e.clientWidth, scroll:e.scrollWidth,
+            font:getComputedStyle(e.firstElementChild).font, tabs:[...e.children].map(t=>t.offsetWidth)})''')
+        self.assertLessEqual(metrics['scroll'], metrics['width'], metrics)
         self.assertEqual(len({round(b.bounding_box()['y']) for b in self.page.locator('#contextTabs button').all()}), 1)
         self.assertEqual(self.page.locator('.activity-subviews button').first.get_attribute('aria-pressed'), 'true')
         self.page.keyboard.press('Escape')
@@ -1628,7 +1651,9 @@ $$not rendered$$
             .filter(e => e.offsetParent).some(e => e.getBoundingClientRect().right > vw + 1);
           const input = document.querySelector('#input').getBoundingClientRect().width;
           const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-          return {overflow: header.scrollWidth > header.clientWidth + 1 || offscreen, inputRem: input / rem};
+          return {overflow: header.scrollWidth > header.clientWidth + 1 || offscreen, inputRem: input / rem,
+            width: header.clientWidth, scroll: header.scrollWidth, rem, font: getComputedStyle(header).font,
+            children: [...header.children].map(e=>[e.id, e.offsetWidth])};
         })()""")
 
     def test_large_scale_keeps_header_and_composer_inside_a_narrow_window(self):
@@ -1636,13 +1661,14 @@ $$not rendered$$
         self.page.evaluate("vernaAppearance.set({scale: '120'})")
         self.page.wait_for_timeout(100)
         fit = self.header_and_composer_fit()
-        self.assertFalse(fit['overflow'])
+        self.assertFalse(fit['overflow'], fit)
         self.assertGreaterEqual(fit['inputRem'], 12)
         # Windows text scaling on top of the in-app scale: 200% root text.
         self.page.set_viewport_size({'width': 1280, 'height': 900})
         self.page.evaluate("document.documentElement.style.setProperty('--ui-font-size', '200%')")
         self.page.wait_for_timeout(100)
-        self.assertFalse(self.header_and_composer_fit()['overflow'])
+        fit = self.header_and_composer_fit()
+        self.assertFalse(fit['overflow'], fit)
 
     def test_compact_layout_follows_window_width_in_text_units(self):
         self.page.set_viewport_size({'width': 700, 'height': 900})
@@ -1745,9 +1771,12 @@ $$not rendered$$
 
     def test_logo_uses_theme_color_and_larger_dimensions(self):
         expected = {'dark': 'rgb(172, 186, 250)', 'light': 'rgb(78, 94, 163)', 'sepia': 'rgb(134, 96, 60)'}
+        # The splash may already have been removed by its startup timer.
+        # Exercise the actual loaded node on a stable clone.
+        self.page.evaluate("() => { const copy = bootScreen.cloneNode(true); copy.id = 'logoTest'; document.body.append(copy); }")
         for theme, color in expected.items():
             self.page.evaluate('(theme) => vernaAppearance.set({theme})', theme)
-            for selector in ['.brand-logo', '.boot-logo']:
+            for selector in ['.brand-logo', '#logoTest .boot-logo']:
                 self.assertEqual(self.page.locator(selector).evaluate('(node) => getComputedStyle(node).backgroundColor'), color)
                 self.assertIn('verna-logo.png', self.page.locator(selector).evaluate('(node) => getComputedStyle(node).maskImage'))
         self.assertEqual(self.page.locator('.brand-logo').get_attribute('aria-label'), 'Verna')

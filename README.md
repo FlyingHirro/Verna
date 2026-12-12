@@ -41,7 +41,7 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 | Memory | Global personal memory (SQLite with local embeddings and a keyword fallback), conversation history search across chats, task checkpoints that survive restarts |
 | Projects | A folder, instructions and up to 30 reference files per project. Chats belong to projects and new chats inherit the selected one. Relative paths resolve inside the project folder |
 | Tasks | Every desktop message is a task with status, plan, events and real tool calls. Main requests and routines share one serial queue (one GPU). Unfinished tasks are marked interrupted after a restart and can be resumed without replaying actions |
-| Autonomous mode | User-started Auto runs use YOLO unless you selected Read-only. Your normal permission setting stays saved for chat. Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
+| Autonomous mode | Auto keeps the selected permission level and groups outstanding approvals. Long tasks finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
 | Approvals | Four permission levels (read-only, ask, trusted project, yolo), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
 | Undo | The desktop **Changes** panel and the terminal `/undo` restore files Verna wrote or deleted, per task and per file, keeping conflicts with later edits |
 | Learning | Lessons suggested after corrections and in periodic reviews (facts, preferences or new skills). Nothing applies until approved in the **Aprendizado** panel |
@@ -704,18 +704,23 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
    - Every turn ends with an evidence ledger (`App/evidence.py`) built from
      facts only: files changed since the turn's first change, test and artifact
      receipts (and whether they cover the current files), commands and their
-     failures and failed changes. Auto also checks a literal output path at the
-     start of a direct creation request such as `Crie saida.txt.` or
-     `Create "release notes.md".` It never derives the target from the answer.
-     General prompts still require human judgment about intent.
+     failures and failed changes. Print JSON includes the same ledger. Auto
+     recognizes direct creation requests such as `Create a.txt and b.txt` or
+     `Crie "relatório final.md"`. For other multi-file work use the optional
+     `update_plan.outputs` array of project-relative paths before editing.
+     Entries accumulate across plans and restarts. The task panel distinguishes
+     named outputs from a count of changed files. Open-ended requests still
+     need human judgment about scope.
    - Test receipts (`tools/test_receipts.py`): any recognised test command run
      through `run_command` (`python -m pytest`, `pytest`, `python -m unittest`,
      `npm`/`pnpm`/`yarn test`, `cargo test`, `go test`, `dotnet test`,
      `node --test`...) yields a receipt with its exit code, parsed counts and the
      project's file hashes when it ran (an edit afterwards makes it stale).
      Help, collection and dry-run commands do not count. A successful exit
-     needs evidence that tests ran. A project command checks the project as a
-     whole. `run_tests` records which files the tests actually exercised.
+     needs evidence that tests ran. A filtered command records selected tests.
+     A recognized full suite supplies language-specific project evidence.
+     Only `run_tests` records which files were actually exercised. A passing
+     suite cannot clear a failed export or a timed-out command.
      The ledger and Auto use the same freshness and coverage assessment.
    - `expect` on `run_command`/`execute_code` (`exit_code`, `contains`,
      `not_contains`, `tests_pass`) is checked on completion, including the final
@@ -724,12 +729,11 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
      other calls in the same response ends the turn with its summary only if all
      of them succeed (expectations included); otherwise it is discarded and the
      model sees the results. That saves the last model round of a task.
-   - In autonomous mode, changed files need a current passing receipt (a
-     project test command covers every file in the project unchanged since it
-     ran). Documents, binaries and deletions need `verify_artifact` receipts tied
-     to SHA-256. The autonomous rules travel with the autonomous request, and the
-     completion tool is offered in every mode, so switching Chat and Auto keeps
-     the cached prompt.
+   - Auto checks changed files and expected outputs at completion. Use
+     `verify_artifact` for documents, binaries and deletions. A failed assertion
+     stays open across restarts until the same assertion passes. A weaker check
+     cannot clear it. The final decision, ledger and checkpoint share the same
+     snapshot. A Stop hook forces a fresh check.
 
 ### Permission levels
 
@@ -739,6 +743,24 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
 | Ask (default) | `write_file`, deletes, commands, code, `run_tests` and downloads ask. `file_ops` edits inside the active project run freely |
 | Trusted project | File changes and commands inside the active project (or the terminal's session folder) run without a dialog |
 | YOLO | Everything is approved automatically, with no exceptions (`full_access`, its old name, still works) |
+
+Auto keeps Ask and Read-only. Trusted project falls back to Ask without a
+trusted workspace. To allow broader access for one desktop run, enable Auto,
+then select YOLO in the chat bar. That choice resets after sending. A saved
+Read-only setting still applies. Resuming uses the stricter of the original
+task ceiling and the current setting. Tasks without a recorded ceiling default
+to Ask or lower. Gmail and webhook triggers remain capped at Ask.
+
+For user-started Auto runs, a call requiring approval returns a pending ID
+without executing. The model can continue independent work and group the
+remaining IDs with `request_access`. It can drop unnecessary actions with
+`unneeded_ids`. Each approval covers one retry with identical arguments.
+Required requests that expire or are declined leave the run incomplete.
+Only the decision history survives a restart. The model must request fresh
+approval for any remaining action.
+
+Trusted project is a prompt policy. Commands can still access resources
+outside their working directory under your operating system account.
 
 At ask and trusted project, changes to Verna's own source, `VERNA.md`,
 skills and config still ask: file tools by target path, and commands or code
@@ -753,8 +775,8 @@ fetching or opening a URL nobody showed it (not in the user's message, a search
 result or a page already read) asks, since a composed URL can carry data out, and
 clipboard writes ask (except at yolo). Before that, nothing could have instructed the model.
 
-`request_access` (in project and terminal sessions): the model lists, once, the
-commands (program + subcommand), extra write folders and sites a task needs; the
+In regular project and terminal chat, `request_access` lets the model list the
+commands (program + subcommand), extra write folders and sites it needs. The
 user approves the list in one dialog and calls inside it run without asking for
 the rest of the conversation. Code execution, deletions, secrets and Verna's own
 files are never covered.
@@ -1087,6 +1109,27 @@ Pop-Location
 
 Phone and network behaviour needs a check on a real device.
 
+#### Signed Android releases
+
+Keep the release keystore and recovery information backed up offline. Protect
+the GitHub environment `android-release` with main-only deployment and reviewer
+approval. Set its secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`,
+`ANDROID_STORE_PASSWORD` and `ANDROID_KEY_PASSWORD`. Set its variable
+`ANDROID_CERT_SHA256` to the lowercase SHA-256 fingerprint of the release
+certificate without separators. Check this value independently before use.
+
+Set the repository variable `ANDROID_RELEASES_ENABLED=true` only after setup.
+The tests workflow on main calls the release workflow after all jobs pass.
+It reads the previous published APK, increments its version code, verifies
+the signer before and after signing, and checks that main still points to the
+tested commit. A missing or ambiguous previous APK stops publication.
+
+The first release accepts the known debug signer at `9a35e34` for migration.
+Existing debug installs have different keys. Save any local settings and
+ensure you can pair again before uninstalling the debug app. Reinstalling
+erases local app data. Install the release APK and pair again. Subsequent
+release upgrades require the same release key.
+
 ### Gmail
 
 `tools/generated/gmail_manager.py` handles list, read, send, reply,
@@ -1206,6 +1249,12 @@ stay in a temp folder after a failed run.
 - Simulated transports prove neither real-model quality nor external effects.
   The interactive terminal, the phone and live accounts need manual runs.
 
+Linux Python 3.13 and Windows Python 3.14 use `requirements-ci.txt` as
+constraints for release tests. Linux also runs against the newest versions
+allowed by the requirements. To measure filesystem scanning without inference,
+run `python experiments/verification_scan_bench.py`. It prints scan counts,
+scan time and total time for three turns each with zero and 5,000 extra files.
+
 ### Real-model evaluations
 
 `experiments/prompt_reuse_bench.py` replays a scripted multi-turn session with no
@@ -1232,12 +1281,19 @@ Replays your own finished tasks against the current harness while the GPU is idl
   without a test command, and marks the case uncertain when the start commit
   cannot be recovered.
 - `verna --replay [--limit N] [--case ID]` runs each case in a temporary git
-  worktree at its commit, sends the request through a fresh core (actions allowed
-  only inside the worktree), runs the test command and writes a report to
+  worktree at its commit. Model tools and grading run in separate processes
+  with temporary data folders and write restrictions. Linux requires bubblewrap
+  with user namespaces. Windows uses a self-tested restricted token. Failure
+  to start either worker stops grading. Only replay trusted repositories.
+  The worker can still read host data, contact the inference server and use
+  network resources. On Windows, locations writable by Everyone can also
+  remain writable. Each run writes a report to
   `DATA_DIR\replays\reports\` (pass/fail, seconds, model rounds, output tokens,
   tool failures, Verna revision). A pass requires a completed replay, actual
-  passing tests and a change reproducing the saved outputs of a completed task.
-  A different valid implementation can be inconclusive. Crashes are errors.
+  passing tests, a reliable starting commit, matching outputs and no extra
+  paths or grader changes in the Git worktree delta. Git-ignored files and
+  untracked caches are outside that comparison. A different valid implementation
+  can be inconclusive. Crashes are errors.
   `verna --replay --help` prints the `schtasks`
   command to schedule it nightly; Verna schedules nothing itself.
 - The TUI home screen shows the newest report once, compared with the previous one.

@@ -10,6 +10,7 @@ import json
 import copy
 import collections
 from tools.verification import VerificationState
+from tools import permissions
 
 
 def _legacy_never_ran(key, entry):
@@ -33,6 +34,9 @@ def _legacy_never_ran(key, entry):
 class TaskStateMixin:
     def _begin_task_turn(self, text, resume_id=None, *, desktop_resume=False):
         from App.task_checkpoint import TaskCheckpoint, CheckpointError, project_key, is_resume_request, new_state, bound_request
+        if self._autonomous_mode and not self._permission_workspace():
+            if permissions.effective(self._permission_level) == permissions.TRUSTED_PROJECT:
+                self._permission_level = permissions.ASK
         self._current_turn_text = text
         scope = (self.conversation_id, project_key(self._project_folder), 'parent', self.persistir)
         store = self._checkpoint_store
@@ -70,6 +74,12 @@ class TaskStateMixin:
         self._settle_turn_data()
         if resume:
             assert saved is not None  # resume implies a resumable saved checkpoint
+            self._permission_level = permissions.capped(self._permission_level, saved.get('permission_ceiling'))
+            self._task_origin = saved.get('origin', 'legacy')
+            self._permission_grants = set()
+            self._envelope = permissions.new_envelope()
+            if getattr(self, '_auto_approvals', None):
+                self._auto_approvals.restore(saved.get('approval_history', []))
             self._task_state = saved
             source_id = saved['task_id']
             if self._desktop_task_id and self._desktop_task_id != source_id:
@@ -84,7 +94,8 @@ class TaskStateMixin:
             self._context_summary = saved.get('summary', '')
             self._failed_mutations = {key: entry for key, entry in copy.deepcopy(saved['failed_mutations']).items()
                                       if not _legacy_never_ran(key, entry)}
-            self._restart_pending_mutations = set(self._failed_mutations)
+            self._restart_pending_mutations = {key for key, entry in self._failed_mutations.items()
+                                               if entry.get('uncertain') or entry.get('tool') not in {'run_command', 'execute_code'}}
             self._failed_attempts = copy.deepcopy(saved['failed_attempts'])
             self._task_actions = collections.deque(saved['actions'], maxlen=40)
             if self._tool_allowlist is None:
@@ -97,6 +108,10 @@ class TaskStateMixin:
             if evidence:
                 from pathlib import Path
                 self._verification = VerificationState(self._working_folder())
+                self._verification.failed_assertions.update(evidence.get('failed_assertions', {}))
+                self._verification.required_outputs.update(evidence.get('outputs', []))
+                for path in self._verification.required_outputs:
+                    self._verification.watch(path)
                 for path, digest in evidence['changes'].items():
                     self._verification.watch(path)
                     self._verification.baseline[str(Path(path).resolve())] = digest
@@ -114,8 +129,12 @@ class TaskStateMixin:
                 # Code/test receipts are deliberately not restored this way.
                 for path, digest in evidence.get('artifacts', {}).items():
                     check = {'path': path, **({'sha256': digest} if digest else {'exists': False})}
-                    self._run_recorded_tool('verify_artifact', check,
-                        lambda check=check: self._executar_uma_chamada('verify_artifact', check))
+                    self._restoring_receipt = True
+                    try:
+                        self._run_recorded_tool('verify_artifact', check,
+                            lambda check=check: self._executar_uma_chamada('verify_artifact', check))
+                    finally:
+                        self._restoring_receipt = False
         else:
             self._task_actions.clear()
             task_id = self._desktop_task_id
@@ -187,10 +206,14 @@ class TaskStateMixin:
         text = getattr(self, '_current_turn_text', None)
         return isinstance(text, str) and state.get('original_request') == (bound_request(text, 16000) or '[Empty request]')
 
-    def _save_task_checkpoint(self, status=None, snapshot=False):
+    def _save_task_checkpoint(self, status=None, snapshot=False, *, assessment=None):
         if not self._task_state or not self._checkpoint_store or not self._checkpoint_dirty:
             return
         state = copy.deepcopy(self._task_state)
+        state['permission_ceiling'] = permissions.effective(self._permission_level)
+        state['origin'] = getattr(self, '_task_origin', None) or 'local'
+        if getattr(self, '_auto_approvals', None):
+            state['approval_history'] = self._auto_approvals.history[-40:]
         state.update(plan=copy.deepcopy(self._plan), summary=self._context_summary,
                      actions=list(self._task_actions),
                      failed_mutations=dict(list(self._failed_mutations.items())[-80:]),
@@ -198,20 +221,26 @@ class TaskStateMixin:
                      loaded_tools=sorted(self._loaded_tools)[:160])
         if status:
             state['status'] = status
-        if snapshot and self._verification:
+        if self._verification:
+            # A read-only check updates the receipts without rescanning the project.
             prior = state.get('verification') or {}
-            try:
-                changed = sorted(self._verification.changed())
-                state['verification'] = {'root': str(self._verification.root),
-                    'changes': {p: self._verification.baseline.get(p) for p in changed[:120]},
-                    'artifacts': {p: receipt.get('sha256') for p, receipt in
-                                  list(self._verification.artifact_receipts.items())[-120:] if receipt.get('passed')},
-                    'overflow': bool(prior.get('overflow')) or len(changed) > 120}
-            except OSError as exc:
-                state['verification'] = {'root': str(self._verification.root),
-                    'changes': prior.get('changes', {}), 'artifacts': prior.get('artifacts', {}), 'overflow': True}
-                if self._execution:
-                    self._execution.info['checkpoint_snapshot_error'] = str(exc)
+            evidence = state['verification'] = {
+                'root': str(self._verification.root),
+                'changes': prior.get('changes', {}),
+                'artifacts': {p: r.get('sha256') for p, r in self._verification.artifact_receipts.items()
+                              if r.get('passed')},
+                'failed_assertions': self._verification.failed_assertions,
+                'outputs': sorted(self._verification.required_outputs),
+                'overflow': bool(prior.get('overflow'))}
+            if snapshot:
+                try:
+                    changed = (assessment['files_changed'] if assessment is not None
+                               else sorted(self._verification.changed()))
+                    evidence['changes'] = {p: self._verification.baseline.get(p) for p in changed}
+                except OSError as exc:
+                    evidence['overflow'] = True
+                    if self._execution:
+                        self._execution.info['checkpoint_snapshot_error'] = str(exc)
         try:
             saved = self._checkpoint_store.save(state, expected_revision=self._checkpoint_revision,
                                                 supersede=getattr(self, '_checkpoint_source', None))

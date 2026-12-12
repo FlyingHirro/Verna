@@ -870,7 +870,7 @@ body.busy #sendBtn { display: none; }
 #contextResize { position: absolute; top: 0; bottom: 0; left: 0; width: 6px; cursor: ew-resize; touch-action: none; }
 #contextResize:hover, #contextResize:focus-visible { background: var(--accent-soft); outline-offset: -2px; }
 #contextTabs { display: flex; flex: 0 0 auto; gap: 0; margin: 0 0 1rem; padding: 0; overflow-x: auto; border-bottom: 1px solid var(--border-strong); scrollbar-width: none; }
-#contextTabs button { flex: 1 0 auto; min-width: 0; min-height: 2.25rem; margin-bottom: -1px; padding: .5rem .4rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-muted); font-size: var(--text-xs); }
+#contextTabs button { flex: 1 1 auto; overflow-wrap: anywhere; min-width: 0; min-height: 2.25rem; margin-bottom: -1px; padding: .5rem .22rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--text-muted); font-size: var(--text-xs); }
 #contextTabs button:hover { color: var(--text); background: transparent !important; }
 #contextTabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
 #resultPreview > [role="tabpanel"] { flex: 1; min-height: 0; padding-right: 3px; overflow: auto; scrollbar-gutter: stable; }
@@ -1218,9 +1218,9 @@ dialog.toolkit-menu[open] { display: flex; flex-direction: column; gap: 1rem; wi
 }
 
 @container chat-header (max-width: 46rem) { .header-caption { display: none; } }
-@container chat-header (max-width: 35rem) { .chat-header .icon-label { display: none; } .chat-header .has-icon { width: 2.25rem; padding: 0; justify-content: center; } }
-@container chat-header (max-width: 27rem) { .header-identity { display: none; } .page-navigation { margin-right: auto; } }
-@container chat-header (max-width: 25rem) { .page-navigation button { padding-inline: .4rem; } .header-divider { display: none; } }
+@container chat-header (max-width: 40rem) { .chat-header .icon-label { display: none; } .chat-header .has-icon { width: 2.25rem; padding: 0; justify-content: center; } }
+@container chat-header (max-width: 32rem) { .header-identity { display: none; } .page-navigation { margin-right: auto; } }
+@container chat-header (max-width: 29rem) { .page-navigation button { padding-inline: .4rem; } .header-divider { display: none; } }
 @container composer (max-width: 34rem) {
   .composer { grid-template-columns: auto minmax(0, 1fr) auto auto auto; grid-template-areas: "tools input input input send" "perm perm . screen voice"; align-items: start; column-gap: .125rem; }
   #input { padding-block: .6rem .4rem; }

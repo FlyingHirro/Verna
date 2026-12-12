@@ -42,6 +42,8 @@ def run(options, session, stdout: TextIO, stdin: TextIO) -> int:
     if fmt in ("json", "stream-json"):
         payload = {"result": result.text, "status": result.status,
                    "conversation_id": getattr(session, "conversation_id", None)}
+        if getattr(result, 'ledger', None) is not None:
+            payload['ledger'] = result.ledger
         stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     else:
         stdout.write(result.text + "\n")

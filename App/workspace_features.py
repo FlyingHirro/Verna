@@ -10,7 +10,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from tools import workspace_store as store, conversation_store, routines, memory
+from tools import workspace_store as store, conversation_store, routines, memory, permissions
 from tools.toolkit_support import DATA_DIR
 from App.voice_service import VoiceService
 
@@ -139,7 +139,8 @@ class WorkspaceFeatures:
         def worker():
             try:
                 self._run_desktop_task(conversation_id, prompt, [], False, True, routine_id=item['id'],
-                                       permission_level=permission_level)
+                                       permission_level=permission_level,
+                                       origin=(item.get('trigger') or {}).get('type') or 'routine')
             finally:
                 with self._routine_lock:
                     current = store.get('routine', item['id'])
@@ -301,9 +302,21 @@ class WorkspaceFeatures:
         """Run one turn. A client `channel` (confirm/interact) answers this task's approvals instead of the desktop dialog."""
         from App import cli_sessions
         resumed = store.get('task', resume_id) if resume_id else None
+        if resumed:
+            origin = resumed.get('origin') or 'legacy'
+            permission_level = permissions.capped(permissions.get_level(), resumed.get('permission_ceiling'))
+        elif routine_id and origin == 'desktop':
+            origin = 'routine'
+        if autonomous:
+            permission_level = permissions.autonomous_level(permission_level)
+        from App.event_triggers import permission_cap
+        cap = permission_cap(origin, permissions.get_level())
+        if cap:
+            permission_level = permissions.capped(permission_level, cap)
         task = store.save('task', {'conversation_id': conversation_id, 'objective': resumed['objective'] if resumed else text[:20000],
             'status': 'queued', 'events': [], 'pending': [], 'files': [], 'routine_id': routine_id,
             'resumed_from': resume_id, 'autonomous': autonomous, 'deep': deep,
+            'permission_ceiling': permissions.effective(permission_level),
             'thinking': thinking, 'started': time.time(), 'checkpoint_bound': True,
             'owner_pid': os.getpid(), 'origin': origin, 'ui_request_id': ui_request_id})
         task_id = task['id']
@@ -330,7 +343,9 @@ class WorkspaceFeatures:
                     core._desktop_task_id = task_id
                     core._resumed_checkpoint = None
                     core._ui_request_id = ui_request_id
-                    core._permission_level = permission_level  # e.g. Gmail/webhook triggers are capped at 'ask'
+                    core._permission_level = permission_level
+                    core._task_origin = origin
+                    core._defer_approvals = autonomous and not (routine_id or cap or (resumed or {}).get('routine_id'))
                     core._session_folder = (cli_sessions.normalize(working_folder) if working_folder
                                             else cli_sessions.folder_for(conversation_id))
                     if thinking is not None:
@@ -394,6 +409,8 @@ class WorkspaceFeatures:
             finally:
                 if core:
                     core._permission_level = None
+                    core._defer_approvals = False
+                    core._task_origin = None
                     if thinking is not None:
                         with self._state_lock:
                             core.definir_nivel_thinking(self.nivel_thinking_atual)

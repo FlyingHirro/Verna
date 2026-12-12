@@ -777,7 +777,7 @@ class LocalHost:
         permission = permissions.normalize(data.get('permission'))
         if permission not in permissions.LEVELS:
             raise ValueError('permission must be one of: ' + ', '.join(permissions.LEVELS) + '.')
-        if autonomous:  # Unattended: an approval nobody answers would only stall the run.
+        if autonomous:
             permission = permissions.autonomous_level(permission)
         thinking = data.get('thinking')
         if thinking is not None and thinking not in {o.get('value') for o in self.engine.obter_opcoes_nivel_thinking()}:

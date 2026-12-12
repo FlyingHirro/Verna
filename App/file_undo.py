@@ -248,6 +248,11 @@ def original_bytes(conversation_id, task_id, path):
 
 def _restore_path(path, task_id, cid):
     args = {'action': 'write', 'path': str(path)}
+    with _connect() as conn:
+        last = conn.execute('''SELECT detail FROM file_undo WHERE conversation_id=? AND task_id=?
+            AND path=? AND state='changed' ORDER BY id DESC LIMIT 1''', (cid, task_id, str(path))).fetchone()
+        if last and _row_op(last)[0] == 'move':
+            args.update(action='move', destination=_row_op(last)[1]['destination'])
     with operation_guard.guard('file_ops', args, {}) as verify:
         with _connect() as conn:
             rows = conn.execute('''SELECT * FROM file_undo WHERE conversation_id=? AND task_id=?
@@ -259,11 +264,15 @@ def _restore_path(path, task_id, cid):
             if conn.execute('''SELECT 1 FROM file_undo WHERE path=? AND id>? AND state!='restored' LIMIT 1''',
                             (str(path), rows[-1]['id'])).fetchone():
                 raise operation_guard.FileConflict('O caminho tem alterações de uma tarefa posterior.')
-        kind, op = _row_op(rows[0])
+        kind, op = _row_op(rows[-1])
+        if op.get('destination') != args.get('destination'):
+            raise operation_guard.FileConflict('O destino mudou durante a restauração.')
+        if any(a['after'] != b['before'] or _row_op(a)[0] == 'move' for a, b in zip(rows, rows[1:])):
+            raise operation_guard.FileConflict('O arquivo mudou entre operações da tarefa.')
         ids = [(row['id'],) for row in rows]
         # Older ledgers marked tracked deletions as git but also saved the working bytes.
         # Never substitute HEAD for missing or corrupt preimages.
-        if (kind == 'git' or (kind in {'stored', 'write'} and rows[0]['before'] != _MISSING)) and (
+        if kind != 'mkdir' and rows[0]['before'] != _MISSING and (
                 rows[0]['original'] is None or digest(rows[0]['original']) != _digest_of(rows[0]['before'])):
             raise operation_guard.FileConflict('Não foi possível confirmar o original salvo.')
         if kind in {'mkdir', 'move'}:
@@ -276,8 +285,6 @@ def _restore_path(path, task_id, cid):
                     conn.executemany("UPDATE file_undo SET state='changed' WHERE id=?", ids)
                 raise
         else:
-            if any(a['after'] != b['before'] for a, b in zip(rows, rows[1:])):
-                raise operation_guard.FileConflict('O arquivo mudou entre operações da tarefa.')
             gone = rows[-1]['after'] == _MISSING
             current, raw = _snapshot(path)
             if current != (None if gone else rows[-1]['after']):
@@ -296,7 +303,7 @@ def _restore_path(path, task_id, cid):
                     if current is not None:
                         path.unlink()
                 else:
-                    _commit(path, original, raw, create=current is None)
+                    _commit(path, original, raw, create=current is None, create_mode=_original_mode(rows[0]))
             except Exception:
                 with _connect() as conn:
                     conn.executemany("UPDATE file_undo SET state='changed' WHERE id=?", ids)
@@ -306,6 +313,16 @@ def _restore_path(path, task_id, cid):
             raise operation_guard.FileConflict('O estado final da restauração não pôde ser confirmado.')
         with _connect() as conn:
             conn.executemany("UPDATE file_undo SET state='restored', original=NULL WHERE id=?", ids)
+            # Atomic replacement changes inode/mtime. Rebind only the exact predecessor
+            # whose full after-stamp was captured before this task, never just a hash match.
+            if restored and _digest_of(restored) == _digest_of(rows[0]['before']):
+                previous = conn.execute('''SELECT id, path, detail FROM file_undo
+                    WHERE state='changed' AND id<? AND after=? ORDER BY id DESC LIMIT 1''',
+                    (rows[0]['id'], rows[0]['before'])).fetchone()
+                if previous:
+                    target = _row_op(previous)[1].get('destination', previous['path'])
+                    if os.path.normcase(target) == os.path.normcase(str(path)):
+                        conn.execute('UPDATE file_undo SET after=? WHERE id=?', (restored, previous['id']))
 
 
 def _row_op(row):
@@ -322,6 +339,14 @@ def _digest_of(meta):
     try:
         return json.loads(meta)[-1]
     except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _original_mode(row):
+    # Old entries may predate the saved permission bits.
+    try:
+        return json.loads(row['before'])[4] & 0o777
+    except (ValueError, TypeError, IndexError):
         return None
 
 
@@ -343,22 +368,39 @@ def _restore_special(kind, op, path, rows, verify):
             raise operation_guard.FileConflict('O destino da movimentação não existe mais.')
         if rows[-1]['after'] != dest_meta:
             raise operation_guard.FileConflict('O destino mudou depois da tarefa.')
-        if _digest_of(dest_meta) != _digest_of(rows[0]['before']):
+        if _digest_of(dest_meta) != _digest_of(rows[-1]['before']):
             raise operation_guard.FileConflict('O destino tem conteúdo diferente do original.')
         if path.exists():
             raise operation_guard.FileConflict('A origem já existe; a movimentação não pode ser desfeita.')
         if not path.parent.is_dir():
             raise operation_guard.FileConflict('A pasta da origem não existe mais.')
         verify()
-        os.replace(destination, path)
+        if _snapshot(destination)[0] != dest_meta or _snapshot(path)[0] is not None:
+            raise operation_guard.FileConflict('A movimentação mudou durante a restauração.')
+        original = rows[0]['original']
+        if len(rows) == 1:
+            # Reserve the original name atomically and retain the file's metadata.
+            # Cross-device moves and filesystems without links use the stored bytes.
+            try:
+                os.link(destination, path)
+            except FileExistsError:
+                raise
+            except OSError:
+                pass
+            else:
+                destination.unlink()
+                return
+        if original is not None:
+            _commit(path, original, None, create=True, create_mode=_original_mode(rows[0]))
+        if _snapshot(destination)[0] != dest_meta:
+            raise operation_guard.FileConflict('O destino mudou durante a restauração.')
+        destination.unlink()
         return
 
 
 def _restore_confirmed(kind, rows, restored, restored_raw):
     if kind == 'mkdir':
         return restored is None
-    if kind == 'move':
-        return restored is not None and _digest_of(restored) == _digest_of(rows[0]['before'])
     original = rows[0]['original']
     return (restored is None) == (original is None) and restored_raw == original
 
@@ -380,7 +422,11 @@ def restore(conversation_id, task_id, selected):
     if set(selected) - known:
         raise ValueError('A seleção inclui um arquivo que não pertence à tarefa.')
     results = []
-    for filename in dict.fromkeys(selected):
+    # Later destination edits must be undone before their source move.
+    with _connect() as conn:
+        order = dict(conn.execute('''SELECT path, max(id) FROM file_undo WHERE task_id=?
+            AND conversation_id=? GROUP BY path''', (task_id, conversation_id)))
+    for filename in sorted(dict.fromkeys(selected), key=order.get, reverse=True):
         if filename not in pending:
             results.append({'path': filename, 'status': 'unavailable', 'detail': 'Nenhuma alteração restaurável neste caminho.'})
             continue
@@ -393,4 +439,5 @@ def restore(conversation_id, task_id, selected):
         else:
             status, detail = 'restored', ''
         results.append({'path': filename, 'status': status, 'detail': detail})
-    return {'task_id': task_id, 'files': results}
+    by_path = {item['path']: item for item in results}
+    return {'task_id': task_id, 'files': [by_path[path] for path in dict.fromkeys(selected)]}

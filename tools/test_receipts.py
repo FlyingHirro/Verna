@@ -6,6 +6,7 @@ when it ran, so a later edit makes it stale. It replaces "verification" by throw
 scripts and no longer requires the unittest-only run_tests tool.
 """
 import re
+import shlex
 
 # Program (+ subcommand) identities that run a project's test suite.
 _RUNNERS = {'python -m pytest', 'python -m unittest', 'npm test', 'npm run test', 'pnpm test', 'pnpm run test',
@@ -37,6 +38,23 @@ def test_runner(args):
     if program in {'npm', 'pnpm', 'yarn'} and argv[1:3] == ['run', 'test']:
         return f'{program} run test'
     return None
+
+
+def suite_scope(args, runner):
+    """Conservative recognition. A selector, custom path or unknown option narrows scope."""
+    try:
+        tokens = args.get('argv') or shlex.split(args.get('command', ''))
+    except ValueError:
+        return 'selected'
+    rest = [s for s in tokens[1:] if s not in ('-q', '-v', '--verbose', '--quiet')]
+    if runner == 'python -m unittest':
+        full = rest in (['-m', 'unittest', 'discover'], ['-m', 'unittest', 'discover', '-s', 'tests'],
+                        ['-m', 'unittest'])
+    elif runner == 'go test':
+        full = rest == ['test', './...']
+    else:
+        full = rest == runner.split()[1:]
+    return 'suite' if full else 'selected'
 
 
 def _int(value):
@@ -88,7 +106,7 @@ def execution_evidence(output, tests_run, failures):
                 or re.search(r'(?m)^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$', output))
 
 
-def receipt(runner, project, report, before, after):
+def receipt(runner, project, report, before, after, *, scope="selected"):
     """A receipt for one finished test command; passed only if nothing changed while it ran."""
     output = f"{report.get('stdout') or ''}\n{report.get('stderr') or ''}"
     tests_run, failures = parse_counts(output)
@@ -97,7 +115,7 @@ def receipt(runner, project, report, before, after):
               and not report.get('output_lost') and not report.get('terminated') and not report.get('cancelled')
               and confirmed)
     return {'project': project, 'runner': runner, 'passed': bool(passed), 'tests_run': tests_run,
-            'failures': failures, 'snapshot': after, 'universal': True,
+            'failures': failures, 'snapshot': after, 'scope': scope,
             'execution_confirmed': confirmed}
 
 

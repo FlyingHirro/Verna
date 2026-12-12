@@ -109,7 +109,7 @@ class MobileServerTests(unittest.TestCase):
                 break
             time.sleep(.01)
         self.api._run_desktop_task.assert_called_once_with(self.cid, 'Olá', [], False, False,
-                                                          ui_request_id='request-test-001')
+                                                          ui_request_id='request-test-001', origin='mobile')
         self.assertEqual(self.api.conversation_id_ativa, 999)
 
     def test_idempotency_and_conflicting_retry(self):

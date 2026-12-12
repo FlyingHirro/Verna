@@ -10,7 +10,7 @@ import time
 from typing import Any
 from pathlib import Path
 
-from tools.registry import TOOLS, dispatch, requer_confirmacao
+from tools.registry import TOOLS, dispatch
 from tools import conversation_store, action_log
 
 from tools.inference_support import inference_client, INFERENCE_ERRORS, backend_thinking_options
@@ -18,7 +18,6 @@ from tools.tool_protocol import json_tool_payload, decode_json_tool_response, va
 from tools.tool_call_recovery import recover_tool_calls
 from tools.tool_input_repair import repair as repair_tool_input
 from tools.verification import VerificationState
-from tools.run_tests import take_receipt
 from tools.model_config import MODEL as MODELO, timeout as prazo
 from tools import tool_result, execution_control as execution, operation_guard, permissions, post_edit_check
 from App import cache_ledger
@@ -31,10 +30,7 @@ from App.core_task_state import TaskStateMixin
 from App.core_response_parsing import ResponseParsingMixin
 from App.core_hooks import HooksMixin
 
-# An absolute path a tool reports in plain text ("Chart saved at ..."): a drive path on
-# Windows, a /path elsewhere (not the // of a URL).
-OUTPUT_PATH_IN_TEXT = (r'[A-Za-z]:[\\/][^\r\n<>"|]+' if os.name == 'nt'
-                       else r'(?<![\w:/.~-])/[^\r\n<>"|]+')
+from App.core_outcomes import ToolOutcomesMixin
 
 TOOLS_DIRECTORY = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'tools'))
 
@@ -176,7 +172,7 @@ PREFIXO_AUTONOMO = (
     "[AUTONOMOUS MODE] Work until the task is done, then call concluir_tarefa_autonoma: "
     "status=completed only for verified work (a passing run_tests on the current code; verify_artifact "
     "for documents, binaries and deletions), otherwise status=incomplete with an honest resumo of what "
-    "remains. Plain text does not end the task. Never weaken or fake a check.\n\nTask: "
+    "remains. List multiple expected files in update_plan.outputs before editing. Plain text does not end the task. Never weaken or fake a check.\n\nTask: "
 )
 
 # Tool injetada SÓ quando o modo autônomo está ativo — não faz parte de
@@ -312,7 +308,7 @@ def _truncar_mensagens_iniciais(mensagens, limite_chars=MAX_HISTORICO_INICIAL_CH
     return mantidas
 
 
-class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, ResponseParsingMixin, HooksMixin):
+class VernaCore(ToolOutcomesMixin, ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, ResponseParsingMixin, HooksMixin):
     """
     One instance = one conversation. Callback hooks (all optional):
 
@@ -354,6 +350,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # None follows the global level (tools/permissions.py); integrations that
         # take input from other people pin a level instead.
         self._permission_level = permission_level
+        self._auto_approvals = None
         # "Allow in this conversation" grants.
         self._permission_grants = set()
         # Access approved once with request_access, and whether untrusted content or secrets are in
@@ -462,6 +459,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
     def _virtual_schemas(self):
         """Registry tools plus the core-handled ones; fixed per conversation so the prompt holds."""
         extra = [SCHEMA_REQUEST_ACCESS] if (self._project_folder or self._session_folder) else []
+        if self._auto_approvals:
+            from App.auto_approvals import SCHEMA
+            extra = [SCHEMA]
         return TOOLS + [SCHEMA_CONCLUIR_AUTONOMO] + extra
 
     def _preloaded_tools(self):
@@ -1340,7 +1340,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                   if status == 'cancelled' else '[Answer stopped: the time limit ran out.]')
         return self._finalizar((partial.rstrip() + '\n\n' if partial.strip() else '') + notice)
 
-    def _finalizar(self, resposta):
+    def _finalizar(self, resposta, *, assessment=None):
         self._emit_text('reset')
         self.historico.append({"role": "assistant", "content": resposta})
         if self.persistir:
@@ -1349,7 +1349,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         incomplete = self._task_exhausted
         from App.evidence import facts
         try:
-            found = facts(self)
+            if assessment is None and self._verification is not None:
+                assessment = self._verification.assess()
+            found = facts(self, assessment)
         except OSError:
             found = {'verification': 'unverified', 'evidence': [], 'ledger': {}}
         # Facts only: a turn is incomplete when it stopped early, left a change failed, or left
@@ -1359,7 +1361,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         paused = incomplete or (not self._autonomous_mode and (pending or failed))
         status = 'cancelled' if cancelled else 'incomplete' if (incomplete or paused) else 'completed'
         self._turn_outcome = {'status': status, 'response_delivered': not incomplete and not cancelled, **found}
-        self._save_task_checkpoint('paused' if paused else 'completed', snapshot=True)
+        self._save_task_checkpoint('paused' if paused else 'completed', snapshot=True, assessment=assessment)
         self._save_working_history()
         return resposta
 
@@ -1542,127 +1544,6 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         except (OSError, ValueError, TypeError):
             return False
 
-    def _record_tool_outcome(self, nome, args, resultado, action_id, mutating):
-        if nome == 'run_tests' and self._verification is not None:
-            try:
-                self._verification.receipt = take_receipt(tool_result.payload(resultado).get('receipt_id'))
-                receipt = self._verification.receipt or {}
-                if receipt.get('passed'):
-                    for target in list(self._failed_mutations):
-                        tool, path = json.loads(target)
-                        if tool in {'run_command', 'execute_code'}:
-                            # Tests passing on the current code supersede an earlier failed command,
-                            # a timed-out one included: whatever it did, the code now passes.
-                            self._failed_mutations.pop(target, None)
-                            self._restart_pending_mutations.discard(target)
-                            continue
-                        if tool not in {'file_ops', 'write_file'} or path not in receipt.get('tested_files', []):
-                            continue
-                        now = operation_guard.stamp(path)
-                        if now and now[3] == receipt.get('snapshot', {}).get(path):
-                            self._failed_mutations.pop(target, None)
-                            self._restart_pending_mutations.discard(target)
-            except (ValueError, AttributeError, TypeError):
-                self._verification.receipt = None
-        if nome == 'verify_artifact' and self._verification is not None:
-            from tools.verify_artifact import take_receipt as take_artifact
-            payload = tool_result.payload(resultado)
-            evidence = take_artifact(payload.get('receipt_id')) if isinstance(payload,dict) else None
-            if evidence:
-                self._verification.artifact_receipts[evidence['path']] = evidence
-                for target in list(self._failed_mutations):
-                    if json.loads(target)[1] == evidence['path']:
-                        self._failed_mutations.pop(target)
-                        self._restart_pending_mutations.discard(target)
-        if nome == 'static_check' and self._verification is not None:
-            from tools.static_check import take_receipt as take_static
-            payload = tool_result.payload(resultado)
-            static = take_static(payload.get('receipt_id')) if isinstance(payload, dict) else None
-            if static:
-                self._verification.static_receipts[static['project']] = static
-        fingerprint = self._call_fingerprint(nome,args)
-        outcome = tool_result.normalize(resultado)
-        if outcome['ok'] and mutating and requer_confirmacao(nome, args, self._permission_workspace()):
-            self._task_started_explicitly = True
-        if self._verification is not None and outcome['ok'] and mutating:
-            from pathlib import Path
-            def output_paths(value):
-                if isinstance(value,dict):
-                    for key,item in value.items():
-                        if key in {'path','output_path','saved_path','files','artifacts'}:
-                            if isinstance(item,str):yield item
-                            elif isinstance(item,list):
-                                for element in item:
-                                    if isinstance(element,str):yield element
-                                    elif isinstance(element,dict):yield from output_paths(element)
-                elif isinstance(value,str) and nome in {'create_chart','download_file','download_via_click'}:
-                    yield from re.findall(OUTPUT_PATH_IN_TEXT,value)
-            for path in list(output_paths(outcome['data']))[:30]:
-                try:
-                    candidate=Path(path.strip().rstrip(" .'\""))
-                    if candidate.is_absolute():self._verification.output(candidate)
-                except (OSError,ValueError):pass
-        from tools.capabilities import required
-        if outcome['ok']:
-            self._failed_attempts.pop(fingerprint, None)
-            if nome in {'file_ops', 'write_file'} and isinstance(args, dict) and 'write' in required(nome, args):
-                self._workspace_epoch += 1
-        else:
-            previous = self._failed_attempts.get(fingerprint, {})
-            self._failed_attempts[fingerprint] = {'status':outcome['status'], 'count':previous.get('count',0)+1,
-                'uncertain': nome not in _IDEMPOTENT_TOOLS and (outcome['status'] in {'timeout','cancelled'}
-                                                                or bool(outcome.get('effects'))),
-                'epoch': self._workspace_epoch}
-        if isinstance(args,dict) and required(nome,args) & {'write','execute'}:
-            target = self._mutation_key(nome, args)
-            if outcome['ok']:
-                self._failed_mutations.pop(target, None)
-                self._restart_pending_mutations.discard(target)
-            elif outcome['status'] in {'blocked', 'declined'}:
-                # Never attempted, so nothing is half-done: a refusal is not a failed change.
-                self._failed_mutations.pop(target, None)
-            elif self._never_ran(nome, outcome):
-                pass  # Bad arguments or a program that never started: nothing to resolve.
-            else:
-                self._failed_mutations[target] = self._failure_entry(nome, args, outcome)
-        if outcome['ok'] and not self._tainted and permissions.taints(nome, args, self._permission_workspace()
-                                                                   or self._working_folder()):
-            self._tainted = True
-        if nome == 'process_session' and isinstance(args, dict):
-            from tools.process_session import origin
-            data = outcome['data']
-            source = origin(args.get('session_id'))
-            if source and isinstance(data, dict) and data.get('running') is False:
-                target = self._mutation_key(source['tool'], source['args'])
-                if outcome['ok'] or data.get('terminated'):
-                    self._failed_mutations.pop(target, None)
-                    self._restart_pending_mutations.discard(target)
-                else:
-                    self._failed_mutations[target] = {**self._failure_entry(source['tool'], source['args'], outcome),
-                                                       'session_id': args.get('session_id')}
-        entry = {'id':action_id,'tool':nome,'status':outcome['status']}
-        if isinstance(args, dict):
-            target = args.get('path') or args.get('destination') or args.get('query') or args.get('session_id')
-            if target:
-                entry['target'] = str(action_log.redact(target))[:160]
-        self._action_continuity.append(entry)
-        self._task_actions.append(entry)
-        action = {'tool': nome, 'status': outcome['status']}
-        data = outcome['data']
-        if isinstance(data, dict) and data.get('session_id'):
-            if nome in {'run_command', 'execute_code'}:
-                action['session_id'] = data['session_id']
-            elif nome == 'process_session' and data.get('running') is False:
-                for previous in reversed(self._turn_actions):
-                    if previous.get('session_id') == data['session_id']:
-                        previous['status'] = outcome['status']
-                        break
-        self._turn_actions.append(action)
-        if nome not in {'load_tools', 'skills', 'calculate', 'time_flow', 'task_checkpoint'}:
-            self._checkpoint_dirty = True
-        terminal_poll = nome == 'process_session' and isinstance(data, dict) and data.get('running') is False
-        self._save_task_checkpoint(snapshot=(mutating or terminal_poll))
-
     def _append_tool_request(self, message):
         import uuid
         for call in message.get('tool_calls', []):
@@ -1763,8 +1644,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         self._hint_batched_reads(chamadas, outcomes)
         self._hint_batched_edits(chamadas, outcomes)
         if outcomes:
+            attempted = [item for item in outcomes if not (item['status'] == 'blocked'
+                         and isinstance(item['data'], dict) and item['data'].get('pending_id'))]
             self._failed_tool_batches = (self._failed_tool_batches + 1
-                                         if all(not item['ok'] for item in outcomes) else 0)
+                                         if attempted and all(not item['ok'] for item in attempted) else 0)
             if self._failed_tool_batches == 0:
                 # Streaks hours apart are separate problems: only consecutive streaks use up the budget.
                 self._autonomous_stall_resets = 0
@@ -2070,8 +1953,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         # success clears it.
         if isinstance(args, dict) and self._mutation_key(nome, args) in self._restart_pending_mutations:
             return tool_result.dumps('Not run: this call failed before the task was resumed and may have '
-                                     'changed something. Check first: verify_artifact for a file, or a passing '
-                                     'run_tests for a command, clears it; then run it again only if still needed.',
+                                     'changed something. Verify files with verify_artifact. For uncertain external '
+                                     'effects, stop and report the unresolved action to the user.',
                                      'blocked')
         args = operation_guard.prepare(nome, self._project_arguments(nome, args))
         if nome == 'file_ops' and args.get('action') == 'write' and not args.get('overwrite'):
@@ -2090,7 +1973,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             tested_before = (self._snapshot_folder(cwd) if runner else None)
             result = tool_result.normalize(self._executar_operacao(nome, args, verify))
             data = result['data']
-            if nome in {'run_command', 'execute_code', 'process_session'} and isinstance(data, dict):
+            if (nome in {'run_command', 'execute_code', 'process_session'} and isinstance(data, dict)
+                    and result['status'] not in {'blocked', 'declined'} and not self._never_ran(nome, result)):
                 self._check_command_result(nome, args, result, runner, tested_before)
             effects = []
             for path, old in before.items():
@@ -2164,7 +2048,7 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
     def _check_command_result(self, name, args, result, runner, before):
         """Finalize both inline and polled commands against the original call."""
         from tools.process_session import origin, retained_output
-        from tools.test_receipts import receipt
+        from tools.test_receipts import receipt, suite_scope
         report = result['data']
         session_id = report.get('session_id')
         if report.get('running'):
@@ -2195,10 +2079,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
         after = self._snapshot_folder(folder)
         if after is None:
             return
-        evidence = receipt(runner, str(Path(folder).resolve()), checked, before, after)
+        evidence = receipt(runner, str(Path(folder).resolve()), checked, before, after, scope=suite_scope(args, runner))
         if not result['ok']:
             evidence['passed'] = False
-        report['receipt'] = {key: evidence[key] for key in ('runner', 'passed', 'tests_run', 'failures')}
+        report['receipt'] = {key: evidence[key] for key in ('runner', 'passed', 'tests_run', 'failures', 'scope')}
         with self._tool_state_lock:
             if self._verification is None:
                 self._verification = VerificationState(self._working_folder())
@@ -2243,7 +2127,18 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 return f"Error: invalid arguments for '{nome}': {exc}"
         if nome == 'update_plan':
             from tools.update_plan import validate
-            self._plan = validate(args)
+            plan = validate(args)
+            if plan.get('outputs') and self._verification is not None:
+                root = self._verification.root
+                paths = {(root / name).resolve() for name in plan['outputs']}
+                if any(not path.is_relative_to(root) or path.is_dir() for path in paths):
+                    raise ValueError('Outputs must be file paths inside the workspace.')
+                if len(self._verification.required_outputs | set(map(str, paths))) > 256:
+                    raise ValueError('Too many expected outputs.')
+                for path in paths:
+                    self._verification.watch(path)
+                    self._verification.required_outputs.add(str(path))
+            self._plan = plan
             self._checkpoint_dirty = True
             self._task_started_explicitly = True
             return json.dumps({'recorded': True, **self._plan}, ensure_ascii=False)
@@ -2272,8 +2167,16 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                                    'saved': 'same task as current' if same else self._checkpoint_view(saved)},
                                   ensure_ascii=False)
             if args['action'] == 'resume':
-                if self._task_started_explicitly and self._task_state['task_id'] != args['task_id']:
-                    return tool_result.dumps('Finish or discard new task work before adopting a different checkpoint.', 'blocked')
+                if self._task_state['task_id'] == args['task_id']:
+                    # Re-loading the current checkpoint would erase live approval
+                    # decisions and replace this turn's evidence with older data.
+                    return json.dumps({'resumed': True, 'already_active': True,
+                                       'state': self._checkpoint_view(self._task_state)}, ensure_ascii=False)
+                if (self._task_started_explicitly or self._failed_mutations
+                        or (self._auto_approvals and self._auto_approvals.history)
+                        or (self._verification and (self._verification.failed_assertions
+                                                    or self._verification.required_outputs))):
+                    return tool_result.dumps('Finish the current work before adopting a different checkpoint.', 'blocked')
                 self._begin_task_turn(self._current_turn_text, resume_id=args['task_id'])
                 return json.dumps({'resumed': True, 'state': self._checkpoint_view(self._task_state)},
                                   ensure_ascii=False)
@@ -2346,6 +2249,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 )
 
         if nome == 'request_access':
+            if self._auto_approvals:
+                return self._auto_approvals.request(self, args)
             return self._request_access(args)
         workspace = self._permission_workspace()
         decision = permissions.decide(nome, args, workspace, self._permission_level, self._permission_grants)
@@ -2363,6 +2268,11 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                 decision = permissions.ALLOW
         if decision == permissions.DENY:
             return tool_result.dumps(permissions.denial_message(nome), 'blocked')
+        if decision == permissions.CONFIRM and self._auto_approvals:
+            deferred = self._auto_approvals.check(self._call_fingerprint(nome, args), nome, args)
+            if deferred:
+                return deferred
+            decision = permissions.ALLOW
         if decision == permissions.CONFIRM:
             approval_args = copy.deepcopy(args)
             answer = self._ask_unattended(self._confirm, nome, approval_args)
@@ -2782,7 +2692,9 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
             self._verification = VerificationState(self._working_folder())
         from App.core_delivery import requested_outputs
         request = (self._task_state or {}).get('original_request', texto)
-        self._verification.required_outputs = requested_outputs(request, self._verification.root)
+        self._verification.required_outputs.update(requested_outputs(request, self._verification.root))
+        for path in self._verification.required_outputs:
+            self._verification.watch(path)
         texto_autonomo = PREFIXO_AUTONOMO + texto + hook_context
         if pesquisa_profunda:
             texto_autonomo += "\n\n" + DEEP_RESEARCH_NOTE
@@ -2908,7 +2820,10 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                     if status not in ('completed', 'incomplete'):
                         erro = 'Use status completed or incomplete.'
                     if valido and not erro and not outras and status == 'completed':
+                        self._stop_hook_ran = False
                         hook_reason = self._stop_hook_reason(resumo)
+                        if self._stop_hook_ran and not hook_reason:
+                            erro = self._completion_error(resumo)
                         if hook_reason:
                             erro = "Hiro's Stop hook did not accept this as finished: " + hook_reason
                     self._append_tool_result({
@@ -2923,7 +2838,8 @@ class VernaCore(ContextBudgetMixin, DeliveryChecksMixin, TaskStateMixin, Respons
                         resumo_final = (("Task incomplete: " if status == 'incomplete' else '')
                                         + self._completion_answer(resumo.strip(), self._visible_content(mensagem)))
                 if resumo_final:
-                    return self._finalizar(resumo_final)
+                    return self._finalizar(resumo_final, assessment=(
+                        self._completion_assessment if status == 'completed' else None))
                 self._keep_shown_text()  # Completion refused: what was shown stays.
                 continue
 

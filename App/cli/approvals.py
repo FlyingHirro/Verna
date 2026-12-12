@@ -18,6 +18,9 @@ def _preview(name, args):
     args = args or {}
     out = []
     edits = args.get('edits')
+    if name == 'approve_actions':
+        import json
+        return [('', line) for line in json.dumps(args, indent=2, ensure_ascii=False).splitlines()]
     if name == 'request_access':
         out.extend(('', 'run: ' + str(item)) for item in args.get('commands') or [])
         out.extend(('', 'write in: ' + str(item)) for item in args.get('write_folders') or [])
@@ -57,6 +60,8 @@ def confirm_header(event):
     """'Verna wants to run: <tool> (<action>) -> <target>' for a confirm event's data."""
     name = event.get('nome') or event.get('name') or 'tool'
     args = event.get('args') if isinstance(event.get('args'), dict) else {}
+    if name == 'approve_actions':
+        return 'Approve only the listed actions, once each?'
     if name == 'request_access':
         return 'Verna asks once for access for this task (calls inside it will not ask again):'
     action = args.get('action') or args.get('operation') or ''

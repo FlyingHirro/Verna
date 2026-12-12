@@ -761,7 +761,8 @@ const confirmConversation = document.getElementById("confirmConversation");
 function showConfirm(id, nome, args, context = "") {
   confirmRequestId = id;
   confirmSending = false;
-  confirmTool.textContent = nome;
+  confirmTool.textContent = nome === 'approve_actions' ? 'Aprovar estas ações uma vez' : nome;
+  confirmConversation.hidden = nome === 'approve_actions';
   confirmContext.textContent = context;
   confirmContext.hidden = !context;
   confirmArgs.textContent = formatConfirmArgs(args);
@@ -1227,16 +1228,28 @@ async function selecionarConversa(id) {
   window.vernaDiagnostics?.end(diagnostic);
 }
 
+let deletingChat = false;
 async function excluirConversa(id) {
   if (document.body.classList.contains('busy')) return;
   if (window.vernaWorkspace?.recording) { window.vernaWorkspace.toast('Pare a gravação antes de excluir uma conversa.'); return; }
   const dialog = document.getElementById('deleteChatDialog');
-  if (dialog.open) return;
-  dialog.returnValue = 'cancel';
-  const closed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
-  dialog.showModal();
-  await closed;
-  if (dialog.returnValue !== 'delete' || document.body.classList.contains('busy')) return;
+  // close() clears .open before dispatching 'close'. Keep the request owner
+  // until the decision has been consumed and the bridge has returned.
+  if (dialog.open || deletingChat) return;
+  deletingChat = true;
+  try {
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    const decision = await new Promise(resolve =>
+      dialog.addEventListener('close', () => resolve(dialog.returnValue), {once: true}));
+    if (decision !== 'delete' || document.body.classList.contains('busy')) return;
+    await deleteConfirmedChat(id);
+  } finally {
+    deletingChat = false;
+  }
+}
+
+async function deleteConfirmedChat(id) {
   const eraAtiva = id === conversaAtivaId;
 
   const resultado = await window.pywebview.api.excluir_conversa(id);
@@ -1420,7 +1433,8 @@ composer.addEventListener("submit", async (event) => {
           textoParaEnviar,
           anexosDaMensagem.map((a) => a.path),
           pesquisaProfundaAtiva,
-          activeTextGeneration
+          activeTextGeneration,
+          window.takeAutoPermission?.()
         )
       : await window.pywebview.api.enviar_mensagem(
           textoParaEnviar,

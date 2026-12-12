@@ -44,6 +44,20 @@ class SandboxCase(unittest.TestCase):
 
 
 class WrapTests(SandboxCase):
+    def test_replay_proves_write_restrictions_and_ignores_extra_roots(self):
+        self.on_windows()
+        self.saved['extra'] = [str(self.root / 'unrelated')]
+        roots = [str(self.project), str(self.root / 'temp')]
+        argv = write_sandbox.replay_command(['python', '-V'], *roots)
+        self.assertEqual([p for p, _ in self.granted], roots)
+        self.assertEqual(argv[-2:], ['python', '-V'])
+
+    def test_replay_has_no_unrestricted_fallback(self):
+        self.on_windows(passed=False)
+        with self.assertRaises(write_sandbox.SandboxError):
+            write_sandbox.replay_command(['python', '-V'], str(self.project), str(self.root / 'temp'))
+        self.assertFalse(self.granted)
+
     def test_off_by_default_commands_are_untouched(self):
         argv, env, note = write_sandbox.wrap(['git', 'status'], str(self.project), {'A': '1'})
         self.assertEqual((argv, env, note), (['git', 'status'], {'A': '1'}, None))

@@ -26,6 +26,12 @@ def snapshot(conversation_id, before=None, task_id=None):
                 and (not latest.get('finished') or row['started'] <= latest['finished'])]
     task = {k: latest.get(k) for k in ('id', 'objective', 'status', 'step', 'pending', 'started',
             'response_delivered', 'verification', 'verification_detail')} if latest else None
+    if task and latest.get('ledger'):
+        ledger = latest['ledger']
+        task['suite_passed'] = any(c.get('scope') == 'suite' and c.get('current') and c.get('passed')
+                                   for c in ledger.get('checks', ()))
+        task['expected_outputs'] = ledger.get('expected_outputs', [])
+        task['verified_count'] = len(ledger.get('verified_outputs', []))
     undo_tasks, undo_actions = file_undo.listing(conversation_id, tasks) if not task_id else ([], {})
     changes, browsers, plan = [], [], None
     for row in rows:
@@ -35,6 +41,8 @@ def snapshot(conversation_id, before=None, task_id=None):
         if row['tool'] == 'update_plan' and plan is None and row['status'] == 'returned':
             if result.get('recorded') and isinstance(result.get('plan'), list) and (not task or row['started'] >= (task['started'] or 0)):
                 plan = {**common, 'steps': result['plan'], 'explanation': result.get('explanation', '')}
+                if result.get('outputs'):
+                    plan['outputs'] = result['outputs']
         if row['tool'] == 'write_file' or (row['tool'] == 'file_ops' and args.get('action') in {'write', 'append', 'edit', 'move', 'rename', 'delete', 'mkdir'}):
             undo = undo_actions.get(row['id'])
             changes.append({**common, 'action': args.get('action', 'write'),

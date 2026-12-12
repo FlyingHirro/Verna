@@ -334,8 +334,7 @@ class CliClientTests(unittest.TestCase):
         self.assertEqual(client.conversation_id, finished['conversation_id'])
         call = engine._run_desktop_task.call_args
         self.assertEqual((call.args[3], call.args[4]), (True, True))
-        # An autonomous turn the user starts runs at yolo (permissions.autonomous_level).
-        self.assertEqual((call.kwargs['thinking'], call.kwargs['permission_level']), ('high', 'yolo'))
+        self.assertEqual((call.kwargs['thinking'], call.kwargs['permission_level']), ('high', 'trusted_project'))
 
     def test_http_error_surfaces_message(self):
         release = threading.Event()

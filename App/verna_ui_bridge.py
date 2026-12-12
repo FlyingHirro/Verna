@@ -579,7 +579,7 @@ class Api(VernaEngine):
 
     # --- called from JS: modo autônomo ---------------------------------------
 
-    def enviar_mensagem_autonoma(self, texto, anexos=None, pesquisa_profunda=False, request_id=None):
+    def enviar_mensagem_autonoma(self, texto, anexos=None, pesquisa_profunda=False, request_id=None, permission=None):
         """Mesma ideia de enviar_mensagem, mas delega pro loop autônomo de
         VernaCore — bloqueia a worker thread do pywebview até a tarefa
         terminar, ser cancelada, ou travar/estourar o teto de ciclos."""
@@ -591,7 +591,7 @@ class Api(VernaEngine):
 
         from tools import permissions
         return self._run_desktop_task(conversation_id, texto, anexos, pesquisa_profunda, True, ui_request_id=request_id,
-                                      permission_level=permissions.autonomous_level(None))
+                                      permission_level=permissions.autonomous_level(permission))
 
     def _stream_pump(self):
         pump = self.__dict__.get('_ui_pump')

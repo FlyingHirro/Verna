@@ -82,7 +82,8 @@ def validate_state(state):
         raise CheckpointError('Checkpoint must be an object.')
     allowed = {'version', 'task_id', 'original_request', 'status', 'plan', 'constraints',
                'decisions', 'pending', 'artifacts', 'actions', 'summary', 'user_updates',
-               'failed_mutations', 'failed_attempts', 'loaded_tools', 'verification', 'revision', 'updated_at'}
+               'failed_mutations', 'failed_attempts', 'loaded_tools', 'verification', 'revision', 'updated_at',
+               'permission_ceiling', 'approval_history', 'origin'}
     if not all(isinstance(key, str) for key in state):
         raise CheckpointError('Checkpoint fields must have text names.')
     if set(state) - allowed:
@@ -125,18 +126,44 @@ def validate_state(state):
             _text(key, name + ' key', 1500, empty=False)
             if not isinstance(entry, dict):
                 raise CheckpointError('Invalid checkpoint failure entry.')
+    if 'origin' in state:
+        _text(state['origin'], 'origin', 100, empty=False)
+    if 'permission_ceiling' in state:
+        from tools.permissions import LEVELS
+        if state['permission_ceiling'] not in LEVELS:
+            raise CheckpointError('Invalid permission ceiling.')
+    history = state.get('approval_history', [])
+    if not isinstance(history, list) or len(history) > 40 or any(not isinstance(row, dict) for row in history):
+        raise CheckpointError('Invalid approval history.')
+    for item in history:
+        if (set(item) != {'id', 'tool', 'status'} or not isinstance(item['id'], str)
+                or not re.fullmatch(r'a[0-9]{1,12}', item['id'])
+                or item['status'] not in ('pending', 'unneeded', 'approved', 'used', 'timeout', 'declined', 'expired')):
+            raise CheckpointError('Invalid approval entry.')
+        _text(item['tool'], 'approval tool', 100, empty=False)
     verification = state.get('verification')
     if verification is not None:
-        if (not isinstance(verification, dict) or set(verification) - {'root', 'changes', 'artifacts', 'overflow'}
+        if (not isinstance(verification, dict) or set(verification) - {'root', 'changes', 'artifacts', 'overflow', 'failed_assertions', 'outputs'}
                 or not isinstance(verification.get('changes'), dict)
-                or len(verification['changes']) > 120
+                or len(verification['changes']) > 100_000
                 or not isinstance(verification.get('artifacts', {}), dict)
-                or len(verification.get('artifacts', {})) > 120
+                or len(verification.get('artifacts', {})) > 100_000
                 or type(verification.get('overflow', False)) is not bool):
             raise CheckpointError('Invalid checkpoint verification obligations.')
         _text(verification.get('root'), 'verification root', 1000, empty=False)
         if not Path(verification['root']).is_absolute():
             raise CheckpointError('Verification root must be an absolute path.')
+        failures = verification.get('failed_assertions', {})
+        if not isinstance(failures, dict) or any(
+                not isinstance(entry, dict) or set(entry) != {'path', 'assertion', 'sha256'}
+                or not isinstance(entry['path'], str) or not Path(entry['path']).is_absolute()
+                or not isinstance(entry['assertion'], str)
+                or (entry['sha256'] is not None and (not isinstance(entry['sha256'], str)
+                    or not re.fullmatch(r'[0-9a-f]{64}', entry['sha256']))) for entry in failures.values()):
+            raise CheckpointError('Invalid artifact assertions.')
+        _strings(verification.get('outputs', []), 'verification outputs', 256, 1000)
+        if any(not Path(path).is_absolute() for path in verification.get('outputs', [])):
+            raise CheckpointError('Invalid output path.')
         for collection in ('changes', 'artifacts'):
             for path, digest in verification.get(collection, {}).items():
                 _text(path, 'verification path', 1000, empty=False)
@@ -150,7 +177,10 @@ def validate_state(state):
     if type(state.get('updated_at', 0)) not in (int, float):
         raise CheckpointError('Invalid checkpoint timestamp.')
     try:
-        encoded = json.dumps(state, ensure_ascii=False, allow_nan=False)
+        # Evidence lives in its own row under the same transaction and foreign key.
+        encoded = json.dumps({**state, 'verification': None}, ensure_ascii=False, allow_nan=False)
+        if len(json.dumps(verification, ensure_ascii=False, allow_nan=False)) > 32_000_000:
+            raise CheckpointError('Verification evidence exceeds storage limit.')
     except (TypeError, ValueError) as exc:
         raise CheckpointError('Checkpoint must contain finite JSON values.') from exc
     if len(encoded) > MAX_STATE_CHARS:
@@ -204,6 +234,13 @@ class TaskCheckpoint:
             PRIMARY KEY(conversation_id,agent,project,task_id),
             FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE)''')
 
+        connection.execute('''CREATE TABLE IF NOT EXISTS task_verification (
+            conversation_id INTEGER NOT NULL, agent TEXT NOT NULL, project TEXT NOT NULL,
+            task_id TEXT NOT NULL, evidence TEXT NOT NULL,
+            PRIMARY KEY(conversation_id, agent, project, task_id),
+            FOREIGN KEY(conversation_id, agent, project, task_id)
+            REFERENCES task_checkpoints(conversation_id, agent, project, task_id) ON DELETE CASCADE)''')
+
     def _exists(self, connection):
         return connection.execute('SELECT 1 FROM conversations WHERE id=?',
                                   (self.conversation_id,)).fetchone() is not None
@@ -221,7 +258,9 @@ class TaskCheckpoint:
                 return None
             self._table(connection)
             parameters = (self.conversation_id, self.agent, self.project)
-            query = 'SELECT task_id,payload FROM task_checkpoints WHERE conversation_id=? AND agent=? AND project=?'
+            query = '''SELECT task_id,payload,evidence FROM task_checkpoints
+                       LEFT JOIN task_verification USING(conversation_id,agent,project,task_id)
+                       WHERE conversation_id=? AND agent=? AND project=?'''
             if task_id is not None:
                 query += ' AND task_id=?'
                 parameters += (task_id,)
@@ -236,6 +275,10 @@ class TaskCheckpoint:
             raise CheckpointError('Stored checkpoint exceeds size limit.')
         try:
             state = json.loads(row[1])
+            if isinstance(state, dict) and state.get('verification') == 'external':
+                if not row[2]:
+                    raise CheckpointError('Missing checkpoint verification data.')
+                state['verification'] = json.loads(row[2])
         except (TypeError, ValueError) as exc:
             raise CheckpointError('Stored checkpoint contains invalid JSON.') from exc
         state = validate_state(state)
@@ -285,7 +328,8 @@ class TaskCheckpoint:
                     (*scope[:3], source_id)).fetchone()
                 if not source or source[1] != source_revision:
                     raise CheckpointConflict('The checkpoint changed before it could be resumed.')
-                original = validate_state(json.loads(source[0]))
+                original = json.loads(source[0])
+                validate_state({**original, 'verification': None} if original.get('verification') == 'external' else original)
                 if original['status'] not in {'active', 'paused'}:
                     raise CheckpointConflict('The checkpoint is no longer resumable.')
                 original.update(status='superseded', revision=source_revision + 1)
@@ -294,12 +338,21 @@ class TaskCheckpoint:
                     (json.dumps(original, ensure_ascii=False), original['revision'], *scope[:3], source_id))
             state.update(revision=revision + 1, updated_at=time.time())
             state = validate_state(state)
-            payload = json.dumps(state, ensure_ascii=False, allow_nan=False)
+            state_row = state.copy()
+            if state.get('verification') is not None:
+                state_row['verification'] = 'external'
+            payload = json.dumps(state_row, ensure_ascii=False, allow_nan=False)
             connection.execute('''INSERT INTO task_checkpoints
                 (conversation_id,agent,project,task_id,payload,revision,updated_at) VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT(conversation_id,agent,project,task_id) DO UPDATE SET
                 payload=excluded.payload,revision=excluded.revision,updated_at=excluded.updated_at''',
                 (*scope, payload, state['revision'], state['updated_at']))
+            if state.get('verification') is not None:
+                connection.execute('''INSERT OR REPLACE INTO task_verification VALUES(?,?,?,?,?)''',
+                                   (*scope, json.dumps(state['verification'], ensure_ascii=False)))
+            else:
+                connection.execute('''DELETE FROM task_verification
+                    WHERE conversation_id=? AND agent=? AND project=? AND task_id=?''', scope)
         return copy.deepcopy(state)
 
     def clear(self, task_id=None):

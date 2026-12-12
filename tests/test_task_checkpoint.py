@@ -70,6 +70,16 @@ class TaskCheckpointTests(unittest.TestCase):
         self.store().clear()
         self.assertIsNone(self.store().load())
 
+    def test_bulk_evidence_round_trips_without_summary_truncation(self):
+        for count in (119, 120, 121, 1500):
+            with self.subTest(count=count):
+                state = self.state()
+                state['verification'] = {'root': str(self.root), 'overflow': False,
+                    'changes': {str(self.root / f'm{i}.py'): 'f' * 64 for i in range(count)}}
+                self.store().save(state)
+                restored = self.store().load(state['task_id'])
+                self.assertEqual(restored['verification'], state['verification'])
+
     def test_ephemeral_core_state_does_not_touch_conversation_database(self):
         memory = TaskCheckpoint(self.cid, self.root, persist=False)
         with patch.object(conversation_store, '_conectar', side_effect=AssertionError('Disk access')):
@@ -194,7 +204,7 @@ class TaskCheckpointTests(unittest.TestCase):
         self.assertEqual(self.store().load()['verification'], evidence)
         for invalid in ({'relative.txt': 'b'*64}, {str(self.root/'a.txt'): 'not-a-digest'},
                         {str(self.root/'a.txt'): {'passed': True}},
-                        {str(self.root/f'{index}.txt'): 'a'*64 for index in range(121)}):
+                        {str(self.root/'bad.txt'): 'b'*63}):
             with self.subTest(invalid_size=len(invalid)), self.assertRaises(CheckpointError):
                 self.store().save({**state, 'verification': {**evidence, 'artifacts': invalid}})
         with self.assertRaises(CheckpointError):

@@ -168,11 +168,22 @@
     const labels = {queued: 'Na fila', running: 'Executando', waiting: 'Aguardando confirmação', completed: 'Concluída', incomplete: 'Incompleta', interrupted: 'Interrompida', error: 'Erro', cancelled: 'Cancelada', resuming: 'Retomada solicitada', resumed: 'Retomada em outra execução'};
     for (const task of state?.tasks || []) {
       const details = node('details', null, 'workspace-card'); details.dataset.id = task.id;
+      const ledger = task.ledger || {};
+      const suite = ledger.checks?.some(c => c.scope === 'suite' && c.current && c.passed);
       const delivery = [task.response_delivered ? 'Resposta entregue' : '',
-        {verified:'Alterações verificadas', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
+        {verified:suite ? 'Testes da suíte passaram' : 'Alterações verificadas', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
       const status = task.status === 'completed' && delivery.length ? delivery.join(' · ') : (labels[task.status] || task.status);
       details.append(node('summary', `${status} · ${task.objective.slice(0, 120)}`));
       if (task.status !== 'completed' && delivery.length) details.append(node('p', delivery.join(' · '), 'workspace-hint'));
+      if (ledger.expected_outputs?.length) {
+        details.append(node('p', `${ledger.verified_outputs.length} de ${ledger.expected_outputs.length} saídas conferidas · ${ledger.expected_outputs.join(', ')}`));
+      } else if (ledger.files_changed?.length) {
+        details.append(node('p', `Arquivos alterados · ${ledger.files_changed.length}`));
+      }
+      if (ledger.checks?.some(c => c.scope === 'selected')) details.append(node('p', 'Execução de testes selecionados'));
+      for (const item of ledger.approvals || []) {
+        details.append(node('p', `Permissão · ${item.tool} · ${item.status}`));
+      }
       if (task.verification_detail) {
         details.append(node('p', task.verification_detail, 'workspace-hint'));
       }

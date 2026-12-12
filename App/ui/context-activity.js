@@ -55,10 +55,15 @@
       const card = node('article', null, 'inspector-objective');
       card.append(node('span', statuses[task.status] || task.status || 'Tarefa', 'inspector-kicker'), node('p', task.objective));
       const delivery = [task.response_delivered ? 'Resposta entregue' : '',
-        {verified:'Alterações verificadas', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
+        {verified:task.suite_passed ? 'Testes da suíte passaram' : 'Alterações verificadas', unverified:'Ação não verificada'}[task.verification]].filter(Boolean);
       if (delivery.length) card.append(node('small', delivery.join(' · ')));
       if (task.verification_detail) {
         card.append(node('p', task.verification_detail, 'inspector-hint'));
+      }
+      const expected = task.expected_outputs?.length ? task.expected_outputs : state.plan?.outputs;
+      if (expected?.length) {
+        const label = task.expected_outputs?.length ? (task.verified_count + ' de ' + expected.length + ' saídas conferidas') : 'Saídas previstas';
+        card.append(node('p', label + ' · ' + expected.join(', '), 'inspector-hint'));
       }
       if (task.step) card.append(node('small', task.step));
       pane.append(card);

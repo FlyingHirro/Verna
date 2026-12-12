@@ -136,12 +136,25 @@ class RuntimeHarness:
             raise RuntimeError('This conversation already has an active request.')
         control = None
         turn_returned = False
+        previous_level = getattr(owner, '_permission_level', None)
+        previous_grants = getattr(owner, '_permission_grants', None)
+        previous_envelope = getattr(owner, '_envelope', None)
+        previous_origin = getattr(owner, '_task_origin', None)
         try:
             owner._plan = None
             owner._failed_tool_batches = 0
             owner._checkpoint_dirty = False
             owner._turn_outcome = {}
             owner._completion_evidence = {}
+            owner._completion_assessment = None
+            owner._auto_approvals = None
+            if method.__name__ in AUTONOMOUS_TURNS:
+                from tools import permissions
+                owner._permission_grants = set()
+                owner._envelope = permissions.new_envelope()
+                if getattr(owner, '_defer_approvals', False):
+                    from App.auto_approvals import ApprovalBatch
+                    owner._auto_approvals = ApprovalBatch()
             owner._turn_actions = []
             owner._pending_checks = {}
             owner.historico[:] = [m for m in owner.historico if not m.get('_plan_context')]
@@ -184,6 +197,11 @@ class RuntimeHarness:
                     if not turn_returned and not owner._turn_outcome:
                         owner._save_task_checkpoint('paused', snapshot=True)
             finally:
+                owner._permission_level = previous_level
+                owner._permission_grants = previous_grants
+                owner._envelope = previous_envelope
+                owner._task_origin = previous_origin
+                owner._auto_approvals = None
                 owner._turn_lock.release()
 
 

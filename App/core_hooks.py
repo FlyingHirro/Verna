@@ -48,6 +48,7 @@ class HooksMixin:
         """Why a Stop hook sends the model back to work, or None to let the turn finish."""
         if self._agent_id != 'parent' or not hooks.configured('Stop'):
             return None
+        self._stop_hook_ran = True
         used = getattr(self, '_stop_hook_continuations', 0)
         from App.evidence import facts
         try:

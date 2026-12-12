@@ -1,68 +1,95 @@
 name: Android APK
 
 on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'android/**'
-      - 'App/ui/vendor/**'
-      - 'App/ui/math.js'
-      - '.github/workflows/android-apk.yml'
+  workflow_call:
 
 permissions:
   contents: write
 
 concurrency:
-  group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
+  group: verna-android-release
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment: android-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare preinstalled Android SDK
+      - name: Prepare Android SDK
         run: |
           sdkm=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           yes | "$sdkm" --licenses > /dev/null || true
           "$sdkm" --install "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
 
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Build debug APK
-        working-directory: android
-        run: bash ./gradlew --no-daemon assembleDebug
-
-      - name: Name the APK
-        id: apk
-        run: |
-          version=$(grep -oP "versionName '\K[^']+" android/app/build.gradle)
-          short=$(git rev-parse --short HEAD)
-          name="verna-remote-${version}-${short}.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "$name"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "tag=apk-${version}-${short}" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.apk.outputs.name }}
-          path: ${{ steps.apk.outputs.name }}
-
-      - name: Publish GitHub Release
-        if: github.ref == 'refs/heads/main'
+      - name: Check continuity with the previous release
         env:
           GH_TOKEN: ${{ github.token }}
+          PIN: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
-          gh release create "${{ steps.apk.outputs.tag }}" "${{ steps.apk.outputs.name }}" \
-            --target "${{ github.sha }}" \
-            --title "Verna Remote ${{ steps.apk.outputs.version }} (${{ github.ref_name }} @ $(git rev-parse --short HEAD))" \
-            --notes "Debug-signed APK built from ${{ github.ref_name }} at ${{ github.sha }}. Open this page on your phone and tap the .apk to install." \
-            --latest
+          set -euo pipefail
+          [[ "$PIN" =~ ^[a-f0-9]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/previous"
+          gh release download --pattern 'verna-remote-*.apk' --dir "$RUNNER_TEMP/previous"
+          previous=("$RUNNER_TEMP"/previous/*.apk)
+          [[ ${#previous[@]} == 1 ]]
+          apksigner verify --print-certs "$previous" > "$RUNNER_TEMP/previous-cert"
+          cert=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' "$RUNNER_TEMP/previous-cert")
+          # The one allowed migration is from the known 9a35e34 debug build.
+          [[ "$cert" == "$PIN" || "$cert" == adace2199f81dea644b11699d973cadf97b4ddef76990d81c6b93743bcb649d9 ]]
+          code=$(aapt dump badging "$previous" | sed -n "s/^package: name='com.verna.remote' versionCode='\([0-9]*\)'.*/\1/p")
+          [[ "$code" =~ ^[0-9]+$ && "$code" -lt 2100000000 ]]
+          echo "VERNA_VERSION_CODE=$((code + 1))" >> "$GITHUB_ENV"
+
+      - name: Build unsigned release
+        working-directory: android
+        run: bash ./gradlew --no-daemon assembleRelease
+
+      - name: Sign and verify release
+        id: apk
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PIN: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$key"
+          version=$(grep -oP "versionName '\K[^']+" android/app/build.gradle)
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+          tag="apk-$version-$VERNA_VERSION_CODE-$(git rev-parse --short HEAD)"
+          apk="verna-remote-${tag#apk-}.apk"
+          apksigner sign --ks "$key" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD --out "$apk" android/app/build/outputs/apk/release/app-release-unsigned.apk
+          apksigner verify --print-certs "$apk" > "$RUNNER_TEMP/new-cert"
+          [[ $(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' "$RUNNER_TEMP/new-cert") == "$PIN" ]]
+          aapt dump badging "$apk" > "$RUNNER_TEMP/metadata"
+          grep -F "package: name='com.verna.remote' versionCode='$VERNA_VERSION_CODE'" "$RUNNER_TEMP/metadata"
+          echo "name=$apk" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.apk.outputs.tag }}
+          APK: ${{ steps.apk.outputs.name }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --latest \
+            --title "Verna Remote · build $VERNA_VERSION_CODE" \
+            --notes "Release-signed build. For the first upgrade from a debug build, preserve local settings and pairing details before reinstalling. See README."

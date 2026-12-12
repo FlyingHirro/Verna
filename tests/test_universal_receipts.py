@@ -173,14 +173,14 @@ class InTheLoop(unittest.TestCase):
         self.assertFalse(unmet['ok'])
         self.assertIn('bye', unmet['error']['message'])
 
-    def test_a_passing_universal_receipt_satisfies_the_autonomous_gate_for_any_file_type(self):
+    def test_python_suite_does_not_cover_css(self):
         (self.project / 'style.css').write_text('a{}', encoding='utf-8')
         command = self.unittest_cmd()
         self.core._runtime_harness.run_turn(self.core, lambda core: core._executar_chamadas([
             ('file_ops', {'action': 'edit', 'path': 'calc.py', 'find': 'a - b', 'replacement': 'a + b'}),
             ('file_ops', {'action': 'edit', 'path': 'style.css', 'find': 'a{}', 'replacement': 'a{color:red}'}),
             ('run_command', command)]))
-        self.assertIsNone(self.core._verification.completion_error())
+        self.assertIn('style.css', self.core._verification.completion_error())
 
     def test_a_summary_beyond_max_output_chars_is_still_counted(self):
         # `node --test` and `cargo test` print their totals last; a small max_output_chars cut
@@ -204,11 +204,11 @@ class InTheLoop(unittest.TestCase):
         from tools.test_receipts import receipt
         from tools.verification import VerificationState, project_snapshot
         state = VerificationState(self.project)
-        (self.project / 'calc.py').write_text('def add(a, b):\n    return a + b\n', encoding='utf-8')
+        (self.project / 'calc.js').write_text('def add(a, b):\n    return a + b\n', encoding='utf-8')
         snapshot = project_snapshot(self.project)
         state.receipt = receipt('node --test', str(self.project.resolve()),
                                 {'stdout': 'ok 1 - two nodes loaded', 'stderr': '', 'exit_code': 0},
-                                snapshot, snapshot)
+                                snapshot, snapshot, scope="suite")
         self.assertEqual((state.receipt['passed'], state.receipt['tests_run']), (True, None))
         self.assertIsNone(state.completion_error())
 

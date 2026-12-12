@@ -24,14 +24,20 @@ _CREATE = re.compile(
 def requested_outputs(request, root):
     """Bind only literal file paths inside this workspace. Never open a path from prose."""
     match = _CREATE.match(request)
-    if not match:
-        return set()
-    name = match['quoted'] or match['bare'].rstrip('.')
-    path = Path(name)
-    if not path.suffix or '..' in path.parts or any(c in name for c in '*?\x00'):
-        return set()
-    target = Path(os.path.abspath(root / path))
-    return {str(target)} if target.is_relative_to(root) else set()
+    outputs = set()
+    while match and len(outputs) < 256:
+        name = match['quoted'] or match['bare'].rstrip('.')
+        path = Path(name)
+        if not path.suffix or '..' in path.parts or any(c in name for c in '*?\x00'):
+            break
+        target = Path(os.path.abspath(root / path))
+        if not target.is_relative_to(root):
+            break
+        outputs.add(str(target))
+        tail = match.string[match.end():]
+        separator = re.match(r'\s*(?:,\s*(?:(?:and|e)\s+)?|(?:and|e)\s+)', tail, re.I)
+        match = _CREATE.match('create ' + tail[separator.end():]) if separator else None
+    return outputs
 
 
 class DeliveryChecksMixin:
@@ -56,12 +62,17 @@ class DeliveryChecksMixin:
         if pending:
             errors.append('Command exit results not yet inspected: ' + ', '.join(pending)
                           + '. Use process_session(action="poll") to inspect the actual exit result.')
+        if getattr(self, '_auto_approvals', None):
+            blocker = self._auto_approvals.blocker()
+            if blocker:
+                errors.append(blocker)
         if self._failed_mutations:
             errors.append(self._failed_mutations_report())
         assessment = self._verification.assess() if self._verification is not None else None
         if assessment and assessment['error']:
             errors.append(assessment['error'])
         from App.evidence import facts
+        self._completion_assessment = assessment
         self._completion_evidence = facts(self, assessment)
         return '\n'.join(errors) or None
 
@@ -79,5 +90,5 @@ class DeliveryChecksMixin:
             when = f" at {entry['at']}" if entry.get('at') else ''
             lines.append(f"- {entry.get('tool', tool)} {entry.get('target') or target}{when} ({detail})")
         return ('Unresolved failed calls (each could have changed something):\n' + '\n'.join(lines)
-                + '\nTo clear one: run that call again successfully. A passing run_tests on the current code also '
-                'clears failed commands (timeouts included) and the files it tested; verify_artifact clears a file.')
+                + '\nTo clear one: run that call again successfully. Only retry when safe. A passing run_tests '
+                'can resolve measured files, never unrelated commands. Use verify_artifact for a file.')

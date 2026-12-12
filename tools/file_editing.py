@@ -215,7 +215,7 @@ def _replace_staged(temporary, path, original):
             execution_control.wait(waiting, SHARING_RETRY_DELAYS[attempt])
 
 
-def _commit(path, updated, original, *, create=False):
+def _commit(path, updated, original, *, create=False, create_mode=None):
     """Stage beside the target; cancellation/failure cannot leave partial content.
 
     The final digest check catches intervening edits during preparation. Like
@@ -223,7 +223,7 @@ def _commit(path, updated, original, *, create=False):
     """
     path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = stat.S_IMODE(path.stat().st_mode) if original is not None else None
+    mode = stat.S_IMODE(path.stat().st_mode) if original is not None else create_mode
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(prefix='.' + path.name + '.verna-', suffix='.tmp',
@@ -254,10 +254,20 @@ def _commit(path, updated, original, *, create=False):
             temporary = None
     finally:
         if temporary is not None:
-            # A staged copy of a read-only Windows file may itself be read-only.
-            if temporary.exists():
+            # A successful exclusive create links these two paths to the same
+            # inode. Changing the staging mode would also change the result.
+            try:
+                temporary.unlink(missing_ok=True)
+            except PermissionError:
+                if os.name != 'nt':
+                    raise
+                linked = path.exists() and temporary.samefile(path)
                 os.chmod(temporary, stat.S_IWRITE | stat.S_IREAD)
-            temporary.unlink(missing_ok=True)
+                try:
+                    temporary.unlink(missing_ok=True)
+                finally:
+                    if linked and mode is not None:
+                        os.chmod(path, mode)
 
 
 def _diff(before, after, path):

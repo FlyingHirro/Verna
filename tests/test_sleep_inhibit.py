@@ -76,7 +76,8 @@ class Lifecycle(unittest.TestCase):
 
 class Start(unittest.TestCase):
     def test_asks_logind_for_a_strong_sleep_block(self):
-        with patch.object(sleep_inhibit.shutil, 'which', return_value='/usr/bin/systemd-inhibit'), \
+        with patch.object(sleep_inhibit.os, 'name', 'posix'), \
+                patch.object(sleep_inhibit.shutil, 'which', return_value='/usr/bin/systemd-inhibit'), \
                 patch.object(sleep_inhibit.os.path, 'isdir', return_value=True), \
                 patch.object(sleep_inhibit.subprocess, 'Popen') as popen:
             with sleep_inhibit.keep_awake():
@@ -94,7 +95,8 @@ class Start(unittest.TestCase):
         popen.assert_not_called()
 
     def test_a_failed_start_never_breaks_the_turn(self):
-        with patch.object(sleep_inhibit.shutil, 'which', return_value='/usr/bin/systemd-inhibit'), \
+        with patch.object(sleep_inhibit.os, 'name', 'posix'), \
+                patch.object(sleep_inhibit.shutil, 'which', return_value='/usr/bin/systemd-inhibit'), \
                 patch.object(sleep_inhibit.os.path, 'isdir', return_value=True), \
                 patch.object(sleep_inhibit.subprocess, 'Popen', side_effect=RuntimeError('no')):
             with sleep_inhibit.keep_awake():
@@ -124,6 +126,10 @@ class Logind(unittest.TestCase):
         return False
 
     def test_logind_holds_the_lock_only_during_the_turn(self):
+        probe = subprocess.run(['systemd-inhibit', '--what=sleep', '--mode=block', 'true'],
+                               capture_output=True, timeout=10)
+        if probe.returncode:
+            self.skipTest('logind does not grant a strong sleep lock to this session')
         with sleep_inhibit.keep_awake():
             self.assertTrue(self.wait_for(True), 'logind lists no Verna sleep block')
         self.assertTrue(self.wait_for(False), 'the Verna sleep block outlived the turn')

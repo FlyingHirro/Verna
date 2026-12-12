@@ -371,13 +371,16 @@ def effective(level):
 
 
 def autonomous_level(level):
-    """The level for an autonomous run Hiro starts himself: yolo, so nothing waits on an approval.
+    """Autonomy controls iteration, never authority. Explicit read-only wins."""
+    if get_level() == READ_ONLY:
+        return READ_ONLY
+    return effective(level)
 
-    Read-only is an explicit choice and stays. Only Hiro's own entry points (CLI/TUI, desktop,
-    phone) use this; routines, event triggers, Discord and the night shift keep their caps,
-    because text from other people can steer them.
-    """
-    return READ_ONLY if effective(level) == READ_ONLY else YOLO
+
+def capped(level, ceiling):
+    """Apply a trusted task ceiling. Legacy tasks lack provenance and start at Ask or lower."""
+    ceiling = normalize(ceiling)
+    return min(effective(level), ceiling if ceiling in LEVELS else ASK, key=LEVELS.index)
 
 
 def denial_message(name):

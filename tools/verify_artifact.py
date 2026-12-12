@@ -37,6 +37,18 @@ def _line_ending(path, size):
     ) if tail.endswith(suffix)), 'none')
 
 
+class AssertionFailure(ValueError):
+    assertion_failed = True
+
+    def __init__(self, path, message):
+        super().__init__(message)
+        self.path = str(path)
+        try:
+            self.digest = _sha256(path) if path.is_file() else None
+        except OSError:
+            self.digest = None
+
+
 def run(args):
     path=Path(args['path']).resolve()
     expected=args.get('exists', True)
@@ -55,50 +67,69 @@ def run(args):
         if not expected:
             raise ValueError('text_equals requires exists=true; a deletion cannot match text bytes')
         exact = literal.encode('utf-8')
-    if path.exists()!=expected:raise ValueError('File existence does not match expectation')
+    try:
+        return _measure(path, args, expected, exact, newline)
+    except AssertionFailure:
+        raise
+    except (OSError, UnicodeError) as exc:
+        raise AssertionFailure(path, f'Cannot inspect the requested bytes: {exc}') from exc
+
+
+def _measure(path, args, expected, exact, newline):
+    if path.exists()!=expected:raise AssertionFailure(path, 'File existence does not match expectation')
     checks=[];digest=None
     observation = {}
     if expected:
-        if not path.is_file():raise ValueError('Expected a regular file')
+        if not path.is_file():raise AssertionFailure(path, 'Expected a regular file')
         size = path.stat().st_size
         if size < args.get('min_bytes', 0 if exact == b'' or newline is not None else 1):
-            raise ValueError('Output is too small')
+            raise AssertionFailure(path, 'Output is too small')
         if exact is not None or 'contains' in args or newline is not None:
             ending = _line_ending(path, size)
             observation = {'terminal_line_ending': ending,
                            'has_trailing_newline': ending in {'LF', 'CRLF', 'CR'}}
             if newline is not None:
                 if observation['has_trailing_newline'] != newline:
-                    raise ValueError(f'Terminal newline mismatch: expected trailing_newline={str(newline).lower()}; observed {ending}')
+                    raise AssertionFailure(path, f'Terminal newline mismatch: expected trailing_newline={str(newline).lower()}; observed {ending}')
                 checks.append('trailing_newline')
         if exact is not None:
             mismatch = (f'Exact UTF-8 text mismatch: observed ending: {ending}. Inspect the file. '
                         'For LF-terminated text, supply lf_lines with one item per line in file_ops and verify_artifact.')
             if size != len(exact):
-                raise ValueError(mismatch)
+                raise AssertionFailure(path, mismatch)
         digest=_sha256(path)
         if exact is not None:
             if digest != hashlib.sha256(exact).hexdigest() or path.read_bytes() != exact:
-                raise ValueError(mismatch)
+                raise AssertionFailure(path, mismatch)
             checks.append('text_equals')
         if args.get('sha256'):
-            if digest!=args['sha256'].lower():raise ValueError('SHA256 mismatch')
+            if digest!=args['sha256'].lower():raise AssertionFailure(path, 'SHA256 mismatch')
             checks.append('sha256')
         if args.get('contains'):
-            if path.stat().st_size>10_000_000:raise ValueError('Text check limited to 10 MB')
-            if args['contains'] not in path.read_text(encoding='utf-8-sig'):raise ValueError('Expected text not found')
+            if path.stat().st_size>10_000_000:raise AssertionFailure(path, 'Text check limited to 10 MB')
+            if args['contains'] not in path.read_text(encoding='utf-8-sig'):raise AssertionFailure(path, 'Expected text not found')
             checks.append('contains')
         if path.suffix.lower() in {'.png','.jpg','.jpeg','.webp'}:
             from PIL import Image
-            with Image.open(path) as image:image.verify()
-            with Image.open(path) as image:image.load()
+            try:
+                with Image.open(path) as image:
+                    image.verify()
+                with Image.open(path) as image:
+                    image.load()
+            except Exception as exc:
+                raise AssertionFailure(path, 'Image decoding failed') from exc
             checks.append('decoded image')
         elif path.suffix.lower()=='.pdf':
             from pypdf import PdfReader
-            if not PdfReader(path).pages:raise ValueError('PDF contains no pages')
+            try:
+                pages = len(PdfReader(path).pages)
+            except Exception as exc:
+                raise AssertionFailure(path, 'PDF decoding failed') from exc
+            if not pages:
+                raise AssertionFailure(path, 'PDF contains no pages')
             checks.append('readable PDF')
         if not checks:raise ValueError('Supply an expected sha256, contains, text_equals or trailing_newline assertion for this file format')
-        if _sha256(path)!=digest:raise ValueError('File changed during verification')
+        if _sha256(path)!=digest:raise AssertionFailure(path, 'File changed during verification')
     else:checks.append('deleted')
     key=uuid.uuid4().hex
     with _lock:

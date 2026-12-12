@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -204,7 +205,8 @@ class LinuxLlamaCppUpdateTests(unittest.TestCase):
         server = folder / 'llama-b13068' / 'llama-server'
         self.assertEqual(Path(result['executable']), server)
         self.assertEqual(Path(result['backend']), folder / 'llama-b13068' / 'libggml-hip.so')
-        self.assertTrue(server.stat().st_mode & 0o100)
+        if os.name != 'nt':
+            self.assertTrue(server.stat().st_mode & 0o100)
         save.assert_called_once_with({'executable': str(server), 'backend': result['backend'], 'load': False})
         self.assertEqual([build['build'] for build in updates.llamacpp_builds(self.root)], [13068])
         self.assertEqual(updates.runtime_root({'executable': str(server)}), self.root)

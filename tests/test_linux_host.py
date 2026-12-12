@@ -276,7 +276,7 @@ class PosixTerminalAppTests(unittest.TestCase):
     def test_output_paths_reported_in_text_are_found(self):
         import re
 
-        from App.verna_core import OUTPUT_PATH_IN_TEXT
+        from App.core_outcomes import OUTPUT_PATH_IN_TEXT
         self.assertEqual(re.findall(OUTPUT_PATH_IN_TEXT, 'Chart saved at /tmp/out/chart one.png\nDone'),
                          ['/tmp/out/chart one.png'])
         self.assertEqual(re.findall(OUTPUT_PATH_IN_TEXT, 'from https://example.com/a and ./rel/b'), [])

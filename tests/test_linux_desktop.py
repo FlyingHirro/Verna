@@ -330,6 +330,7 @@ class SystemToolTests(unittest.TestCase):
 
 
 class DesktopEntryTests(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'POSIX path quoting')
     def test_entry_is_written_once_and_a_foreign_one_is_kept(self):
         from App.cli import install
         with tempfile.TemporaryDirectory() as root:
@@ -346,6 +347,7 @@ class DesktopEntryTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 install.install_desktop_entry(launcher, Path(root) / 'icon.png', folder)
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX path quoting')
     def test_exec_quotes_characters_the_desktop_spec_reserves(self):
         from App.cli import install
         self.assertIn(r'Exec="/a/\$b\"c/verna-desktop"', install.desktop_entry('/a/$b"c/verna-desktop', '/i.png'))

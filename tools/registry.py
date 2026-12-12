@@ -453,6 +453,8 @@ def dispatch(name: str, args: dict) -> str:
     except OperationStopped as exc:
         return dumps(str(exc), exc.status)
     except Exception as e:
+        if name == 'verify_artifact' and getattr(e, 'assertion_failed', False):
+            return dumps({'error': str(e), 'assertion_failed': True, 'path': e.path, 'sha256': e.digest}, 'error')
         return dumps(f"Error running tool '{name}': {type(e).__name__}: {e}", 'error')
 
 

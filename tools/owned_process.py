@@ -27,7 +27,16 @@ def owned_process(command, **kwargs):
         yield proc
     finally:
         if job is not None:
-            job.close()  # Also kills descendants after their parent has exited.
+            # Closing the job starts asynchronous termination. Wait for the
+            # descendants too before the caller tries to remove their working folder.
+            import psutil
+            try:
+                descendants = psutil.Process(proc.pid).children(recursive=True)
+            except psutil.Error:
+                descendants = []
+            job.close()
+            if descendants:
+                psutil.wait_procs(descendants, timeout=3)
         elif os.name != 'nt':
             try:os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:pass

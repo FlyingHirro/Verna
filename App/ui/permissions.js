@@ -11,11 +11,10 @@
 
   function showLevel() {
     if (!bar || !saved) return;
-    const override = auto?.checked && saved !== 'read_only';
-    bar.value = override ? 'yolo' : saved;
+    bar.value = saved;
     bar.dataset.level = bar.value;
-    bar.disabled = Boolean(auto?.checked);
-    bar.title = override ? 'YOLO no modo autônomo. Desative o modo para voltar à permissão salva.' : title;
+    bar.disabled = Boolean(auto?.checked && saved === 'read_only');
+    bar.title = auto?.checked ? 'Permissão só para esta execução. Sem projeto confiável, a Verna pergunta.' : title;
   }
 
   function render(state) {
@@ -38,6 +37,10 @@
 
   async function change(event) {
     const select = event.target;
+    if (select === bar && auto?.checked) {
+      bar.dataset.level = bar.value;
+      return;
+    }
     try {
       const result = await window.pywebview.api.definir_nivel_permissao(select.value);
       saved = result.level;
@@ -54,6 +57,11 @@
   }
 
   for (const select of selects()) select.addEventListener('change', change);
+  window.takeAutoPermission = () => {
+    const level = bar?.value || null;
+    showLevel();
+    return level;
+  };
   auto?.addEventListener('change', showLevel);
   window.addEventListener('pywebviewready', load);
 })();

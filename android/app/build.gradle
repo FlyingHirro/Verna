@@ -7,7 +7,7 @@ android {
         applicationId 'com.verna.remote'
         minSdk 26
         targetSdk 36
-        versionCode 5
+        versionCode providers.environmentVariable('VERNA_VERSION_CODE').getOrElse('6').toInteger()
         versionName '2.2.0'
     }
     compileOptions {

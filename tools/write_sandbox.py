@@ -368,6 +368,21 @@ def self_test(force=False):
     return passed, detail
 
 
+def replay_command(argv, folder, temporary):
+    """Only the two disposable roots, independent of interactive extra grants."""
+    passed, detail = self_test()
+    if not passed:
+        raise SandboxError(detail)
+    sids = []
+    for root in (folder, temporary):
+        if _refusal(root):
+            raise SandboxError('Unsafe replay root')
+        sid = new_sid()
+        _icacls_grant(root, sid)
+        sids.append(sid)
+    return launcher_argv(sids, argv)
+
+
 def wrap(argv, cwd, env):
     """(argv, env, note) for a contained command; unchanged when the sandbox is off.
 

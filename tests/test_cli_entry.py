@@ -98,6 +98,14 @@ class PrintModeTests(unittest.TestCase):
         base.update(kw)
         return cli_args.Options(**base)
 
+    def test_print_json_exposes_scoped_evidence(self):
+        ledger = {'checks': [{'scope': 'selected', 'passed': True}], 'uncovered': ['main.py']}
+        result = TurnResult(text='Needs full verification', status='incomplete', ledger=ledger)
+        for fmt in ('json', 'stream-json'):
+            code, out = run(self.opts(output_format=fmt), FakeSession([], result))
+            self.assertNotEqual(code, 0)
+            self.assertEqual(json.loads(out)['ledger'], ledger)
+
     def test_print_mode_text_json_stream_json(self):
         events = [delta("Hel"), delta("lo")]
         result = TurnResult(text="Hello", status="completed")

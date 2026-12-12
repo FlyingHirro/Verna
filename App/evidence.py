@@ -16,21 +16,28 @@ _COMMAND_TOOLS = {'run_command', 'execute_code'}
 def facts(core, assessment=None):
     """{'verification', 'evidence', 'ledger'} for the turn that is ending."""
     actions = list(getattr(core, '_turn_actions', ()))
-    commands = [a for a in actions if a.get('tool') in _COMMAND_TOOLS]
+    commands = [a for a in actions if a.get('tool') in _COMMAND_TOOLS
+                and a.get('status') not in ('blocked', 'declined') and a.get('executed', True)]
     ledger = {'files_changed': [], 'checks': [], 'uncovered': [],
               'commands': len(commands), 'failed_commands': sum(a.get('status') != 'ok' for a in commands),
               'failed_changes': len(getattr(core, '_failed_mutations', {}) or {})}
+    approvals = getattr(core, '_auto_approvals', None)
+    if approvals and approvals.history:
+        ledger['approvals'] = [dict(row) for row in approvals.history[-40:]]
     evidence = []
     state = getattr(core, '_verification', None)
     if state is None:
         return {'verification': 'not_applicable', 'evidence': evidence, 'ledger': ledger}
     result = state.assess() if assessment is None else assessment
-    ledger.update({key: result[key] for key in ('checks', 'files_changed', 'uncovered', 'missing_outputs')})
+    ledger.update({key: result[key] for key in ('checks', 'files_changed', 'uncovered', 'missing_outputs', 'expected_outputs', 'verified_outputs')})
     verification = 'not_applicable'
-    if ledger['files_changed'] or state.required_outputs:
+    if ledger['files_changed'] or state.required_outputs or state.failed_assertions:
         verification = 'unverified' if result['error'] else 'verified'
     outcome = {'verification': verification, 'evidence': result['evidence'], 'ledger': ledger}
-    if ledger['missing_outputs']:
+    if state.failed_assertions:
+        failure = next(reversed(state.failed_assertions.values()))
+        outcome['verification_detail'] = f"Falha em {failure['assertion']} · {failure['path']}"
+    elif ledger['missing_outputs']:
         outcome['verification_detail'] = 'Saída solicitada ausente: ' + ', '.join(ledger['missing_outputs'])
     elif ledger['uncovered']:
         outcome['verification_detail'] = 'Sem verificação: ' + ', '.join(ledger['uncovered'][:5])
@@ -39,7 +46,7 @@ def facts(core, assessment=None):
         detail = 'Arquivos conferidos: ' + ', '.join(paths[:5])
         if len(paths) > 5:
             detail += ' …'
-        if any(entry.get('scope') == 'project' for entry in result['evidence']):
+        if any(entry.get('scope') == 'suite' for entry in result['evidence']):
             detail += ' Testes do projeto passaram. A cobertura por arquivo não foi medida.'
         outcome['verification_detail'] = detail
     return outcome
@@ -58,6 +65,10 @@ def ledger_line(ledger):
     parts = []
     if changed:
         parts.append(_plural(len(changed), 'file') + ' changed')
+    if ledger.get('expected_outputs'):
+        parts.append(f"{len(ledger['verified_outputs'])}/{len(ledger['expected_outputs'])} outputs checked")
+    if ledger.get('approvals'):
+        parts.append('approvals ' + ', '.join(f"{a['tool']} ({a['status']})" for a in ledger['approvals']))
     tests = [c for c in checks if c.get('kind') == 'tests']
     if tests:
         last = tests[-1]
@@ -65,11 +76,14 @@ def ledger_line(ledger):
             where = 'on the current files' if last.get('current') else 'before the last change'
             count = last.get('tests_run')
             label = f'tests passed ({count})' if count is not None else 'tests passed (count unknown)'
-            parts.append(f'{label} {where}')
+            scope = {'suite': 'suite ', 'selected': 'selected ', 'measured': 'measured '}.get(last.get('scope'), '')
+            parts.append(f'{scope}{label} {where}')
         else:
             parts.append('tests failed')
     artifacts = [c for c in checks if c.get('kind') == 'artifact' and c.get('passed') and c.get('current')]
-    if artifacts:
+    if any(c for c in checks if c.get('kind') == 'artifact' and not c.get('passed')):
+        parts.append('artifact check failed')
+    elif artifacts:
         parts.append(_plural(len(artifacts), 'file') + ' verified')
     if changed and not tests and not artifacts:
         parts.append('no check ran')
@@ -96,4 +110,4 @@ def short_paths(ledger, root):
             return path
 
     return {**ledger, **{key: [short(p) for p in ledger[key] or []]
-                         for key in ('files_changed', 'uncovered', 'missing_outputs') if key in ledger}}
+                         for key in ('files_changed', 'uncovered', 'missing_outputs', 'expected_outputs', 'verified_outputs') if key in ledger}}

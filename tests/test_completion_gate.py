@@ -55,16 +55,15 @@ class GateTests(unittest.TestCase):
         self.assertIn('grep -n Message src/models.rs', report)
         self.assertIn('passing run_tests', report)
 
-    def test_passing_tests_clear_command_failures_timeouts_included(self):
+    def test_passing_tests_preserve_command_failures_timeouts_included(self):
         self.record('run_command', {'command': 'cargo test 2>&1 | tail'}, command_result(101))
         self.record('run_command', {'command': 'cargo build'}, tool_result.dumps({'running': False}, 'timeout'))
         self.assertEqual(len(self.core._failed_mutations), 2)
         self.core._verification = VerificationState(str(self.root))
         receipt = {'passed': True, 'tested_files': [], 'snapshot': {}}
-        with patch('App.verna_core.take_receipt', return_value=receipt):
+        with patch('App.core_outcomes.take_receipt', return_value=receipt):
             self.core._record_tool_outcome('run_tests', {}, tool_result.dumps({'receipt_id': 'r1'}), None, False)
-        # Whatever the timed-out build did, the code now passes: nothing is left to resolve.
-        self.assertEqual(self.core._failed_mutations, {})
+        self.assertEqual(len(self.core._failed_mutations), 2)
 
 
 class LegacyCheckpoints(unittest.TestCase):

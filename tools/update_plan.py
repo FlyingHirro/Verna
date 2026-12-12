@@ -10,6 +10,9 @@ SCHEMA = {'type': 'function', 'function': {
                     'task checkpoints across restart. Progress is not verification; finish '
                     'pending steps or explain an incomplete result before ending the task.'),
     'parameters': {'type': 'object', 'properties': {
+        'outputs': {'type': 'array', 'maxItems': 256,
+                    'description': 'Expected output files relative to the project. Add before work. Omitting them later does not remove obligations.',
+                    'items': {'type': 'string', 'minLength': 1, 'maxLength': 900}},
         'explanation': {'type': 'string', 'maxLength': 1000},
         'plan': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': {
             'type': 'object', 'properties': {
@@ -29,7 +32,14 @@ def validate(args):
             raise ValueError('Plan steps must contain text.')
     if len({item['step'] for item in plan}) != len(plan):
         raise ValueError('Plan steps must be distinct.')
-    return {'plan': plan, 'explanation': args.get('explanation', '').strip()}
+    from pathlib import Path
+    result = {'plan': plan, 'explanation': args.get('explanation', '').strip()}
+    if 'outputs' in args:
+        if any(not name.strip() or Path(name).anchor or '..' in Path(name).parts or '\x00' in name
+               for name in args['outputs']):
+            raise ValueError('Expected outputs must be relative file paths.')
+        result['outputs'] = list(dict.fromkeys(args['outputs']))
+    return result
 
 
 def run(args):
