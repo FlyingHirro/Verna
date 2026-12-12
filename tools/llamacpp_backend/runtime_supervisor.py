@@ -341,7 +341,10 @@ class EmbeddingRuntimeDriver(RuntimeDriver):
               '--host',c['host'],'--port',str(e['port']),'--no-webui','--offline',
               '--embedding','--pooling','mean','-ngl','0','-c',str(e.get('context',2048)),
               '-b',str(e.get('context',2048)),'-ub',str(e.get('context',2048)),'-np','1',
-              # Same reason as the chat runner: with -ngl 0 big batches still run on the GPU.
+              # -ngl 0 alone still runs big batches on the GPU and keeps 6 GPU queues open
+              # for the server's whole life; on 2026-12-11 the GPU firmware hung removing
+              # one (MES REMOVE_QUEUE) and took Strata down. No device: no queues.
+              '--device','none',
               '--load-mode',{**RUNTIME_DEFAULTS,**c.get('runtime',{})}['load_mode']]
         folder=self.root/(time.strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:8]);folder.mkdir()
         (folder/'command.json').write_text(json.dumps(args,indent=2));log=(folder/'runner.log').open('w',encoding='utf-8')
