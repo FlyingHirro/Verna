@@ -5,6 +5,8 @@ import collections
 from pathlib import Path
 
 SOURCE_EXTENSIONS = {'.py', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.html', '.css',
+                     '.go', '.rs', '.java', '.kt', '.kts', '.cs', '.fs', '.vb', '.rb', '.php', '.swift',
+                     '.c', '.cc', '.cpp', '.h', '.hpp', '.scala', '.gradle', '.csproj', '.mod', '.vue', '.svelte',
                      '.json', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.md', '.txt', '.sql', '.ps1', '.sh'}
 TEST_REQUIRED_EXTENSIONS = SOURCE_EXTENSIONS - {'.md', '.txt'}
 ARTIFACT_EXTENSIONS = {'.png','.jpg','.jpeg','.webp','.pdf','.glb','.obj','.csv','.xlsx','.docx','.pptx'}
@@ -77,6 +79,7 @@ class VerificationState:
         self.root = Path(root).resolve()
         self.baseline = python_snapshot(self.root)
         self.watched = set()
+        self.required_outputs = set()
         self.extra_roots = set()
         self._receipt = None
         self._receipts = collections.OrderedDict()
@@ -137,52 +140,79 @@ class VerificationState:
                 if self.baseline.get(p) != current.get(p)}
 
     def completion_error(self, current=None, snapshots=None):
-        # Share one fresh snapshot per directory for this attempt only. A later
-        # completion attempt must still reread the code, including same-size edits.
-        if snapshots is None:
-            snapshots = {}
+        return self.assess(current, snapshots)['error']
+
+    def assess(self, current=None, snapshots=None):
+        """One fresh assessment for the completion gate and all evidence displays."""
+        snapshots = {} if snapshots is None else snapshots
         if current is None:
             current = self.current(snapshots)
         changed = self.changed(current)
-        for path in changed - current.keys():
-            evidence=self.artifact_receipts.get(path) or {}
-            if not evidence.get('passed') or evidence.get('sha256') is not None:
-                return 'Verify deletion with verify_artifact(exists=false): ' + path
-        artifacts = {p for p in changed if Path(p).suffix.lower() not in TEST_REQUIRED_EXTENSIONS}
-        for path in artifacts:
-            evidence = self.artifact_receipts.get(path) or {}
-            if not evidence.get('passed') or evidence.get('sha256') != current.get(path):
-                return 'Verify produced/deleted artifacts with verify_artifact before completing: ' + path
-        changed -= artifacts
-        if not changed and self.receipt is None:
-            return None
-        receipts = list(self._receipts.values())
-        if not receipts:
-            return 'Run real tests with run_tests; require at least one test and no failures/errors/skips.'
-        covered=set();projects=[]
-        for receipt in receipts:
-            # tests_run is None when the runner's summary was not recognised: the receipt then
-            # rests on the exit code (tools.test_receipts.receipt), so only a known 0 fails here.
-            if not receipt.get('passed') or receipt.get('tests_run') == 0:
-                return 'Verification did not pass. Inspect failures/errors/skips and rerun run_tests, or finish with status incomplete.'
-            project=Path(receipt['project']);projects.append(project)
-            snapshot=receipt.get('snapshot',{})
-            # Reports/assets have their own byte-bound checks. Source and test
-            # changes invalidate every earlier run for that project.
-            source_only=lambda values:{p:v for p,v in values.items() if Path(p).suffix.lower() in TEST_REQUIRED_EXTENSIONS}
-            if source_only(snapshot)!=source_only(_snapshot(project,snapshots)):
-                return 'Source or tests changed after verification. Run run_tests again.'
-            if receipt.get('universal'):
-                # A project's own test command (pytest, npm test, cargo test...) covers every file
-                # in the project that is unchanged since it ran; it cannot say which ones it exercised.
-                covered.update(p for p in changed if Path(p).is_relative_to(project) and snapshot.get(p)==current.get(p))
-            else:
-                covered.update(p for p in receipt.get('tested_files',[]) if snapshot.get(p)==current.get(p))
-        if any(not any(Path(p).is_relative_to(root) for root in projects) for p in changed):
-            return 'Verification must cover the changed project.'
-        untested = [p for p in changed if p in current and p not in covered]
-        if untested:
-            return ('Tests did not exercise or inspect changed files: ' +
-                    ', '.join(sorted(untested)) +
-                    '. Add tests of the actual implementation and rerun run_tests.')
-        return None
+        required = changed | self.required_outputs
+        missing = self.required_outputs - current.keys()
+        code = {p for p in required if Path(p).suffix.lower() in TEST_REQUIRED_EXTENSIONS}
+        source = code.intersection(current)
+        artifacts = required - source
+        covered, checks, evidence = set(), [], []
+        for path, item in self.artifact_receipts.items():
+            fresh = bool(item.get('passed')) and item.get('sha256') == current.get(path)
+            checks.append({'kind': 'artifact', 'path': path, 'passed': bool(item.get('passed')), 'current': fresh})
+            if fresh and path in artifacts and path not in missing:
+                covered.add(path)
+                evidence.append({'kind': 'artifact', 'path': path, 'sha256': current.get(path)})
+
+        projects = []
+        test_error = None
+        for item in self._receipts.values():
+            project = Path(item['project']).resolve()
+            projects.append(project)
+            snapshot = item.get('snapshot') or {}
+            fresh = _sources(snapshot) == _sources(_snapshot(project, snapshots))
+            count = item.get('tests_run')
+            passed = bool(item.get('passed')) and (count > 0 if count is not None else bool(item.get('execution_confirmed')))
+            universal = bool(item.get('universal'))
+            checks.append({'kind': 'tests', 'project': str(project), 'runner': item.get('runner', 'python'),
+                           'passed': passed, 'tests_run': item.get('tests_run'), 'current': fresh,
+                           'scope': 'project' if universal else 'measured'})
+            if not passed:
+                test_error = 'Verification did not pass. Inspect failures or missing execution evidence and rerun run_tests.'
+                continue
+            if not fresh:
+                test_error = 'Source or tests changed after verification. Run run_tests again.'
+                continue
+            candidates = source if universal else source.intersection(item.get('tested_files', []))
+            for path in sorted(candidates - covered):
+                if Path(path).is_relative_to(project) and snapshot.get(path) == current[path]:
+                    covered.add(path)
+                    evidence.append({'kind': 'tests', 'path': path, 'sha256': current[path],
+                                     'scope': 'project' if universal else 'measured'})
+
+        for item in self.static_receipts.values():
+            project = Path(item['project']).resolve()
+            fresh = item.get('snapshot', {}) == {p: v for p, v in _snapshot(project, snapshots).items()
+                                                 if p.endswith('.py')}
+            checks.append({'kind': 'static', 'project': str(project), 'mode': item.get('mode'),
+                           'passed': bool(item.get('passed')), 'current': fresh, 'issues': item.get('issues', 0)})
+            if item.get('passed') and fresh:
+                evidence.append({'kind': 'static', 'project': str(project), 'mode': item.get('mode')})
+
+        error = test_error
+        if missing:
+            error = 'Requested output is missing: ' + ', '.join(sorted(missing))
+        elif artifacts - covered:
+            path = min(artifacts - covered)
+            error = ('Verify deletion with verify_artifact(exists=false): ' if path not in current else
+                     'Verify produced artifacts with verify_artifact before completing: ') + path
+        elif code and not projects:
+            error = 'Run real tests with run_tests; require at least one test and no failures/errors/skips.'
+        elif not error and any(not any(Path(p).is_relative_to(root) for root in projects) for p in code):
+            error = 'Verification must cover the changed project.'
+        elif not error and source - covered:
+            error = ('Tests did not exercise or inspect changed files: ' + ', '.join(sorted(source - covered))
+                     + '. Add tests of the actual implementation and rerun run_tests.')
+        return {'error': error, 'checks': checks, 'evidence': evidence[:120], 'files_changed': sorted(changed),
+                'uncovered': sorted(required - covered), 'missing_outputs': sorted(missing)}
+
+
+def _sources(snapshot):
+    return {p: v for p, v in snapshot.items() if Path(p).suffix.lower() in TEST_REQUIRED_EXTENSIONS}

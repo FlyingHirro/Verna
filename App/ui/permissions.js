@@ -1,15 +1,31 @@
-// Global permission level: chat-bar selector and Settings selector stay in sync.
+// Settings edits the saved level. The chat bar shows the effective level for the next turn.
 (() => {
   'use strict';
   const selects = () => ['permissionSelect', 'permissionLevelSetting']
     .map(id => document.getElementById(id)).filter(Boolean);
 
+  const auto = document.getElementById('autonomoSwitch');
+  const bar = document.getElementById('permissionSelect');
+  const title = bar?.title;
+  let saved;
+
+  function showLevel() {
+    if (!bar || !saved) return;
+    const override = auto?.checked && saved !== 'read_only';
+    bar.value = override ? 'yolo' : saved;
+    bar.dataset.level = bar.value;
+    bar.disabled = Boolean(auto?.checked);
+    bar.title = override ? 'YOLO no modo autônomo. Desative o modo para voltar à permissão salva.' : title;
+  }
+
   function render(state) {
+    saved = state.level;
     for (const select of selects()) {
       select.replaceChildren(...state.levels.map(item => new Option(item.label, item.value)));
       select.value = state.level;
       select.dataset.level = state.level;
     }
+    showLevel();
   }
 
   async function load() {
@@ -22,19 +38,22 @@
 
   async function change(event) {
     const select = event.target;
-    const previous = select.dataset.level;
     try {
       const result = await window.pywebview.api.definir_nivel_permissao(select.value);
+      saved = result.level;
       for (const other of selects()) {
         other.value = result.level;
         other.dataset.level = result.level;
       }
     } catch (error) {
-      select.value = previous;  // Saving failed: keep showing the level that is really active.
+      select.value = saved;
       console.warn('Could not change permission level', error);
+    } finally {
+      showLevel();
     }
   }
 
   for (const select of selects()) select.addEventListener('change', change);
+  auto?.addEventListener('change', showLevel);
   window.addEventListener('pywebviewready', load);
 })();

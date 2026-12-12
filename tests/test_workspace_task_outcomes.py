@@ -1,6 +1,7 @@
 """Exercise desktop turn and resume entry points with persisted task records."""
 import copy
 import json
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -80,10 +81,39 @@ class DesktopTaskOutcomeTests(unittest.TestCase):
             answer(name='file_ops', args={'action': 'write', 'path': str(wrong), 'text': 'wrong'}),
             answer(name='verify_artifact', args={'path': str(wrong), 'text_equals': 'wrong'}),
             self.finish('Arquivo criado.'),
+            self.finish('Falta saida.txt', 'incomplete'),
         ], autonomous=True)
-        self.assertEqual(calls, 3)
+        self.assertEqual(calls, 4)
+        self.assertEqual((task['status'], task['verification']), ('incomplete', 'unverified'))
+        self.assertEqual(task['ledger']['missing_outputs'], [str(self.root.resolve() / 'saida.txt')])
         self.assertEqual(task['ledger']['files_changed'], [str(wrong)])
         self.assertFalse((self.root / 'saida.txt').exists())
+    def test_unittest_help_does_not_verify_a_broken_edit(self):
+        task, _ = self.run_task('Fix addition', [
+            answer(name='file_ops', args={'action': 'write', 'path': 'calc.py', 'text': 'def add(a,b): return a*b'}),
+            answer(name='run_command', args={'argv': [sys.executable, '-m', 'unittest', '--help']}),
+            self.finish('Checked.'),
+            self.finish('Missing tests', 'incomplete'),
+        ], autonomous=True)
+        self.assertEqual((task['status'], task['verification']), ('incomplete', 'unverified'))
+        self.assertEqual(task['ledger']['checks'], [])
+
+    def test_required_output_is_bound_before_writes_and_survives_a_retry(self):
+        task, calls = self.run_task('Create "two words.txt".', [
+            self.finish('Done.'),
+            answer(name='file_ops', args={'action': 'write', 'path': 'two words.txt', 'text': 'saved'}),
+            answer(name='verify_artifact', args={'path': 'two words.txt', 'text_equals': 'saved'}),
+            self.finish('Done.'),
+        ], autonomous=True)
+        self.assertEqual((calls, task['status'], task['verification']), (4, 'completed', 'verified'))
+
+    def test_voice_error_does_not_rewrite_the_answer_or_skip_the_summary(self):
+        with patch.object(self.bridge, '_voice_turn_finished', create=True, side_effect=RuntimeError('speaker')):
+            task, calls = self.run_task('Hello', [answer('Hello!')])
+        self.assertEqual((calls, task['status'], task['result']), (1, 'completed', 'Hello!'))
+        self.assertIn('voice_error', [e['kind'] for e in task['events']])
+        self.assertEqual(workspace_store.get('summary', self.cid)['last_response'], 'Hello!')
+
     def test_verified_output_with_spaces_excludes_inputs_and_preserved_files(self):
         target = self.root / 'saída final.txt'
         task, calls = self.run_task('Leia entrada.txt e crie `saída final.txt`. Preserve sentinel.txt.', [
@@ -95,6 +125,7 @@ class DesktopTaskOutcomeTests(unittest.TestCase):
         self.assertEqual(task['status'], 'completed')
         self.assertEqual(task['verification'], 'verified')
         self.assertEqual(task['evidence'][0]['path'], str(target))
+        self.assertIn(str(target), task['verification_detail'])
 
     def test_text_only_autonomous_explanation_can_complete(self):
         task, calls = self.run_task('Explique como criar arquivos usando Python.',

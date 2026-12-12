@@ -20,6 +20,19 @@ class Recognition(unittest.TestCase):
         self.assertIsNone(test_runner({'command': 'python app.py'}))
         self.assertIsNone(test_runner({'command': 'npm test; rm -rf x'}))
 
+    def test_only_positive_execution_evidence_counts(self):
+        from tools.test_receipts import check_expect, receipt, test_runner
+        for cmd in ['python -m unittest --help', 'pytest --collect-only', 'cargo test --no-run',
+                    'npm test -- --listTests', 'pytest --version', 'dotnet test --list-tests']:
+            self.assertIsNone(test_runner({'command': cmd}), cmd)
+        for output in ['Usage: pytest', 'Ran 0 tests in 0s', '', 'no tests collected',
+                       'Ran 2 tests in 0.1s\nOK (skipped=2)', 'Tests: 1 skipped, 1 total',
+                       '# tests 3\n# pass 0\n# fail 0\n# skipped 3']:
+            data = {'exit_code': 0, 'stdout': output}
+            self.assertFalse(receipt('pytest', '.', data, {}, {})['passed'])
+            self.assertFalse(check_expect({'tests_pass': True}, data)[0])
+        self.assertFalse(check_expect({'not_contains': 'Error'}, {'output_lost': True})[0])
+
     def test_counts_are_parsed_from_common_outputs(self):
         from tools.test_receipts import parse_counts
         self.assertEqual(parse_counts('==== 5 passed, 1 failed in 0.3s ===='), (6, 1))
@@ -67,6 +80,66 @@ class InTheLoop(unittest.TestCase):
 
     def unittest_cmd(self):
         return {'argv': [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests']}
+
+    def test_only_exercised_files_count_for_measured_tests(self):
+        other = self.project / 'other.py'
+        other.write_text('number = 1\n')
+        self.turn([call('file_ops', {'action': 'edit', 'path': 'calc.py', 'find': 'a - b', 'replacement': 'a + b'}),
+                   call('file_ops', {'action': 'edit', 'path': 'other.py', 'find': '1', 'replacement': '2'}),
+                   call('run_tests', {'project': '.'}), say('Done')])
+        outcome = self.core._turn_outcome
+        self.assertEqual(outcome['verification'], 'unverified')
+        self.assertEqual(outcome['ledger']['uncovered'], [str(other.resolve())])
+        self.assertIn(str(other.resolve()), self.core._verification.completion_error())
+
+    def test_command_created_sources_are_tracked(self):
+        files = ['hello.go', 'lib.rs', 'Test.java', 'main.cs']
+        code = f'from pathlib import Path\nfor name in {files!r}: Path(name).write_text("demo")'
+        self.turn([call('run_command', {'argv': [sys.executable, '-c', code]}), say('Done')])
+        outcome = self.core._turn_outcome
+        self.assertEqual(outcome['verification'], 'unverified')
+        self.assertEqual(sorted(Path(p).name for p in outcome['ledger']['uncovered']), sorted(files))
+
+    def polled(self, core, args):
+        core._executar_chamadas([('run_command', {**args, 'yield_time_ms': 0, 'max_output_chars': 256})])
+        launch = tool_result.normalize(core.historico[-1]['content'])['data']
+        self.assertTrue(launch['running'])
+        poll = {'action': 'poll', 'session_id': launch['session_id'], 'yield_time_ms': 5000}
+        core._executar_chamadas([('process_session', poll)])
+        result = tool_result.normalize(core.historico[-1]['content'])
+        self.assertFalse(result['data']['running'])
+        return result, poll
+
+    def test_polled_command_checks_all_output_and_records_failure_once(self):
+        def exercise(core):
+            code = 'import time; print("first", "x"*40000, flush=True); time.sleep(.1)'
+            result, poll = self.polled(core, {'argv': [sys.executable, '-c', code],
+                                               'expect': {'contains': 'first', 'not_contains': 'xxx'}})
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['data']['expect']['unmet'], ["output contains 'xxx'"])
+            core._executar_chamadas([('process_session', poll)])
+            # Two failed calls also append a runtime recovery hint after the result.
+            last_tool = next(m for m in reversed(core.historico) if m.get('role') == 'tool')
+            repeated = tool_result.normalize(last_tool['content'])
+            self.assertFalse(repeated['ok'], str(repeated)[:600])
+            from App.evidence import facts
+            ledger = facts(core)['ledger']
+            self.assertEqual((ledger['commands'], ledger['failed_commands']), (1, 1))
+        self.core._runtime_harness.run_turn(self.core, exercise)
+
+    def test_polled_test_is_graded_once_and_a_later_poll_does_not_refresh_it(self):
+        def exercise(core):
+            calc = self.project / 'calc.py'
+            calc.write_text('def add(a, b): return a + b\n')
+            result, poll = self.polled(core, self.unittest_cmd())
+            self.assertTrue(result['data']['receipt']['passed'])
+            first = core._verification.receipt
+            self.assertEqual(first['tests_run'], 1)
+            calc.write_text('def add(a, b): return a - b\n')
+            core._executar_chamadas([('process_session', poll)])
+            self.assertIs(core._verification.receipt, first)
+            self.assertIn('changed after', core._verification.completion_error())
+        self.core._runtime_harness.run_turn(self.core, exercise)
 
     def test_a_passing_test_command_verifies_the_edit(self):
         self.turn([call('file_ops', {'action': 'edit', 'path': 'calc.py', 'find': 'a - b', 'replacement': 'a + b'}),

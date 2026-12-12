@@ -60,7 +60,7 @@ def validate_trigger(trigger, previous=None):
             process = str(trigger.get('process') or '').strip().lower()
             if not process or len(process) > 260 or '/' in process or '\\' in process:
                 raise ValueError('Process triggers need a process name such as notepad.exe')
-            result['process'] = process if process.endswith('.exe') else process + '.exe'
+            result['process'] = process if os.name != 'nt' or process.endswith('.exe') else process + '.exe'
         if event == 'battery_low':
             threshold = trigger.get('threshold', 20)
             if type(threshold) is not int or not 1 <= threshold <= 99:

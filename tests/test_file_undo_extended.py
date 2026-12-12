@@ -1,4 +1,4 @@
-"""Undo covers mkdir, move and obvious command mutations (git content restored from HEAD)."""
+"""Undo covers mkdir, move and obvious command mutations."""
 import os
 import subprocess
 import tempfile
@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from App.verna_core import VernaCore
 from App.workspace_features import WorkspaceFeatures
-from tools import action_log, tool_result, workspace_store
+from tools import tool_result, workspace_store
 
 
 class FileUndoExtended(unittest.TestCase):
@@ -88,7 +88,39 @@ class FileUndoExtended(unittest.TestCase):
         self.assertEqual(source.read_bytes(), b'keep\n')
         self.assertFalse(target.exists())
 
-    def test_rm_of_tracked_file_is_restored_from_git(self):
+    def test_tracked_deletion_preserves_index_and_working_draft(self):
+        repo = self.repo()
+        self.commit_file(repo, 'a.txt', b'initial\n')
+        file = repo / 'a.txt'
+        file.write_bytes(b'staged\n')
+        subprocess.run(['git', '-C', str(repo), 'add', 'a.txt'], check=True)
+        file.write_bytes(b'unstaged\r\n')
+        self.command('execute_code', {'language': 'python', 'cwd': str(repo),
+                                      'code': 'from pathlib import Path\nPath("a.txt").unlink()'})
+        file.write_bytes(b'later edit')
+        self.assertEqual(self.restore(file)['data']['files'][0]['status'], 'conflict')
+        self.assertEqual(file.read_bytes(), b'later edit')
+        file.unlink()
+        self.assertEqual(self.restore(file)['data']['files'][0]['status'], 'restored')
+        self.assertEqual(file.read_bytes(), b'unstaged\r\n')
+        self.assertEqual(subprocess.check_output(['git', '-C', str(repo), 'show', ':a.txt']), b'staged\n')
+
+    def test_existing_git_undo_rows_need_intact_original_bytes(self):
+        path = self.root / 'draft.txt'
+        path.write_bytes(b'original draft')
+        self.command('execute_code', {'language': 'python', 'cwd': str(self.root),
+                                      'code': 'from pathlib import Path\nPath("draft.txt").unlink()'})
+        with workspace_store.connect() as conn:
+            conn.execute('UPDATE file_undo SET detail=?, original=? WHERE task_id=?',
+                         ('{"op":"git","commit":"old"}', b'wrong', self.task))
+        self.assertEqual(self.restore(path)['data']['files'][0]['status'], 'conflict')
+        self.assertFalse(path.exists())
+        with workspace_store.connect() as conn:
+            conn.execute('UPDATE file_undo SET original=? WHERE task_id=?', (b'original draft', self.task))
+        self.assertEqual(self.restore(path)['data']['files'][0]['status'], 'restored')
+        self.assertEqual(path.read_bytes(), b'original draft')
+
+    def test_rm_of_tracked_file_is_restored_from_bytes(self):
         repo = self.repo()
         self.commit_file(repo, 'a.txt', b'committed\n')
         self.command('run_command', {'argv': ['rm', 'a.txt'], 'cwd': str(repo)})

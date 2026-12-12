@@ -1230,6 +1230,13 @@ async function selecionarConversa(id) {
 async function excluirConversa(id) {
   if (document.body.classList.contains('busy')) return;
   if (window.vernaWorkspace?.recording) { window.vernaWorkspace.toast('Pare a gravação antes de excluir uma conversa.'); return; }
+  const dialog = document.getElementById('deleteChatDialog');
+  if (dialog.open) return;
+  dialog.returnValue = 'cancel';
+  const closed = new Promise(resolve => dialog.addEventListener('close', resolve, {once: true}));
+  dialog.showModal();
+  await closed;
+  if (dialog.returnValue !== 'delete' || document.body.classList.contains('busy')) return;
   const eraAtiva = id === conversaAtivaId;
 
   const resultado = await window.pywebview.api.excluir_conversa(id);

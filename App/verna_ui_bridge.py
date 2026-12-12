@@ -404,7 +404,6 @@ class Api(VernaEngine):
 
     def status_inferencia(self):
         """Read-only snapshot; unsupported metrics are deliberately absent."""
-        from App.verna_core import MODELO
         from tools.inference_telemetry import recent
         from tools.inference_metrics import memory_snapshot
         from tools import inference_backend
@@ -844,7 +843,7 @@ def _linux_window_options():
     except ImportError:
         raise SystemExit('The desktop window needs PyGObject and WebKitGTK. On Arch: '
                          'sudo pacman -S python-gobject webkit2gtk-4.1, then '
-                         '.venv/bin/python -m pip install -r requirements.txt (see README, Linux).')
+                         '.venv/bin/python -m pip install -r requirements-linux-desktop.txt (see README, Linux).')
     GLib.set_prgname('verna')
     GLib.set_application_name('Verna')
     return {'gui': 'gtk', 'icon': str(desktop_os.ICON)}

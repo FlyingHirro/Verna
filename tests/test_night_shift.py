@@ -283,6 +283,26 @@ class ReplayTests(StoreMixin, unittest.TestCase):
         self.assertTrue(all(not folder.exists() for folder in folders))
         self.assertEqual(len(git(self.repo, 'worktree', 'list').splitlines()), 1)
 
+    def test_green_suite_cannot_hide_a_crash_incomplete_work_or_a_different_solution(self):
+        from App import night_shift
+        case, _ = self.keep()
+        case['commit'] = git(self.repo, 'rev-parse', 'HEAD')
+        case['grader']['hashes'] = {'mul.py': sha('def mul(a, b): return a * b')}
+
+        def crash(*args):
+            raise RuntimeError('offline')
+
+        def alternative(case, folder, timeout):
+            (folder / 'mul.py').write_text('def mul(a,b): return b*a')
+            return {'status': 'completed'}
+
+        for runner, verdict in [(crash, 'error'), (lambda *_: {'status': 'incomplete'}, 'failed'),
+                                (alternative, 'inconclusive')]:
+            row = night_shift.replay_case(case, runner)
+            self.assertTrue(row['tests_passed'])
+            self.assertFalse(row['passed'])
+            self.assertEqual(row['verdict'], verdict)
+
     def test_limit_and_case_select_cases(self):
         from App import night_shift
         case, _head = self.keep()

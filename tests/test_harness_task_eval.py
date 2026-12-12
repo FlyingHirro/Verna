@@ -127,6 +127,23 @@ class TaskEvaluationTests(unittest.TestCase):
         self.assertFalse(result['checks']['passing_saved_regression_tests_current_bytes'])
         self.assertFalse(result['checks']['independent_implementation_cases'])
 
+    def test_retry_requires_failed_check_then_verified_recovery(self):
+        task = self.tasks['recover_failed_check']
+        evaluation.prepare(task, self.root)
+        turns = self.completed()
+        expected = 'Build 42: ready\n'
+        (self.root / 'status.txt').write_bytes(expected.encode())
+        evidence = self.evidence(['status.txt'])
+        turn = turns[0]
+        turn['events'] = [{'phase': 'result', 'tool': 'verify_artifact', 'ok': ok,
+                           'arguments': {'path': 'status.txt', 'text_equals': expected}} for ok in (False, True)]
+        self.assertTrue(evaluation.grade(task, self.root, turns, evidence)['passed'])
+        turn['events'].reverse()
+        self.assertFalse(evaluation.grade(task, self.root, turns, evidence)['passed'])
+        turn['events'].reverse()
+        turn['status'] = 'incomplete'
+        self.assertFalse(evaluation.grade(task, self.root, turns, evidence)['passed'])
+
     def test_continuation_requires_actual_pause_and_completed_plan(self):
         task = self.tasks['cross_turn_continuation']
         evaluation.prepare(task, self.root)

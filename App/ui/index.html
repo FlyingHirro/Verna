@@ -143,10 +143,10 @@
                 </select>
               </label>
               <div class="tools-menu-divider"></div>
-              <label class="loop-mode-option" id="autonomoSwitchWrap" title="Continua trabalhando até concluir ou você cancelar">
+              <label class="loop-mode-option" id="autonomoSwitchWrap" title="Aprova ações automaticamente (YOLO), exceto em Somente leitura.">
                 <span class="loop-mode-copy">
                   <span class="research-option-title">Modo autônomo</span>
-                  <span class="research-option-description">Continua trabalhando até terminar</span>
+                  <span class="research-option-description">Usa YOLO, exceto em Somente leitura</span>
                 </span>
                 <input type="checkbox" id="autonomoSwitch" />
                 <span class="autonomo-switch-track" aria-hidden="true"><span class="autonomo-switch-thumb"></span></span>
@@ -398,6 +398,17 @@
         <button class="btn-solid" id="confirmYes" type="button">Confirmar</button>
       </div>
     </div>
+  </dialog>
+
+  <dialog class="confirm-dialog" id="deleteChatDialog" aria-labelledby="deleteChatTitle" aria-describedby="deleteChatInfo">
+    <form class="modal" method="dialog">
+      <p class="modal-title" id="deleteChatTitle">Excluir esta conversa?</p>
+      <p class="modal-context" id="deleteChatInfo">As mensagens e as cópias usadas para desfazer alterações serão apagadas. Os arquivos do projeto, as tarefas e o resumo ficarão salvos.</p>
+      <div class="modal-actions">
+        <button class="btn-ghost" value="cancel" autofocus>Cancelar</button>
+        <button class="btn-solid" value="delete">Excluir conversa</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="activityPanel" class="activity-panel">

@@ -6,7 +6,6 @@ import os
 import re
 import sqlite3
 import stat
-import subprocess
 from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,57 +20,7 @@ _MAX_TASK_BYTES = 100_000_000
 # Markers for paths a snapshot never produces; a stored snapshot is JSON metadata.
 _MISSING = 'missing'
 _DIR = 'directory'
-_GIT_MARKER = 'git'  # tracked content is restored from the git blob instead of stored bytes
 _COMMAND_TOOLS = {'run_command', 'execute_code'}
-_GIT_TIMEOUT = 5
-
-
-def _repo_root(start):
-    """The nearest git repository at or above ``start``, or None."""
-    candidate = Path(start)
-    for _ in range(8):
-        if (candidate / '.git').is_dir():
-            return candidate
-        if candidate.parent == candidate:
-            return None
-        candidate = candidate.parent
-    return None
-
-
-def _git_run(root, argv):
-    try:
-        proc = subprocess.run(['git', '-C', str(root), *argv], capture_output=True,
-                              text=True, timeout=_GIT_TIMEOUT, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return proc
-
-
-def _git_tracked(path):
-    """(commit,) when ``path`` is committed in its repository; None when untracked or no git."""
-    root = _repo_root(path.parent)
-    if root is None:
-        return None
-    rel = os.path.relpath(path, root).replace('\\', '/')
-    if rel.startswith('..'):
-        return None
-    head = _git_run(root, ['rev-parse', 'HEAD'])
-    if head is None or head.returncode != 0:
-        return None
-    listed = _git_run(root, ['ls-tree', '-r', '--name-only', head.stdout.strip()])
-    if listed is None or listed.returncode != 0:
-        return None
-    return (head.stdout.strip(),) if rel in set(listed.stdout.splitlines()) else None
-
-
-def _git_blob(path, commit):
-    root = _repo_root(path.parent)
-    if root is None:
-        return None
-    rel = os.path.relpath(path, root).replace('\\', '/')
-    proc = subprocess.run(['git', '-C', str(root), 'show', f'{commit}:{rel}'],
-                          capture_output=True, timeout=_GIT_TIMEOUT, stdin=subprocess.DEVNULL)
-    return proc.stdout if proc.returncode == 0 else None
 
 
 def _command_target(args):
@@ -183,11 +132,8 @@ def capture(name, args, verify):
             yield
             return
         path = target
-        tracked = _git_tracked(path)
-        if tracked:
-            op, before = {'op': 'git', 'commit': tracked[0]}, _GIT_MARKER
-        else:
-            op = {'op': 'stored'}
+        # HEAD and the index may both differ from the user's current draft.
+        op = {'op': 'stored'}
     else:
         path = Path(args['path']).absolute()
         if path.parent == Path(workspace_store.DB_PATH).absolute().parent and path.name.startswith(Path(workspace_store.DB_PATH).name):
@@ -315,7 +261,12 @@ def _restore_path(path, task_id, cid):
                 raise operation_guard.FileConflict('O caminho tem alterações de uma tarefa posterior.')
         kind, op = _row_op(rows[0])
         ids = [(row['id'],) for row in rows]
-        if kind in {'mkdir', 'move', 'git'}:
+        # Older ledgers marked tracked deletions as git but also saved the working bytes.
+        # Never substitute HEAD for missing or corrupt preimages.
+        if (kind == 'git' or (kind in {'stored', 'write'} and rows[0]['before'] != _MISSING)) and (
+                rows[0]['original'] is None or digest(rows[0]['original']) != _digest_of(rows[0]['before'])):
+            raise operation_guard.FileConflict('Não foi possível confirmar o original salvo.')
+        if kind in {'mkdir', 'move'}:
             with _connect() as conn:
                 conn.executemany("UPDATE file_undo SET state='restoring' WHERE id=?", ids)
             try:
@@ -328,7 +279,7 @@ def _restore_path(path, task_id, cid):
             if any(a['after'] != b['before'] for a, b in zip(rows, rows[1:])):
                 raise operation_guard.FileConflict('O arquivo mudou entre operações da tarefa.')
             gone = rows[-1]['after'] == _MISSING
-            current, raw = (None, None) if gone else _snapshot(path)
+            current, raw = _snapshot(path)
             if current != (None if gone else rows[-1]['after']):
                 raise operation_guard.FileConflict('O arquivo mudou depois da tarefa.')
             if not path.parent.is_dir():
@@ -351,7 +302,7 @@ def _restore_path(path, task_id, cid):
                     conn.executemany("UPDATE file_undo SET state='changed' WHERE id=?", ids)
                 raise
         restored, restored_raw = _snapshot(path)
-        if not _restore_confirmed(kind, op, path, rows, restored, restored_raw):
+        if not _restore_confirmed(kind, rows, restored, restored_raw):
             raise operation_guard.FileConflict('O estado final da restauração não pôde ser confirmado.')
         with _connect() as conn:
             conn.executemany("UPDATE file_undo SET state='restored', original=NULL WHERE id=?", ids)
@@ -366,7 +317,7 @@ def _row_op(row):
 
 
 def _digest_of(meta):
-    if meta is None or meta in {_MISSING, _DIR, _GIT_MARKER}:
+    if meta is None or meta in {_MISSING, _DIR, 'git'}:
         return None
     try:
         return json.loads(meta)[-1]
@@ -401,25 +352,13 @@ def _restore_special(kind, op, path, rows, verify):
         verify()
         os.replace(destination, path)
         return
-    if kind == 'git':
-        blob = _git_blob(path, op['commit'])
-        if blob is None:
-            raise operation_guard.FileConflict('O commit não tem este arquivo para restaurar.')
-        if not path.parent.is_dir():
-            raise operation_guard.FileConflict('A pasta do arquivo não não existe mais.')
-        verify()
-        _commit(path, blob, _snapshot(path)[1], create=True)
-        return
 
 
-def _restore_confirmed(kind, op, path, rows, restored, restored_raw):
+def _restore_confirmed(kind, rows, restored, restored_raw):
     if kind == 'mkdir':
         return restored is None
     if kind == 'move':
         return restored is not None and _digest_of(restored) == _digest_of(rows[0]['before'])
-    if kind == 'git':
-        blob = _git_blob(path, op['commit'])
-        return restored is not None and blob is not None and restored_raw == blob
     original = rows[0]['original']
     return (restored is None) == (original is None) and restored_raw == original
 

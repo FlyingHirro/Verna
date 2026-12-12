@@ -41,7 +41,7 @@ model's replies are in Brazilian Portuguese. The terminal app is in English.
 | Memory | Global personal memory (SQLite with local embeddings and a keyword fallback), conversation history search across chats, task checkpoints that survive restarts |
 | Projects | A folder, instructions and up to 30 reference files per project. Chats belong to projects and new chats inherit the selected one. Relative paths resolve inside the project folder |
 | Tasks | Every desktop message is a task with status, plan, events and real tool calls. Main requests and routines share one serial queue (one GPU). Unfinished tasks are marked interrupted after a restart and can be resumed without replaying actions |
-| Autonomous mode | Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
+| Autonomous mode | User-started Auto runs use YOLO unless you selected Read-only. Your normal permission setting stays saved for chat. Long tasks that must finish through `concluir_tarefa_autonoma` with verified deliverables (current-source test receipts, `verify_artifact` hashes), or report `incomplete` honestly |
 | Approvals | Four permission levels (read-only, ask, trusted project, yolo), per-conversation "allow" grants, and approvals routed to the window or terminal that started the task |
 | Undo | The desktop **Changes** panel and the terminal `/undo` restore files Verna wrote or deleted, per task and per file, keeping conflicts with later edits |
 | Learning | Lessons suggested after corrections and in periodic reviews (facts, preferences or new skills). Nothing applies until approved in the **Aprendizado** panel |
@@ -160,7 +160,7 @@ cairo, so install those and WebKitGTK first, then the requirements:
 ```bash
 sudo pacman -S webkit2gtk-4.1 gobject-introspection cairo pkgconf   # Arch
 sudo apt install gir1.2-webkit2-4.1 libgirepository-2.0-dev libcairo2-dev pkg-config python3-dev   # Debian/Ubuntu
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements-linux-desktop.txt
 bin/verna --install-desktop        # application-menu entry (verna.desktop) and ~/.local/bin/verna-desktop
 verna-desktop                      # or bin/verna-desktop
 ```
@@ -704,17 +704,22 @@ A terminal that owns the engine runs `VernaEngine(headless=True)` plus a
    - Every turn ends with an evidence ledger (`App/evidence.py`) built from
      facts only: files changed since the turn's first change, test and artifact
      receipts (and whether they cover the current files), commands and their
-     failures, failed changes. Nothing is inferred from the request's or the
-     answer's wording. A turn is incomplete only when it stopped early, left a
-     failed change unresolved, or left plan steps open.
+     failures and failed changes. Auto also checks a literal output path at the
+     start of a direct creation request such as `Crie saida.txt.` or
+     `Create "release notes.md".` It never derives the target from the answer.
+     General prompts still require human judgment about intent.
    - Test receipts (`tools/test_receipts.py`): any recognised test command run
      through `run_command` (`python -m pytest`, `pytest`, `python -m unittest`,
      `npm`/`pnpm`/`yarn test`, `cargo test`, `go test`, `dotnet test`,
      `node --test`...) yields a receipt with its exit code, parsed counts and the
      project's file hashes when it ran (an edit afterwards makes it stale).
-     `run_tests` still gives unittest/Node receipts with exercised-file tracking.
+     Help, collection and dry-run commands do not count. A successful exit
+     needs evidence that tests ran. A project command checks the project as a
+     whole. `run_tests` records which files the tests actually exercised.
+     The ledger and Auto use the same freshness and coverage assessment.
    - `expect` on `run_command`/`execute_code` (`exit_code`, `contains`,
-     `not_contains`, `tests_pass`) is checked by the harness; unmet means failure.
+     `not_contains`, `tests_pass`) is checked on completion, including the final
+     poll of a background command. Lost output prevents a positive output check.
    - Speculative finish: in chat, a `concluir_tarefa_autonoma` call placed after
      other calls in the same response ends the turn with its summary only if all
      of them succeed (expectations included); otherwise it is discarded and the
@@ -849,8 +854,12 @@ Two loadable tools for working in unfamiliar code without filling the context:
   file and 100 MB per task.
 - Restoring works per task and per file, keeps conflicts with later edits, and
   reports the result for each file.
-- Not covered: folder operations, links, move/rename, changes made by commands,
-  file permissions, created parent folders and external effects.
+- Undo also tracks supported directory creation, moves, renames and selected
+  single-file deletions (`rm` or Python `Path.unlink`). It uses the saved working
+  bytes even for Git-tracked files. Arbitrary commands, links, permissions,
+  created parent folders and external effects remain outside this guarantee.
+- Deleting a desktop chat also deletes its undo originals. The confirmation
+  explains that task records, summaries and project files remain.
 - The model cannot trigger undo. Only the user can, from the desktop Changes
   panel or the terminal's `/undo`.
 
@@ -1204,7 +1213,9 @@ model and reports how much of each request llama.cpp would have to re-read
 (lower is better; `tests/test_prompt_reuse.py` keeps it append-only).
 `experiments/harness_power_smoke.py` runs a smoke task, and
 `experiments/harness_task_eval.py` (`--list`, `--repeats N`) runs graded tasks.
-Both use the configured local model and write reports to the git-ignored
+The graded suite includes a failed artifact check followed by a repair and a
+second check, with an archived copy that must remain unchanged.
+Both scripts use the configured local model and write reports to the git-ignored
 `output/`. A report should record the suite and revision, model, settings,
 repeats, traces and whether it was real or simulated. Do not compare runs from
 different suites or prompts as if they were controlled experiments.
@@ -1224,7 +1235,10 @@ Replays your own finished tasks against the current harness while the GPU is idl
   worktree at its commit, sends the request through a fresh core (actions allowed
   only inside the worktree), runs the test command and writes a report to
   `DATA_DIR\replays\reports\` (pass/fail, seconds, model rounds, output tokens,
-  tool failures, Verna revision). `verna --replay --help` prints the `schtasks`
+  tool failures, Verna revision). A pass requires a completed replay, actual
+  passing tests and a change reproducing the saved outputs of a completed task.
+  A different valid implementation can be inconclusive. Crashes are errors.
+  `verna --replay --help` prints the `schtasks`
   command to schedule it nightly; Verna schedules nothing itself.
 - The TUI home screen shows the newest report once, compared with the previous one.
 

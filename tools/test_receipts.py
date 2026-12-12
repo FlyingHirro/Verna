@@ -1,7 +1,7 @@
 """Test receipts from any recognised test command, and harness-checked expectations.
 
 A receipt states what a real test run proved: the runner, whether it passed (exit code 0,
-at least one test when the count is known, no failures) and the project's file hashes
+evidence of test execution, no failures) and the project's file hashes
 when it ran, so a later edit makes it stale. It replaces "verification" by throwaway
 scripts and no longer requires the unittest-only run_tests tool.
 """
@@ -21,12 +21,17 @@ def test_runner(args):
     identity = command_identity(args)
     if not identity or ' ' in identity and any(mark in identity for mark in (';', '&', '|', '>')):
         return None
+    argv = args.get('argv') if isinstance(args.get('argv'), list) else str(args.get('command') or '').split()
+    no_run = {'-h', '--help', '-V', '--version', '--collect-only', '--co', '--dry-run', '--dryRun',
+              '--listTests', '--list-tests', '--list', '-list', '--no-run', '--collectonly', '--setup-only',
+              '--fixtures', '--fixtures-per-test', '--setup-plan'}
+    if any(str(arg).strip('"\'').split('=')[0] in no_run for arg in argv[1:]):
+        return None
     if identity in _RUNNERS:
         return identity
     program = identity.split()[0]
     if program in _BARE_RUNNERS:
         return program
-    argv = args.get('argv') if isinstance(args.get('argv'), list) else str(args.get('command') or '').split()
     if program == 'node' and '--test' in argv:
         return 'node --test'
     if program in {'npm', 'pnpm', 'yarn'} and argv[1:3] == ['run', 'test']:
@@ -45,16 +50,20 @@ def parse_counts(output):
     if match:
         failed = re.search(r'FAILED \(([^)]*)\)', text)
         bad = sum(int(n) for n in re.findall(r'(?:failures|errors)=(\d+)', failed.group(1))) if failed else 0
-        return int(match.group(1)), bad
+        skipped = re.search(r'\bskipped=(\d+)', text[match.end():])
+        return max(0, int(match.group(1)) - (_int(skipped.group(1)) if skipped else 0)), bad
     match = re.search(r'Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:(\d+) passed, )?(\d+) total', text)  # jest/vitest
     if match:
-        return int(match.group(3)), _int(match.group(1))
-    match = re.search(r'test result: \w+\. (\d+) passed; (\d+) failed', text)  # cargo
+        return _int(match.group(2)) + _int(match.group(1)), _int(match.group(1))
+    totals = re.findall(r'test result: \w+\. (\d+) passed; (\d+) failed', text)  # cargo, multiple crates
+    if totals:
+        return sum(int(a) + int(b) for a, b in totals), sum(int(b) for _, b in totals)
+    match = re.search(r'(?:#|ℹ) tests (\d+).*?(?:#|ℹ) pass (\d+).*?(?:#|ℹ) fail (\d+)', text, re.S)
     if match:
-        return int(match.group(1)) + int(match.group(2)), int(match.group(2))
-    match = re.search(r'# tests (\d+).*?# fail (\d+)', text, re.S)  # node --test (TAP)
+        return int(match.group(2)) + int(match.group(3)), int(match.group(3))
+    match = re.search(r'Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)', text)
     if match:
-        return int(match.group(1)), int(match.group(2))
+        return int(match.group(1)) - int(match.group(4)), int(match.group(2)) + int(match.group(3))
     match = re.search(r'Failed:\s*(\d+),\s*Passed:\s*(\d+)', text)  # dotnet
     if match:
         return int(match.group(1)) + int(match.group(2)), int(match.group(1))
@@ -68,14 +77,28 @@ def parse_counts(output):
     return None, None
 
 
+def execution_evidence(output, tests_run, failures):
+    """Zero exit alone also describes help, collection and empty suites."""
+    if failures or tests_run == 0 or re.search(r'(?m)^not ok \d+', output):
+        return False
+    if tests_run is not None:
+        return True
+    # TAP can omit the plan. Go reports passing packages without a test count.
+    return bool(re.search(r'(?m)^ok \d+ - (?!.*# (?:SKIP|TODO)).+', output)
+                or re.search(r'(?m)^ok\s+\S+\s+(?:[\d.]+s|\(cached\))\s*$', output))
+
+
 def receipt(runner, project, report, before, after):
     """A receipt for one finished test command; passed only if nothing changed while it ran."""
     output = f"{report.get('stdout') or ''}\n{report.get('stderr') or ''}"
     tests_run, failures = parse_counts(output)
+    confirmed = execution_evidence(output, tests_run, failures)
     passed = (report.get('exit_code') == 0 and not report.get('timed_out') and before == after
-              and (tests_run is None or tests_run > 0) and not failures)
+              and not report.get('output_lost') and not report.get('terminated') and not report.get('cancelled')
+              and confirmed)
     return {'project': project, 'runner': runner, 'passed': bool(passed), 'tests_run': tests_run,
-            'failures': failures, 'snapshot': after, 'universal': True}
+            'failures': failures, 'snapshot': after, 'universal': True,
+            'execution_confirmed': confirmed}
 
 
 def check_expect(expect, report):
@@ -84,6 +107,8 @@ def check_expect(expect, report):
         return True, []
     output = f"{report.get('stdout') or ''}\n{report.get('stderr') or ''}"
     failed = []
+    if report.get('output_lost') and {'contains', 'not_contains', 'tests_pass'}.intersection(expect):
+        failed.append('part of the command output was lost')
     if 'exit_code' in expect and report.get('exit_code') != expect['exit_code']:
         failed.append(f"exit code {report.get('exit_code')} (expected {expect['exit_code']})")
     if isinstance(expect.get('contains'), str) and expect['contains'] not in output:
@@ -92,6 +117,6 @@ def check_expect(expect, report):
         failed.append(f"output contains {expect['not_contains']!r}")
     if expect.get('tests_pass') is True:
         tests_run, failures = parse_counts(output)
-        if report.get('exit_code') != 0 or failures or tests_run == 0:
+        if report.get('exit_code') != 0 or not execution_evidence(output, tests_run, failures):
             failed.append('tests did not pass')
     return not failed, failed

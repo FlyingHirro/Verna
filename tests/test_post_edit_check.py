@@ -33,7 +33,8 @@ class CheckerTests(_TempDir):
     @unittest.skipUnless(PYRIGHT, 'pyright not installed')
     def test_python_undefined_name_is_an_error_with_line(self):
         path = self.write('m.py', 'x = 1\nprint(y)\n')
-        report = run_check(path, timeout=120)
+        with patch.object(post_edit_check, '_ruff_path', return_value=None):
+            report = run_check(path, timeout=120)
         self.assertEqual(report['status'], 'ok')
         self.assertEqual([(e['line'], e['rule']) for e in report['errors']], [(2, 'reportUndefinedVariable')])
 
@@ -112,14 +113,14 @@ class TrackTests(_TempDir):
         with track('file_ops', args, cache) as attach:
             return attach(file_ops.run(args))
 
-    @unittest.skipUnless(PYRIGHT, 'pyright not installed')
+    @unittest.skipUnless(post_edit_check._ruff_path(), 'ruff not installed')
     def test_edit_introducing_error_reports_only_it(self):
         path = self.write('m.py', 'import os\nprint(undefined_a)\n')
         args = {'action': 'edit', 'path': str(path), 'find': 'import os', 'replacement': 'import os\nprint(undefined_b)'}
         out = tool_result.normalize(self.run_tracked(args, post_edit_check.BaselineCache()))
         d = out['data']['diagnostics']
-        self.assertEqual((d['status'], [e['message'].split('"')[1] for e in d['new']], d['preexisting_count']),
-                         ('new_errors', ['undefined_b'], 1))
+        self.assertEqual((d['status'], [(e['rule'], e['line']) for e in d['new']], d['preexisting_count']),
+                         ('new_errors', [('F821', 2)], 1))
 
     def test_failed_dry_run_and_unchecked_files_are_untouched(self):
         from tools.post_edit_check import track

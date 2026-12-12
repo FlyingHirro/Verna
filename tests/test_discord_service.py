@@ -1,6 +1,5 @@
 import asyncio
 import os
-from pathlib import Path
 import tempfile
 import threading
 from types import SimpleNamespace as Obj
@@ -310,7 +309,9 @@ class PolicyTests(unittest.TestCase):
             api = Mock()
             window = Obj(events=Obj(loaded=Event(), closing=Event()))
 
-            def run_ui():
+            def run_ui(**options):
+                expected = {} if ui.desktop_os.WINDOWS else {'gui': 'gtk', 'icon': str(ui.desktop_os.ICON)}
+                self.assertEqual(options, expected)
                 # The synchronous closing hook runs while the UI still exists.
                 for handler in window.events.closing.handlers:
                     handler()

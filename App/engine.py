@@ -125,8 +125,9 @@ class VernaEngine(WorkspaceFeatures):
         return core
 
     def listar_conversas(self):
-        from tools.workspace_store import project_for
-        return [{**item, 'project_id': project_for(item['id'])} for item in conversation_store.listar_conversas()]
+        from tools.workspace_store import project_members
+        links, _ = project_members(None)
+        return [{**item, 'project_id': links.get(item['id'])} for item in conversation_store.listar_conversas()]
 
     def renomear_conversa(self, conversation_id, titulo):
         conversation_store.renomear_conversa(conversation_id, titulo)
