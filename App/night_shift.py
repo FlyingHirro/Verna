@@ -374,7 +374,8 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
     """Replay one case; the result row of the report."""
     result = {'case': case.get('id'), 'request': _excerpt(case.get('request'), 120), 'passed': False,
               'seconds': 0.0, 'rounds': None, 'output_tokens': None, 'tool_failures': None,
-              'status': None, 'grader_exit': None, 'same_files': None, 'baseline': None, 'error': None}
+              'status': None, 'grader_exit': None, 'same_files': None, 'baseline': None, 'error': None,
+              'verdict': 'error', 'tests_passed': None, 'tests_run': None}
     started = time.monotonic()
     if not case.get('repo') or not case.get('commit'):
         result['error'] = 'The case names no repository or commit; keep the task again.'
@@ -393,6 +394,9 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
         if result['error']:
             return result
         folder = tree / case['subfolder'] if case.get('subfolder') else tree
+        grader = case.get('grader') or {}
+        hashes = grader.get('hashes') or {}
+        initial = {path: file_hash(tree / path) for path in hashes}
         try:
             stats = runner(case, folder, timeout) or {}
         except Exception as exc:  # The harness crashed: still grade what it left.
@@ -403,9 +407,9 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
                 result[key] = stats[key]
         if isinstance(case.get('baseline'), dict):
             result['baseline'] = case['baseline']
-        grader = case.get('grader') or {}
-        hashes = grader.get('hashes') or {}
-        result['same_files'] = bool(hashes) and all(file_hash(tree / path) == digest for path, digest in hashes.items())
+        final = {path: file_hash(tree / path) for path in hashes}
+        result['same_files'] = bool(hashes) and final == hashes
+        result['changed_targets'] = initial != final
         argv = grader_argv(grader.get('command') or '', case.get('folder') or folder)
         if not argv:
             result['error'] = result['error'] or 'The case has no test command.'
@@ -416,13 +420,32 @@ def replay_case(case, runner, timeout=CASE_TIMEOUT):
                                   timeout=GRADER_TIMEOUT, stdin=subprocess.DEVNULL,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             result['grader_exit'] = proc.returncode
-            result['passed'] = proc.returncode == 0
+            from tools.test_receipts import parse_counts, execution_evidence
+            output = proc.stdout + '\n' + proc.stderr
+            count, failures = parse_counts(output)
+            result['tests_run'] = count
+            result['tests_passed'] = proc.returncode == 0 and execution_evidence(output, count, failures)
+            # A green suite alone does not prove the feature. Without an independent
+            # task-specific check, different solutions need review, not a failing grade.
+            if result['error']:
+                result['verdict'] = 'error'
+            elif result['status'] != 'completed' or proc.returncode or failures:
+                result['verdict'] = 'failed'
+            elif (not result['tests_passed'] or not result['same_files'] or not result['changed_targets']
+                  or case.get('task_status', 'completed') != 'completed'):
+                result['verdict'] = 'inconclusive'
+            else:
+                result['verdict'] = 'passed'
+                result['passed'] = True
             if proc.returncode:
                 result['grader_output'] = _tail(proc.stdout + proc.stderr)
         except subprocess.TimeoutExpired:
             result['error'] = result['error'] or f'The test command ran over {GRADER_TIMEOUT} s.'
         except (OSError, ValueError) as exc:
             result['error'] = result['error'] or f'Could not run the test command: {exc}'
+        return result
+    except (OSError, ValueError) as exc:
+        result['error'] = result['error'] or f'Could not inspect the replay: {exc}'
         return result
     finally:
         result['seconds'] = round(time.monotonic() - started, 3)
@@ -484,7 +507,9 @@ def run_replay(limit=None, case_id=None, runner=None, root=None, out=None, timeo
     report['finished'] = datetime.now().isoformat(timespec='seconds')
     rounds = [row['rounds'] for row in rows if isinstance(row.get('rounds'), int)]
     failures = [row['tool_failures'] for row in rows if isinstance(row.get('tool_failures'), int)]
-    report['summary'] = {'passed': sum(bool(row['passed']) for row in rows), 'total': len(rows),
+    report['summary'] = {'inconclusive': sum(row['verdict'] == 'inconclusive' for row in rows),
+                         'errors': sum(row['verdict'] == 'error' for row in rows),
+                         'passed': sum(bool(row['passed']) for row in rows), 'total': len(rows),
                          'seconds': round(sum(row['seconds'] for row in rows), 3),
                          'output_tokens': sum(tokens) if tokens else None,
                          'rounds': sum(rounds) if rounds else None,
@@ -558,8 +583,11 @@ def _screen(report, previous, path):
         if isinstance(baseline, dict) and isinstance(baseline.get('commands'), int):
             parts.append(f"kept task: {baseline['commands']} commands")
         if not row['passed']:
-            parts.append(row.get('error') or f"tests exit {row.get('grader_exit')}")
-        lines.append(f"  {'PASS' if row['passed'] else 'FAIL'}  {row['case']}  {' · '.join(parts)}  "
+            parts.append(row.get('error') or f"runner {row.get('status')}, tests exit {row.get('grader_exit')}")
+            if row['verdict'] == 'inconclusive':
+                parts.append('check test execution and saved task outputs')
+        label = {'passed': 'PASS', 'failed': 'FAIL', 'error': 'ERROR', 'inconclusive': 'INCONCLUSIVE'}[row['verdict']]
+        lines.append(f"  {label}  {row['case']}  {' · '.join(parts)}  "
                      f"{_excerpt(row.get('request'), 50)}")
     if len(rows) > SUMMARY_ROWS:
         lines.append(f'  … {len(rows) - SUMMARY_ROWS} more in the report')

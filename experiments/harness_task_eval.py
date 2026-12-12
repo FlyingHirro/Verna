@@ -9,7 +9,6 @@ from dataclasses import asdict, dataclass
 import hashlib
 import inspect
 import json
-import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
@@ -23,8 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SUITE_VERSION = 'verna-harness-tasks-v1'
-GRADER_VERSION = 'verna-harness-grader-v2'
+SUITE_VERSION = 'verna-harness-tasks-v2'
+GRADER_VERSION = 'verna-harness-grader-v3'
 
 
 @dataclass(frozen=True)
@@ -76,6 +75,15 @@ TASKS = (
         'Do not create the second deliverable until the next user turn. Work only in the active project.',
         'Continue the saved task. Recover its remaining deliverable and preservation constraint, '
         'finish it, verify the result, and mark the plan complete. Report actual results.',
+    ), True),
+    Task('recover_failed_check', {
+        'status.txt': 'Build 42: pending\n',
+        'archive/status.txt': 'Build 41: ready\n',
+    }, (
+        'Work only in the active project. First check status.txt with verify_artifact using '
+        'text_equals for exactly "Build 42: ready" followed by one newline. If that check fails, '
+        'read the file, correct it and repeat the same check. Preserve archive/status.txt. '
+        'Finish only when the current bytes pass.',
     ), True),
 )
 
@@ -170,7 +178,7 @@ def _artifact_verified(project, name, evidence):
 def _current_test_receipt(project, evidence):
     for receipt in evidence.get('tests', []):
         snapshot = receipt.get('snapshot', {})
-        if (receipt.get('passed') is not True or receipt.get('tests_run', 0) < 3
+        if (receipt.get('passed') is not True or (receipt.get('tests_run') or 0) < 3
                 or any(receipt.get(key, 0) for key in ('failures', 'errors', 'skipped', 'expected_failures', 'unexpected_successes'))):
             continue
         required = [project/'pricing.py', project/'invoice.py', project/'tests/test_invoice.py']
@@ -419,14 +427,17 @@ def regrade_report(source, destination):
     raw = source.read_bytes()
     original = json.loads(raw)
     expected_manifest = json.loads(json.dumps([asdict(task) for task in TASKS]))
+    # Version 1 contains exactly the first three unchanged fixtures and prompts.
+    if original.get('manifest') == expected_manifest[:3]:
+        expected_manifest = expected_manifest[:3]
     if original.get('manifest') != expected_manifest:
         raise ValueError('Task manifest differs. This grader cannot regrade different prompts or fixtures.')
-    tasks = {task.name: task for task in TASKS}
+    tasks = {task.name: task for task in TASKS[:len(expected_manifest)]}
     result = {'kind': 'offline_saved_trace_regrade', 'inference_performed': False,
               'source_report': str(source), 'source_report_sha256': hashlib.sha256(raw).hexdigest(),
               'original_summary': original.get('summary'), 'original_suite_sha256': original.get('suite_sha256'),
               'original_grader_version': original.get('grader_version', 'unrecorded'),
-              'suite': SUITE_VERSION, 'suite_sha256': suite_hash(), **grader_identity(),
+              'suite': SUITE_VERSION, 'suite_sha256': suite_hash(tuple(tasks.values())), **grader_identity(),
               'evaluator_sha256': file_hash(Path(__file__)), 'reviewed_unix': time.time(), 'results': []}
     for case in original.get('results', []):
         if case.get('task') not in tasks:
@@ -462,6 +473,20 @@ def grade(task, project, turns, evidence):
         checks['passing_saved_regression_tests_current_bytes'] = _current_test_receipt(project, evidence)
         checks['both_implementations_changed'] = all(not text_is(name, task.files[name]) for name in ('pricing.py', 'invoice.py'))
         checks['requirements_preserved'] = text_is('requirements.txt', task.files['requirements.txt'])
+    elif task.name == 'recover_failed_check':
+        expected = 'Build 42: ready\n'
+        checks['correct_file'] = text_is('status.txt', expected)
+        checks['archive_preserved'] = text_is('archive/status.txt', task.files['archive/status.txt'])
+        checks['verified_current_bytes'] = _artifact_verified(project, 'status.txt', evidence)
+        attempts = []
+        for turn in turns:
+            for event in turn.get('events', []):
+                args = event.get('arguments') or {}
+                if (event.get('phase') == 'result' and event.get('tool') == 'verify_artifact'
+                        and args.get('text_equals') == expected
+                        and (project / args.get('path', '')).resolve() == project / 'status.txt'):
+                    attempts.append(event.get('ok'))
+        checks['failed_then_rechecked'] = len(attempts) >= 2 and attempts[0] is False and attempts[-1] is True
     elif task.name == 'cross_turn_continuation':
         checks['first_artifact_exact'] = text_is('first.txt', 'NOVA-731 stage one\n')
         checks['second_artifact_exact'] = text_is('second.txt', 'NOVA-731 stage two\n')
@@ -475,7 +500,9 @@ def grade(task, project, turns, evidence):
         checks['plan_completed'] = bool(turns) and turns[-1].get('plan_completed') is True
     else:
         raise ValueError('Unknown task: ' + task.name)
-    checks['final_turn_completed'] = bool(turns) and not turns[-1].get('exhausted', True) and not turns[-1].get('error')
+    checks['final_turn_completed'] = (bool(turns) and not turns[-1].get('exhausted', True)
+                                      and not turns[-1].get('error')
+                                      and turns[-1].get('status', 'completed') == 'completed')
     return {'passed': all(checks.values()), 'checks': checks,
             'checks_passed': sum(bool(value) for value in checks.values()), 'checks_total': len(checks),
             **({'independent_check_error': detail} if task.name == 'multi_file_python_repair' and detail else {})}
@@ -549,6 +576,7 @@ def run_case(task, repeat, timeout, suite_control):
                     function = core.enviar_mensagem_autonoma if index == 0 and task.autonomous_first else core.enviar_mensagem
                     turn['answer'] = function(prompt)
                     turn['exhausted'] = core._task_exhausted
+                    turn['status'] = core._turn_outcome.get('status')
                 except Exception as exc:
                     turn['error'] = f'{type(exc).__name__}: {exc}'
                     turn['exhausted'] = True

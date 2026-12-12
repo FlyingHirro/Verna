@@ -42,7 +42,9 @@ class NightShiftMetrics(unittest.TestCase):
                                         out=captured.append, timeout=30)
         self.assertEqual(report['summary']['rounds'], 3)
         self.assertEqual(report['summary']['tool_failures'], 2)
-        self.assertEqual(report['summary']['passed'], 1)
+        # The stub exits zero but the worktree already matched and no tests ran.
+        self.assertEqual(report['summary']['passed'], 0)
+        self.assertEqual(report['summary']['inconclusive'], 1)
         row = report['cases'][0]
         self.assertEqual(row['baseline']['commands'], 7)
         self.assertTrue(row['same_files'])
