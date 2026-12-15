@@ -136,6 +136,28 @@ class ContextContinuityTests(unittest.TestCase):
         resumed._run_recorded_tool('verify_artifact', verify, lambda: resumed._executar_uma_chamada('verify_artifact', verify))
         self.assertEqual(resumed._failed_mutations, {})
 
+    def test_a_test_run_stopped_before_resume_does_not_lock_run_tests(self):
+        # A stopped turn kills run_tests (exit -15). On resume the only way out the refusal
+        # names is a passing run_tests, so refusing run_tests itself left no way forward.
+        core = self.core(); core._begin_task_turn('Fix it and run the tests')
+        stopped = {'runner': 'python', 'start_dir': 'tests', 'pattern': '*test*.py'}
+        core._run_recorded_tool('run_tests', stopped, lambda: tool_result.dumps(
+            {'exit_code': -15, 'running': False, 'stderr': 'BrokenPipeError'}, 'error'))
+        self.assertTrue(core._failed_mutations)
+        core._save_task_checkpoint('paused', snapshot=True)
+        resumed = self.core(); resumed._begin_task_turn('Continue')
+        self.assertTrue(resumed._restart_pending_mutations)
+        for args in (stopped, {'runner': 'node', 'start_dir': 'tests', 'pattern': 'qol.test.mjs'}):
+            with self.subTest(args=args), \
+                 patch.object(resumed, '_executar_operacao',
+                              return_value=tool_result.dumps({'exit_code': 0}, 'ok')) as run:
+                result = resumed._executar_uma_chamada('run_tests', args)
+                self.assertNotEqual(tool_result.normalize(result)['status'], 'blocked', result)
+                run.assert_called_once()
+        resumed._run_recorded_tool('run_tests', stopped, lambda: tool_result.dumps({'exit_code': 0}, 'ok'))
+        self.assertEqual(resumed._failed_mutations, {})
+        self.assertEqual(resumed._restart_pending_mutations, set())
+
     def test_compaction_preserves_structured_handoff_and_valid_tool_groups(self):
         core = self.core(); core._begin_task_turn('Inspect the actual files')
         core.max_historico_tokens = 6250
