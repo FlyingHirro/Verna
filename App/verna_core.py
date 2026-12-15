@@ -1950,8 +1950,11 @@ class VernaCore(ToolOutcomesMixin, ContextBudgetMixin, DeliveryChecksMixin, Task
         # approval, and a success clears the record), but after a restart the
         # restored entry must not be blindly replayed: only a verification
         # receipt (verify_artifact/run_tests) or a confirmed same-target
-        # success clears it.
-        if isinstance(args, dict) and self._mutation_key(nome, args) in self._restart_pending_mutations:
+        # success clears it. Idempotent checks are exempt: run_tests is the very receipt that
+        # clears the entry, and every run_tests call shares one key, so refusing it would
+        # lock all test runs for the rest of the task.
+        if (isinstance(args, dict) and nome not in _IDEMPOTENT_TOOLS
+                and self._mutation_key(nome, args) in self._restart_pending_mutations):
             return tool_result.dumps('Not run: this call failed before the task was resumed and may have '
                                      'changed something. Verify files with verify_artifact. For uncertain external '
                                      'effects, stop and report the unresolved action to the user.',
