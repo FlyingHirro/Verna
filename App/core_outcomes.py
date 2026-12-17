@@ -2,6 +2,7 @@
 import json
 import os
 import re
+from pathlib import Path
 
 from tools import action_log, operation_guard, permissions, tool_result
 from tools.registry import requer_confirmacao
@@ -11,6 +12,79 @@ from tools.run_tests import take_receipt
 # Windows, a /path elsewhere (not the // of a URL).
 OUTPUT_PATH_IN_TEXT = (r'[A-Za-z]:[\\/][^\r\n<>"|]+' if os.name == 'nt'
                        else r'(?<![\w:/.~-])/[^\r\n<>"|]+')
+
+_BASH_LINE = re.compile(r'^(?:\S*/)?(?:bash|sh): (?:-c: )?line (\d+): (.*)$')
+# A line that bash rejected as "command not found" did nothing only if no other part of it
+# could act: a redirect opens its file and a separator starts another command first.
+_SHELL_ACTIVE = re.compile(r'[;&|<>`$(){}\\]')
+
+
+def _python_never_compiled(args, data):
+    """execute_code python whose script did not compile: Python ran none of it.
+
+    A SyntaxError raised while running (compile(), an import) comes with a traceback.
+    """
+    stderr = str(data.get('stderr') or '')
+    return (args.get('language') == 'python' and data.get('exit_code') == 1 and 'Traceback' not in stderr
+            and re.search(r'^(?:SyntaxError|IndentationError|TabError): ', stderr, re.M) is not None)
+
+
+def _bash_never_ran(code, data):
+    """bash -c text that stopped at a syntax error before anything could act.
+
+    Bash parses a whole line before running it, so an error on line N means lines 1..N-1
+    ran. Those count as harmless only when bash reported each as "command not found" (the
+    usual Python-sent-to-bash case) and nothing on them could act anyway.
+    """
+    if data.get('exit_code') != 2 or str(data.get('stdout') or '').strip():
+        return False
+    error_line, missing = None, set()
+    for line in str(data.get('stderr') or '').splitlines():
+        match = _BASH_LINE.match(line.strip())
+        if not match:
+            continue
+        number, message = int(match[1]), match[2]
+        if message.startswith('syntax error'):
+            opened = re.search(r'command on line (\d+)', message)
+            if 'unexpected end of file' in message and not opened:
+                return False  # an unclosed quote or block: where it began is unknown
+            start = int(opened[1]) if opened else number
+            error_line = start if error_line is None else min(error_line, start)
+        elif message.endswith(': command not found'):
+            missing.add(number)
+    if error_line is None:
+        return False
+    for number, line in enumerate(code.splitlines()[:error_line - 1], 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        if number not in missing or _SHELL_ACTIVE.search(stripped):
+            return False
+    return True
+
+
+def changed_nothing(name, args, outcome):
+    """A failure that could not have changed anything, though the program or tool started."""
+    if not isinstance(args, dict) or outcome['ok']:
+        return False
+    data = outcome.get('data')
+    if name in {'execute_code', 'run_command'} and isinstance(data, dict) and not data.get('running'):
+        if any(data.get(flag) for flag in ('timed_out', 'cancelled', 'terminated')):
+            return False
+        if name == 'execute_code' and _python_never_compiled(args, data):
+            return True
+        text = args.get('code') if name == 'execute_code' else args.get('command')
+        shell_text = name == 'run_command' or args.get('language') == 'shell'
+        return shell_text and isinstance(text, str) and _bash_never_ran(text, data)
+    if name == 'file_ops' and args.get('action') in {'write', 'append', 'edit'} and not outcome.get('effects'):
+        # These only ever write their own target: if it does not exist after the failure,
+        # nothing was written. Relative paths resolve against a cwd not known here.
+        path = args.get('path')
+        if isinstance(path, str) and path.strip():
+            target = Path(path).expanduser()
+            return target.is_absolute() and not os.path.lexists(target)
+    return False
+
 
 class ToolOutcomesMixin:
     def _record_tool_outcome(self, nome, args, resultado, action_id, mutating):
@@ -97,8 +171,8 @@ class ToolOutcomesMixin:
                 self._restart_pending_mutations.discard(target)
             elif outcome['status'] in {'blocked', 'declined'}:
                 pass  # A refusal cannot settle an older, attempted mutation.
-            elif self._never_ran(nome, outcome):
-                pass  # Bad arguments or a program that never started: nothing to resolve.
+            elif self._never_ran(nome, outcome) or changed_nothing(nome, args, outcome):
+                pass  # Bad arguments, a program that never started or text it never ran: nothing to resolve.
             else:
                 self._failed_mutations[target] = self._failure_entry(nome, args, outcome)
         if outcome['ok'] and not self._tainted and permissions.taints(nome, args, self._permission_workspace()

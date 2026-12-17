@@ -19,7 +19,7 @@ def command_result(exit_code, error=None, **extra):
     return tool_result.dumps(data, 'error')
 
 
-class GateTests(unittest.TestCase):
+class CoreCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -33,6 +33,8 @@ class GateTests(unittest.TestCase):
     def record(self, name, args, result):
         self.core._record_tool_outcome(name, args, result, None, True)
 
+
+class GateTests(CoreCase):
     def test_refused_arguments_are_not_failed_changes(self):
         from tools.registry import dispatch
         result = dispatch('file_ops', {'action': 'edit', 'edits': [{'find': 'a', 'replacement': 'b'}]})
@@ -64,6 +66,86 @@ class GateTests(unittest.TestCase):
         with patch('App.core_outcomes.take_receipt', return_value=receipt):
             self.core._record_tool_outcome('run_tests', {}, tool_result.dumps({'receipt_id': 'r1'}), None, False)
         self.assertEqual(len(self.core._failed_mutations), 2)
+
+
+class NothingRanTests(CoreCase):
+    """Failures where the program refused the text before running any of it: no rerun can clear them."""
+
+    def test_python_that_does_not_compile_is_not_a_failed_change(self):
+        code = 'ls -la /tmp; echo "---"'
+        stderr = ('  File "/tmp/verna-code-x/snippet.py", line 1\n    ls -la /tmp; echo "---"\n'
+                  '          ^\nSyntaxError: invalid syntax\n')
+        self.record('execute_code', {'language': 'python', 'code': code},
+                    command_result(1, 'exit code 1: SyntaxError: invalid syntax', stderr=stderr))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_a_syntax_error_raised_while_running_still_counts(self):
+        stderr = ('Traceback (most recent call last):\n  File "/tmp/snippet.py", line 2, in <module>\n'
+                  '    compile("(", "x", "exec")\n  File "x", line 1\n    (\n    ^\nSyntaxError: unexpected EOF\n')
+        self.record('execute_code', {'language': 'python', 'code': 'open("x", "w")\ncompile("(", "x", "exec")'},
+                    command_result(1, stderr=stderr))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+
+    def test_python_syntax_errors_from_a_shell_command_still_count(self):
+        stderr = '  File "build.py", line 9\n    x = (\n        ^\nSyntaxError: unexpected EOF\n'
+        self.record('execute_code', {'language': 'shell', 'code': 'rm -rf out; python build.py'},
+                    command_result(1, stderr=stderr))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+
+    def test_bash_that_does_not_parse_on_its_first_line_is_not_a_failed_change(self):
+        code = "const { chromium } = require('playwright');"
+        stderr = ("/usr/bin/bash: -c: line 1: syntax error near unexpected token `('\n"
+                  f"/usr/bin/bash: -c: line 1: `{code}'\n")
+        self.record('execute_code', {'language': 'shell', 'code': code}, command_result(2, stderr=stderr))
+        self.record('run_command', {'command': code}, command_result(2, stderr=stderr))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_an_unclosed_construct_opened_on_the_first_line_never_ran(self):
+        stderr = "bash: -c: line 2: syntax error: unexpected end of file from `(' command on line 1\n"
+        self.record('run_command', {'command': 'rm -rf build; ('}, command_result(2, stderr=stderr))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_python_sent_to_bash_ran_nothing_but_missing_commands(self):
+        code = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    p.start()'
+        stderr = ('/usr/bin/bash: line 1: from: command not found\n'
+                  "/usr/bin/bash: -c: line 2: syntax error near unexpected token `('\n"
+                  "/usr/bin/bash: -c: line 2: `with sync_playwright() as p:'\n")
+        self.record('execute_code', {'language': 'shell', 'code': code}, command_result(2, stderr=stderr))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_lines_that_ran_before_a_later_syntax_error_still_count(self):
+        stderr = "bash: -c: line 2: syntax error near unexpected token `('\nbash: -c: line 2: `foo('\n"
+        self.record('run_command', {'command': 'rm -f data.db\nfoo('}, command_result(2, stderr=stderr))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+
+    def test_a_missing_command_with_a_redirect_still_counts(self):
+        # The shell opens (and truncates) the file before it looks the command up.
+        stderr = ('bash: line 1: from: command not found\n'
+                  "bash: -c: line 2: syntax error near unexpected token `('\nbash: -c: line 2: `f('\n")
+        self.record('run_command', {'command': 'from x > notes.txt\nf('}, command_result(2, stderr=stderr))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+
+    def test_a_file_edit_that_left_no_file_changed_nothing(self):
+        (self.root / 'test_scene.py').write_text('x')
+        bad = str(self.root / 'test_scene.py' / 'tests' / 'test_scene.py')
+        crash = tool_result.dumps("Error running tool 'file_ops': NotADirectoryError: [Errno 20] Not a directory",
+                                  'error')
+        self.record('file_ops', {'action': 'edit', 'path': bad, 'edits': [{'find': 'a', 'replacement': 'b'}]},
+                    crash)
+        self.record('file_ops', {'action': 'write', 'path': str(self.root / 'nope' / 'a.txt'), 'text': 'x'},
+                    tool_result.dumps('Error running tool: OSError', 'error'))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_file_failures_that_may_have_changed_something_still_count(self):
+        existing = self.root / 'kept.txt'
+        existing.write_text('x')
+        self.record('file_ops', {'action': 'edit', 'path': str(existing), 'edits': [{'find': 'a', 'replacement': 'b'}]},
+                    tool_result.dumps('Error running tool: OSError', 'error'))
+        self.record('file_ops', {'action': 'delete', 'path': str(self.root / 'gone.txt')},
+                    tool_result.dumps('Error running tool: OSError', 'error'))
+        self.record('file_ops', {'action': 'write', 'path': 'relative.txt', 'text': 'x'},
+                    tool_result.dumps('Error running tool: OSError', 'error'))
+        self.assertEqual(len(self.core._failed_mutations), 3)
 
 
 class LegacyCheckpoints(unittest.TestCase):

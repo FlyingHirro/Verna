@@ -257,11 +257,11 @@ class HarnessHardeningTests(unittest.TestCase):
 
     def test_recovered_mutation_clears_failure_on_same_target(self):
         core=VernaCore(None,persistir=False,confirm=lambda *_:True);core._project_folder=str(self.root)
-        path=self.root/'state.txt'
+        path=self.root/'state.txt';path.write_text('kept')  # an edit on a missing file changes nothing
         bad={'action':'edit','path':str(path),'find':'old','replacement':'new'}
         core._run_recorded_tool('file_ops',bad,lambda:core._executar_uma_chamada('file_ops',bad))
         self.assertTrue(core._failed_mutations)
-        good={'action':'write','path':str(path),'text':'new'}
+        good={'action':'write','path':str(path),'text':'new','overwrite':True}
         core._run_recorded_tool('file_ops',good,lambda:core._executar_uma_chamada('file_ops',good))
         self.assertEqual(core._failed_mutations,{})
 

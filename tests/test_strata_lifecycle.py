@@ -300,6 +300,19 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(info['context'], 32768)
         self.assertEqual(info['model'], '')
 
+    def test_a_model_defaulting_to_its_deepest_level_starts_at_a_moderate_one(self):
+        from App.verna_core import VernaCore, opcoes_nivel_thinking
+        from tools.inference_support import default_thinking
+        info = {'thinking_values': [False, 'low', 'high', 'xhigh'], 'thinking_default': 'xhigh', 'context': 262144}
+        with patch('tools.inference_backend.metadata', return_value=info):
+            options = opcoes_nivel_thinking()
+            self.assertEqual(next(o['value'] for o in options if o['default']), 'alto')
+            self.assertEqual(VernaCore(None, persistir=False)._opcoes_thinking(), ('high', 262144))
+            chosen = VernaCore(None, persistir=False, nivel_thinking='muito_alto')
+            self.assertEqual(chosen._opcoes_thinking(), ('xhigh', 262144))  # a picked level still wins
+        self.assertEqual(default_thinking([False, 'low', 'medium', 'high', 'xhigh'], 'xhigh'), 'medium')
+        self.assertEqual(default_thinking([False, True], True), True)
+
     def test_single_entry_file_from_older_versions_is_still_read(self):
         from tools.strata_backend import factory
         factory._remembered_path().write_text(json.dumps(
