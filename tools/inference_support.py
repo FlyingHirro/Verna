@@ -155,11 +155,21 @@ class MeasuredClient:
         return request
 
 
+# Verna's own default level, ahead of the model's: some presets default to their deepest
+# level (Qwen4 35B: xhigh), which spent minutes thinking over one-line edits on every turn.
+PREFERRED_THINKING = ('medium', 'high')
+
+
+def default_thinking(values, model_default):
+    """The level used when the person has not picked one the model offers."""
+    return next((level for level in PREFERRED_THINKING if level in values), model_default)
+
+
 def backend_thinking_options(model):
     from tools.inference_backend import metadata
     info = metadata(model)
     values = info['thinking_values']
-    default = info.get('thinking_default', True)
+    default = default_thinking(values, info.get('thinking_default', True))
     labels = {False: ('desligado', 'Desligado'), True: ('ligado', 'Ligado'),
               'low': ('baixo', 'Baixo'), 'medium': ('medio', 'Médio'),
               'high': ('alto', 'Alto'), 'xhigh': ('muito_alto', 'Muito alto'), 'max': ('maximo', 'Máximo')}

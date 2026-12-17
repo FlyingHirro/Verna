@@ -94,7 +94,8 @@ class RecoveryTests(unittest.TestCase):
     def test_an_active_create_tool_skill_uses_code_generation_settings(self):
         metadata = {'thinking_values': [False, 'low', 'medium', 'high'], 'thinking_default': True, 'context': 8192}
         for method in ('enviar_mensagem', 'enviar_mensagem_autonoma'):
-            for level, expected in (('ligado', True), ('desligado', False), ('baixo', 'low')):
+            # This model offers no plain "on", so "ligado" takes Verna's default level.
+            for level, expected in (('ligado', 'medium'), ('desligado', False), ('baixo', 'low')):
                 with self.subTest(method=method, level=level):
                     core = VernaCore(None, persistir=False, nivel_thinking=level)
                     core._active_skills['create-tool'] = {'name': 'create-tool', 'description': '', 'content': ''}

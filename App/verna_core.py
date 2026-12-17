@@ -13,7 +13,7 @@ from pathlib import Path
 from tools.registry import TOOLS, dispatch
 from tools import conversation_store, action_log
 
-from tools.inference_support import inference_client, INFERENCE_ERRORS, backend_thinking_options
+from tools.inference_support import inference_client, INFERENCE_ERRORS, backend_thinking_options, default_thinking
 from tools.tool_protocol import json_tool_payload, decode_json_tool_response, validate_arguments, PartialResponseDecoder
 from tools.tool_call_recovery import recover_tool_calls
 from tools.tool_input_repair import repair as repair_tool_input
@@ -830,7 +830,7 @@ class VernaCore(ToolOutcomesMixin, ContextBudgetMixin, DeliveryChecksMixin, Task
         from tools.inference_backend import metadata
         info = metadata(MODELO)
         values = info['thinking_values']
-        default = info.get('thinking_default', True if True in values else values[-1])
+        default = default_thinking(values, info.get('thinking_default', True if True in values else values[-1]))
         return (config['think'] if config['think'] in values else default), info['context']
 
     def _generation_options(self, budget, creating=False):

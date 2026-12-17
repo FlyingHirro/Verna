@@ -59,7 +59,8 @@ class StrataManagedClient:
         think, values = request.get('think'), runtime['thinking_values']
         accepted = think in values or (think is True and 'medium' in values)
         if think is not None and not accepted:
-            request['think'] = runtime['thinking_default']
+            from tools.inference_support import default_thinking
+            request['think'] = default_thinking(values, runtime['thinking_default'])
         return request
 
     def _call(self, kwargs):
