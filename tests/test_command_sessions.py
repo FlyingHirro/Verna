@@ -86,19 +86,43 @@ class CommandSessionTests(unittest.TestCase):
         self.assertEqual(value['stdout_page']['dropped_chars'], 10004 - 128)
         self.assertTrue(value['stdout'].endswith('TAIL'))
 
-    def test_session_is_inaccessible_from_another_execution_control(self):
+    def test_a_session_of_another_conversation_is_inaccessible(self):
+        # B75's one rule: sessions are reachable from any turn of the SAME conversation,
+        # never from another conversation's, and poll/terminate agree on both.
+        self.control.info = {'conversation_id': 'chat-a'}
         value = self.command("import time;time.sleep(30)", yield_time_ms=0)
-        with execution.scope(execution.ExecutionControl()):
-            with self.assertRaisesRegex(ValueError, 'Unknown or expired'):
-                self.poll(value['session_id'], yield_time_ms=0)
+        other = execution.ExecutionControl()
+        other.info = {'conversation_id': 'chat-b'}
+        with execution.scope(other):
+            for action in ('poll', 'terminate'):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'another conversation'):
+                    process_session.run({'session_id': value['session_id'], 'action': action, 'yield_time_ms': 0})
+        self.assertIn(value['session_id'], process_session.active_sessions())
 
-    def test_session_from_an_ended_turn_says_to_run_the_command_again(self):
+    def test_a_later_turn_can_poll_and_terminate_a_session_from_an_ended_turn(self):
+        # B75: a watch started in one turn can be picked up by the next; poll and
+        # terminate behave identically for it.
         earlier = execution.ExecutionControl()
         with execution.scope(earlier):
-            value = self.command("print('done')")
-        earlier.closed.set()
-        with self.assertRaisesRegex(ValueError, 'earlier turn.*Run the command again'):
-            self.poll(value['session_id'], yield_time_ms=0)
+            value = self.command("import time;time.sleep(30)", yield_time_ms=0)
+        earlier.closed.set()  # the turn ended normally
+        with execution.scope(execution.ExecutionControl()):
+            alive = self.poll(value['session_id'], yield_time_ms=0)
+            self.assertTrue(alive['running'], alive)
+            stopped = tool_result.normalize(process_session.run(
+                {'session_id': value['session_id'], 'action': 'terminate', 'yield_time_ms': 0}))
+        self.assertTrue(stopped['ok'], stopped)
+        self.assertTrue(stopped['data']['terminated'])
+
+    def test_poll_and_terminate_say_the_same_thing_about_a_gone_session(self):
+        messages = []
+        with execution.scope(execution.ExecutionControl()):
+            for action in ('poll', 'terminate'):
+                with self.subTest(action=action), self.assertRaises(ValueError) as gone:
+                    process_session.run({'session_id': 'f' * 32, 'action': action, 'yield_time_ms': 0})
+                messages.append(str(gone.exception))
+        self.assertEqual(len(set(messages)), 1, messages)
+        self.assertIn('Run the command again', messages[0])
 
     def test_local_timeout_kills_process_and_is_explicit(self):
         value = self.command("import time;time.sleep(30)", timeout=1)
@@ -136,10 +160,14 @@ class CommandSessionTests(unittest.TestCase):
         self.assertLess(time.monotonic() - before, 3)
         self.assertEqual(process_session.active_sessions(self.control), [])
 
-    def test_parent_closure_reaps_yielded_session(self):
+    def test_turn_closure_keeps_a_running_session_and_cancellation_reaps_it(self):
+        # B75: a normally ended turn no longer kills the command; cancellation and
+        # deadlines still do, promptly.
         value = self.command("import time;time.sleep(30)", yield_time_ms=20)
         self.control.closed.set()
         session = process_session._sessions[value['session_id']]
+        self.assertFalse(session.finished.wait(.3))
+        self.control.event.set()
         self.assertTrue(session.finished.wait(3))
         self.assertEqual(session.status, 'cancelled')
         self.assertIsNotNone(session.exit_code)

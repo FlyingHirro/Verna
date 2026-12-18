@@ -11,7 +11,7 @@ SCHEMA = {'type': 'function', 'function': {
                     'pending steps or explain an incomplete result before ending the task.'),
     'parameters': {'type': 'object', 'properties': {
         'outputs': {'type': 'array', 'maxItems': 256,
-                    'description': 'Expected output files relative to the project. Add before work. Omitting them later does not remove obligations.',
+                    'description': 'Expected output files relative to the project (or under ~ / $HOME, expanded at declaration). Add before work. Omitting them later does not remove obligations.',
                     'items': {'type': 'string', 'minLength': 1, 'maxLength': 900}},
         'explanation': {'type': 'string', 'maxLength': 1000},
         'plan': {'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': {
@@ -35,10 +35,17 @@ def validate(args):
     from pathlib import Path
     result = {'plan': plan, 'explanation': args.get('explanation', '').strip()}
     if 'outputs' in args:
-        if any(not name.strip() or Path(name).anchor or '..' in Path(name).parts or '\x00' in name
-               for name in args['outputs']):
-            raise ValueError('Expected outputs must be relative file paths.')
-        result['outputs'] = list(dict.fromkeys(args['outputs']))
+        # B74: '~' and $HOME are expanded when the core registers the outputs; rejecting or
+        # mis-resolving them later let a literal '~' directory appear inside the repo.
+        names = []
+        for name in args['outputs']:
+            text = name.strip()
+            if not text or '\x00' in name or '..' in Path(name).parts:
+                raise ValueError('Expected outputs must be non-empty file paths without "..".')
+            if Path(text).anchor and not (text.startswith('~') or '$HOME' in text):
+                raise ValueError('Expected outputs must be relative to the project, or start with ~ or $HOME.')
+            names.append(name)
+        result['outputs'] = list(dict.fromkeys(names))
     return result
 
 

@@ -18,6 +18,39 @@ _BASH_LINE = re.compile(r'^(?:\S*/)?(?:bash|sh): (?:-c: )?line (\d+): (.*)$')
 # could act: a redirect opens its file and a separator starts another command first.
 _SHELL_ACTIVE = re.compile(r'[;&|<>`$(){}\\]')
 
+# Programs whose non-zero exit is the answer they exist to give: grep exit 1 means "no match
+# found", diff exit 1 means "the files differ". The world did not change and the exact form
+# of the call can never succeed again, so these must never enter the failed-mutation
+# registry and block completion forever (B73). Any other program, exit code or stderr text
+# still counts as a failure.
+_INHERENT_ANSWER = {'grep', 'egrep', 'fgrep', 'rg', 'diff', 'cmp', 'comm'}
+
+
+def _inherent_answer(name, args, outcome):
+    """A failed command whose non-zero exit is a true answer, with no stderr explaining
+    anything else: a grep that found nothing found nothing."""
+    if not isinstance(args, dict) or outcome['ok']:
+        return False
+    data = outcome.get('data')
+    if not isinstance(data, dict) or data.get('exit_code') != 1:
+        return False
+    if any(data.get(flag) for flag in ('running', 'timed_out', 'cancelled', 'terminated')):
+        return False
+    if str(data.get('stderr') or '').strip():
+        return False
+    from App.verna_core import VernaCore
+    text = VernaCore._command_text(args)
+    if text is None:
+        return False
+    first = next((line for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')), '')
+    tokens = first.split()
+    if not tokens:
+        return False
+    program = tokens[0]
+    if '=' in program.split('/')[0]:  # a VAR=value prefix, e.g. LC_ALL=C grep ...
+        program = tokens[1] if len(tokens) > 1 else ''
+    return Path(program).name in _INHERENT_ANSWER
+
 
 def _python_never_compiled(args, data):
     """execute_code python whose script did not compile: Python ran none of it.
@@ -171,10 +204,26 @@ class ToolOutcomesMixin:
                 self._restart_pending_mutations.discard(target)
             elif outcome['status'] in {'blocked', 'declined'}:
                 pass  # A refusal cannot settle an older, attempted mutation.
-            elif self._never_ran(nome, outcome) or changed_nothing(nome, args, outcome):
-                pass  # Bad arguments, a program that never started or text it never ran: nothing to resolve.
+            elif (self._never_ran(nome, outcome) or changed_nothing(nome, args, outcome)
+                    or _inherent_answer(nome, args, outcome)):
+                pass  # Bad arguments, a program that never started, text it never ran, or an
+                # exit that is the command's true answer (B73): nothing to resolve.
             else:
-                self._failed_mutations[target] = self._failure_entry(nome, args, outcome)
+                entry = self._failure_entry(nome, args, outcome)
+                previous = self._failed_mutations.get(target)
+                if previous and (previous.get('status'), previous.get('fingerprint')) == (
+                        entry.get('status'), entry.get('fingerprint')):
+                    entry['repeats'] = previous.get('repeats', 1) + 1
+                self._failed_mutations[target] = entry
+        if outcome['ok'] and nome in {'run_command', 'execute_code'}:
+            # B73: a successful retry clears the failure even when the text differs in a
+            # harmless way ('|| true') or the retry ran through the other command tool.
+            command_fp = self._command_fingerprint(args)
+            if command_fp:
+                for key in [k for k, entry in self._failed_mutations.items()
+                            if isinstance(entry, dict) and entry.get('fingerprint') == command_fp]:
+                    self._failed_mutations.pop(key, None)
+                    self._restart_pending_mutations.discard(key)
         if outcome['ok'] and not self._tainted and permissions.taints(nome, args, self._permission_workspace()
                                                                    or self._working_folder()):
             self._tainted = True

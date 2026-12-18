@@ -1842,6 +1842,38 @@ class VernaCore(ToolOutcomesMixin, ContextBudgetMixin, DeliveryChecksMixin, Task
         if isinstance(args,dict):args=operation_guard.prepare(nome,self._project_arguments(nome,args))
         return hashlib.sha256(json.dumps([nome,args],sort_keys=True,default=str).encode()).hexdigest()
 
+    # B73: a command's identity for the completion gate — its text minus suffixes that only
+    # paper over a failure ("|| true"). Two forms of one command clear each other's
+    # failed-mutation entries, across run_command and execute_code alike.
+    _HARMLESS_SUFFIX = re.compile(r'(?:\s*(?:\|\||;|&&)\s*(?:true|:|exit 0))\s*$', re.IGNORECASE)
+
+    @classmethod
+    def _command_text(cls, args):
+        """The shell text or argv a command call runs, or None when there is none."""
+        if not isinstance(args, dict):
+            return None
+        text = args.get('command')
+        if not isinstance(text, str) or not text.strip():
+            argv = args.get('argv')
+            if isinstance(argv, list) and argv:
+                text = ' '.join(map(str, argv))
+        if (not isinstance(text, str) or not text.strip()) and args.get('language') == 'shell':
+            text = args.get('code')
+        return text.strip() if isinstance(text, str) and text.strip() else None
+
+    @classmethod
+    def _command_fingerprint(cls, args):
+        import hashlib
+        text = cls._command_text(args)
+        if text is None:
+            return None
+        while True:
+            stripped = cls._HARMLESS_SUFFIX.sub('', text).strip()
+            if stripped == text:
+                break
+            text = stripped
+        return hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()
+
     @staticmethod
     def _mutation_key(nome, args):
         target = args.get('path') or args.get('destination') or args.get('session_id') or args.get('action') or args.get('acao')
@@ -1880,11 +1912,14 @@ class VernaCore(ToolOutcomesMixin, ContextBudgetMixin, DeliveryChecksMixin, Task
         if not error and data.get('exit_code') is not None:
             error = f"exit code {data['exit_code']}"
         status = outcome['status']
-        return {'tool': nome, 'status': status,
-                'uncertain': nome not in _IDEMPOTENT_TOOLS and (status in {'timeout', 'cancelled'}
-                                                               or bool(outcome.get('effects'))),
-                'target': str(action_log.redact(str(label or '')))[:160],
-                'error': str(error or '')[:200], 'at': time.strftime('%Y-%m-%d %H:%M')}
+        entry = {'tool': nome, 'status': status,
+                 'uncertain': nome not in _IDEMPOTENT_TOOLS and (status in {'timeout', 'cancelled'}
+                                                                or bool(outcome.get('effects'))),
+                 'target': str(action_log.redact(str(label or '')))[:160],
+                 'error': str(error or '')[:200], 'at': time.strftime('%Y-%m-%d %H:%M')}
+        if nome in {'run_command', 'execute_code'}:
+            entry['fingerprint'] = VernaCore._command_fingerprint(args)
+        return entry
 
     # Bookkeeping the model never acts on: the action log (3-4K), failed attempts keyed by
     # 64-hex hashes (2.5K) and verification details made one update result 13.5K characters.
@@ -2133,9 +2168,16 @@ class VernaCore(ToolOutcomesMixin, ContextBudgetMixin, DeliveryChecksMixin, Task
             plan = validate(args)
             if plan.get('outputs') and self._verification is not None:
                 root = self._verification.root
-                paths = {(root / name).resolve() for name in plan['outputs']}
-                if any(not path.is_relative_to(root) or path.is_dir() for path in paths):
-                    raise ValueError('Outputs must be file paths inside the workspace.')
+                paths = set()
+                for name in plan['outputs']:
+                    # B74: expand ~ and $HOME here, at declaration. Resolved literally, a '~'
+                    # path once demanded a directory named '~' inside the git repo.
+                    expanded = Path(os.path.expandvars(name.strip())).expanduser()
+                    if expanded.as_posix().startswith('~'):
+                        raise ValueError(f'Cannot expand the home directory in an expected output: {name}')
+                    paths.add((root / expanded).resolve())
+                if any(path.is_dir() for path in paths):
+                    raise ValueError('Outputs must be file paths, not directories.')
                 if len(self._verification.required_outputs | set(map(str, paths))) > 256:
                     raise ValueError('Too many expected outputs.')
                 for path in paths:

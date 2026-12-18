@@ -1,4 +1,4 @@
-"""Bounded command sessions owned by the calling turn, with recoverable output."""
+"""Bounded command sessions owned by the conversation, with recoverable output."""
 import atexit
 import codecs
 import errno
@@ -33,8 +33,9 @@ POLL_MAX_MS = 120000
 
 SCHEMA = schema('process_session',
     'Read, send stdin to, or terminate a command session returned by run_command/execute_code. '
-    'Sessions belong to the current turn and stop when it ends or their timeout passes; '
-    'they need no keep-alive polling. Output is paginated; '
+    'A session lives until its command ends, you terminate it, or its hard timeout passes; a '
+    'later turn of the same conversation can poll, write, resize or terminate it, and finished '
+    'sessions stay readable for about 5 minutes. Output is paginated; '
     'poll until running=false and check exit_code before reporting completion.', {
         'session_id': prop(),
         'action': prop(enum=['poll', 'write', 'resize', 'terminate']),
@@ -176,9 +177,12 @@ class CommandSession:
                         self.stopped_by_request = self.termination_requested
                         break
                     if self.control is not None:
-                        self.control.check()
+                        reason = self.control.stopped()
+                        if reason:
+                            raise execution.OperationStopped(reason)
                     # No idle kill: the model may drive a yielded server through
-                    # other tools for long stretches. The turn and timeout bound it.
+                    # other tools for long stretches. Its own timeout bounds it; a
+                    # cancellation or deadline ends it, a normal turn end does not (B75).
                     if time.monotonic() - self.started >= self.timeout:
                         self.status = 'timeout'
                         break
@@ -283,7 +287,7 @@ def origin(identity):
     """Audit terminal polls against the original mutating operation."""
     with _lock:
         session = _sessions.get(identity)
-        if session is None or session.control is not execution.current():
+        if not _accessible(session):
             return None
         return copy.deepcopy(session.origin)
 
@@ -295,7 +299,7 @@ def retained_output(identity, *, with_loss=False):
     """
     with _lock:
         session = _sessions.get(identity)
-    if session is None:
+    if session is None or not _accessible(session):
         return None
     with session.lock:
         output = session.stdout.text_from(0), session.stderr.text_from(0)
@@ -415,8 +419,9 @@ def launch(argv, cwd, env, timeout, args, cleanup=None, origin_tool='run_command
         _prune()
         if sum(not s.finished.is_set() for s in _sessions.values()) >= MAX_SESSIONS:
             raise ValueError('Too many active command sessions; finish or terminate one first.')
-        # Finished sessions are bounded too; retain the most recently accessed. An ended
-        # turn's sessions are never read again, polled or not (a service stopped with its turn).
+        # Finished sessions are bounded too; retain the most recently accessed. Sessions
+        # outlive a normally ended turn until their command ends, so a watch started here
+        # can be polled from a later turn of the same conversation (B75).
         if len(_sessions) >= MAX_SESSIONS * 2:
             completed = sorted((s for s in _sessions.values() if s.finished.is_set() and (
                 s.terminal_reported or s.control is not None and s.control.closed.is_set())),
@@ -496,16 +501,27 @@ def _to_background(session):
         release_command_lease(token)
 
 
+def _accessible(session):
+    """The one lifetime rule for every action: a session is reachable from its own turn and
+    from any later turn of the same conversation, until it is pruned (B75). A control's info
+    names the conversation that owns the turn; sessions never cross conversations."""
+    if session is None:
+        return False
+    def owner(control):
+        return (getattr(control, 'info', None) or {}).get('conversation_id')
+    mine, theirs = owner(session.control), owner(execution.current())
+    return mine is None or theirs is None or mine == theirs
+
+
 def _expired_message(session):
-    """Say why the session is gone so the model re-runs the command instead of retrying the id."""
-    if session is not None and session.control is not None and session.control.closed.is_set():
-        why = 'it belonged to an earlier turn, and command sessions stop when their turn ends'
-    elif session is not None:
-        why = 'it belongs to another turn or agent'
-    else:
-        why = 'command sessions stop when the turn that started them ends'
-    return ('Unknown or expired command session for this turn: ' + why +
-            '. Run the command again instead of polling this session_id.')
+    """Say why the session is gone in one wording for every action, so the model re-runs
+    the command instead of retrying the id (B75: poll and terminate must agree)."""
+    if session is not None:
+        return ('Unknown or expired command session: it belongs to another conversation. '
+                'Run the command again instead of polling this session_id.')
+    return ('Unknown or expired command session: it never existed here, or its command ended '
+            'and its output was retained for about 5 minutes. Run the command again instead '
+            'of polling this session_id.')
 
 
 def run(args):
@@ -517,7 +533,7 @@ def run(args):
     with _lock:
         _prune()
         session = _sessions.get(identity)
-        if session is None or session.control is not execution.current():
+        if not _accessible(session):
             raise ValueError(_expired_message(session))
         session.last_access = time.monotonic()
     wait_ms = number(args, 'yield_time_ms', 1000, 0, POLL_MAX_MS, integer=True)

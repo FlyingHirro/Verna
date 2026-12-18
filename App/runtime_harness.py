@@ -191,8 +191,12 @@ class RuntimeHarness:
             try:
                 if control is not None:
                     control.closed.set()
-                    from tools.process_session import close_sessions
-                    close_sessions(control)
+                    if control.stopped():
+                        # A cancelled or timed-out turn ends its commands now. A turn that
+                        # finished normally leaves them running until they end, are
+                        # terminated or hit their timeout; later turns can poll them (B75).
+                        from tools.process_session import close_sessions
+                        close_sessions(control)
                     owner._pending_checks.clear()
                     if not turn_returned and not owner._turn_outcome:
                         owner._save_task_checkpoint('paused', snapshot=True)

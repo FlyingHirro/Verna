@@ -85,6 +85,8 @@ class DeliveryChecksMixin:
             except (TypeError, ValueError):
                 tool, target = entry.get('tool', '?'), key
             detail = entry.get('status', 'error') + (', effects unknown' if entry.get('uncertain') else '')
+            if entry.get('repeats', 1) > 1:
+                detail += f", seen {entry['repeats']} times"
             if entry.get('error'):
                 detail += ': ' + entry['error']
             when = f" at {entry['at']}" if entry.get('at') else ''

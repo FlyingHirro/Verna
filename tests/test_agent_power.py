@@ -199,8 +199,13 @@ class AgentPowerTests(unittest.TestCase):
                             for m in self.core.historico if m.get('role') == 'tool'))
 
     def test_cleanup_error_still_releases_turn_ownership(self):
+        # A cancelled or timed-out turn reaps its commands in cleanup (B75); a failing
+        # reap must not leave the turn's ownership stuck.
+        def cancel_mid_turn(*args, **kwargs):
+            self.core._cancelar_autonomo.set()  # the user stops the turn while it runs
+            return response()
         with patch.object(self.core, '_preparar_toolkit'), \
-             patch.object(self.core, '_consultar_com_recuperacao', return_value=response()), \
+             patch.object(self.core, '_consultar_com_recuperacao', side_effect=cancel_mid_turn), \
              patch('tools.process_session.close_sessions', side_effect=OSError('cleanup failure')):
             with self.assertRaisesRegex(OSError, 'cleanup failure'):
                 self.core.enviar_mensagem('Hello')

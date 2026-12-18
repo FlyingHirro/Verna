@@ -34,6 +34,21 @@ class ExecutionControl:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise OperationStopped('timeout')
 
+    def stopped(self):
+        """'cancelled' or 'timeout' once a cancellation or a deadline reaches this scope.
+
+        A normal turn end (closed only) is not a stop: command sessions outlive their turn
+        and end with their command, its own timeout, or an explicit terminate (B75).
+        """
+        node = self
+        while node is not None:
+            if node.event.is_set():
+                return 'cancelled'
+            if node.deadline is not None and time.monotonic() >= node.deadline:
+                return 'timeout'
+            node = node.parent
+        return None
+
     def remaining(self, maximum):
         self.check()
         if self.parent:

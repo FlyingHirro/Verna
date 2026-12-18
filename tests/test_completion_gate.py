@@ -1,5 +1,6 @@
 """The completion gate blocks only on real, nameable, clearable failures."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -146,6 +147,93 @@ class NothingRanTests(CoreCase):
         self.record('file_ops', {'action': 'write', 'path': 'relative.txt', 'text': 'x'},
                     tool_result.dumps('Error running tool: OSError', 'error'))
         self.assertEqual(len(self.core._failed_mutations), 3)
+
+
+class RetryAndInherentExitTests(CoreCase):
+    """B73: a successful near-retry clears the failure, and a command whose non-zero exit
+    is its true answer never enters the registry in the first place."""
+
+    def test_a_grep_that_found_nothing_is_a_true_answer_not_a_failed_change(self):
+        self.record('run_command', {'command': 'grep -c TODO src/models.rs'}, command_result(1))
+        self.record('run_command', {'argv': ['grep', '-c', 'TODO', 'src/models.rs']}, command_result(1))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_a_diff_saying_the_files_differ_is_a_true_answer_not_a_failed_change(self):
+        self.record('run_command', {'command': 'diff a.txt b.txt'}, command_result(1))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_a_search_tool_error_still_counts(self):
+        self.record('run_command', {'command': 'grep -c TODO src/models.rs'},
+                    command_result(2, stderr='grep: src/models.rs: No such file or directory'))
+        self.record('run_command', {'command': 'grep -c TODO src/models.rs'},
+                    command_result(1, stderr='grep: src/models.rs: Permission denied'))
+        (entry,) = self.core._failed_mutations.values()  # one command, repeated: counted, not duplicated
+        self.assertEqual(entry.get('repeats'), 2)
+
+    def test_an_unrelated_failing_command_still_counts(self):
+        self.record('run_command', {'command': 'false'}, command_result(1))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+
+    def test_a_successful_retry_with_a_harmless_suffix_clears_the_failure(self):
+        self.record('run_command', {'command': 'make build'}, command_result(2))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+        self.record('run_command', {'command': 'make build || true'}, tool_result.dumps({'running': False}, 'ok'))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_a_successful_retry_in_another_command_tool_clears_the_failure(self):
+        # The pkill self-infliction case: the same command run through the other tool.
+        self.record('execute_code', {'language': 'shell', 'code': 'pkill -f wren-server'},
+                    command_result(1, 'wren-server: no process found'))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+        self.record('run_command', {'command': 'pkill -f wren-server'}, tool_result.dumps({'running': False}, 'ok'))
+        self.assertEqual(self.core._failed_mutations, {})
+
+    def test_a_different_command_succeeding_does_not_clear_the_failure(self):
+        self.record('run_command', {'command': 'rm -rf out'}, command_result(2))
+        self.record('run_command', {'command': 'rm -rf build'}, tool_result.dumps({'running': False}, 'ok'))
+        self.assertEqual(len(self.core._failed_mutations), 1)
+
+    def test_repeated_identical_failures_are_counted_and_shown(self):
+        for _ in range(3):
+            self.record('run_command', {'command': 'cargo test 2>&1 | tail'}, command_result(101))
+        (entry,) = self.core._failed_mutations.values()
+        self.assertEqual(entry.get('repeats'), 3)
+        self.assertIn('3 times', self.core._completion_error())
+
+
+class PlanOutputTests(unittest.TestCase):
+    """B74: '~' and $HOME outputs expand at declaration; they are never resolved literally
+    under the project directory."""
+
+    def plan(self, outputs):
+        return {'plan': [{'step': 'write the review', 'status': 'pending'}], 'outputs': outputs}
+
+    def test_tilde_and_home_outputs_are_accepted_at_declaration(self):
+        from tools.update_plan import validate
+        for name in ('~/Documents/Zephyr/Reviews/UI_Review.md', '$HOME/notes/out.md', 'notes/out.md'):
+            plan = validate(self.plan([name]))
+            self.assertIn(name, plan['outputs'])
+
+    def test_anchored_outputs_without_a_home_prefix_are_still_rejected(self):
+        from tools.update_plan import validate
+        for name in ('/etc/passwd', '../escape.md', 'C:\\Windows\\x.md' if os.name == 'nt' else 'x\u0000y'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                validate(self.plan([name]))
+
+    def test_the_core_registers_the_expanded_path_and_never_creates_a_literal_tilde(self):
+        import shutil
+        from tools.verification import VerificationState
+        home = tempfile.mkdtemp()
+        project = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(home, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(project, ignore_errors=True))
+        with patch.dict(os.environ, {'HOME': home}, clear=False):
+            core = VernaCore(None, persistir=False)
+            core._project_folder = project
+            core._verification = VerificationState(project)
+            core._executar_operacao('update_plan', self.plan(['~/Reviews/UI_Review.md']), False)
+            self.assertEqual(core._verification.required_outputs, {str(Path(home) / 'Reviews' / 'UI_Review.md')})
+        self.assertFalse((Path(project) / '~').exists())
 
 
 class LegacyCheckpoints(unittest.TestCase):
